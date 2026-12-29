@@ -85,6 +85,18 @@
 #if __FLT_MANT_DIG__ != 24 || __FLT_DIG__ != 6 || __FLT_DECIMAL_DIG__ != 9 || __FLT_MIN_EXP__ != (-125) || __FLT_MIN_10_EXP__ != (-37) || __FLT_MAX_EXP__ != 128 || __FLT_MAX_10_EXP__ != 38 || __FLT_HAS_DENORM__ != 1 || __DBL_MANT_DIG__ != 53 || __DBL_DIG__ != 15 || __DBL_DECIMAL_DIG__ != 17 || __DBL_MIN_EXP__ != (-1021) || __DBL_MIN_10_EXP__ != (-307) || __DBL_MAX_EXP__ != 1024 || __DBL_MAX_10_EXP__ != 308 || __DBL_HAS_DENORM__ != 1 || __LDBL_MANT_DIG__ != 53 || __LDBL_DIG__ != 15 || __LDBL_DECIMAL_DIG__ != 17 || __LDBL_MIN_EXP__ != (-1021) || __LDBL_MIN_10_EXP__ != (-307) || __LDBL_MAX_EXP__ != 1024 || __LDBL_MAX_10_EXP__ != 308 || __LDBL_HAS_DENORM__ != 1 || __DECIMAL_DIG__ != 17
 #error C++ floating characteristic macros are wrong
 #endif
+#if __ATOMIC_RELAXED != 0 || __ATOMIC_CONSUME != 1 || __ATOMIC_ACQUIRE != 2 || __ATOMIC_RELEASE != 3 || __ATOMIC_ACQ_REL != 4 || __ATOMIC_SEQ_CST != 5
+#error C++ atomic memory order macros are wrong
+#endif
+#if __CLANG_ATOMIC_BOOL_LOCK_FREE != 2 || __CLANG_ATOMIC_CHAR_LOCK_FREE != 2 || __CLANG_ATOMIC_SHORT_LOCK_FREE != 2 || __CLANG_ATOMIC_INT_LOCK_FREE != 2 || __CLANG_ATOMIC_LONG_LOCK_FREE != 2 || __CLANG_ATOMIC_LLONG_LOCK_FREE != 2 || __CLANG_ATOMIC_POINTER_LOCK_FREE != 2 || __CLANG_ATOMIC_WCHAR_T_LOCK_FREE != 2 || __CLANG_ATOMIC_CHAR16_T_LOCK_FREE != 2 || __CLANG_ATOMIC_CHAR32_T_LOCK_FREE != 2
+#error C++ Clang atomic lock-free macros are wrong
+#endif
+#if __GCC_ATOMIC_BOOL_LOCK_FREE != 2 || __GCC_ATOMIC_CHAR_LOCK_FREE != 2 || __GCC_ATOMIC_SHORT_LOCK_FREE != 2 || __GCC_ATOMIC_INT_LOCK_FREE != 2 || __GCC_ATOMIC_LONG_LOCK_FREE != 2 || __GCC_ATOMIC_LLONG_LOCK_FREE != 2 || __GCC_ATOMIC_POINTER_LOCK_FREE != 2 || __GCC_ATOMIC_WCHAR_T_LOCK_FREE != 2 || __GCC_ATOMIC_CHAR16_T_LOCK_FREE != 2 || __GCC_ATOMIC_CHAR32_T_LOCK_FREE != 2 || __GCC_ATOMIC_TEST_AND_SET_TRUEVAL != 1
+#error C++ GCC atomic lock-free macros are wrong
+#endif
+#if defined(__ATOMIC_HLE_ACQUIRE) || defined(__ATOMIC_HLE_RELEASE) || defined(__CLANG_ATOMIC_INT128_LOCK_FREE) || defined(__GCC_ATOMIC_INT128_LOCK_FREE) || defined(__CLANG_ATOMIC_CHAR8_T_LOCK_FREE) || defined(__GCC_ATOMIC_CHAR8_T_LOCK_FREE) || defined(__CLANG_ATOMIC_FLOAT_LOCK_FREE) || defined(__CLANG_ATOMIC_DOUBLE_LOCK_FREE) || defined(__CLANG_ATOMIC_LONG_DOUBLE_LOCK_FREE)
+#error C++ unsupported atomic extension macros must remain undefined
+#endif
 #if __FLT16_MANT_DIG__ != 11 || __FLT16_DIG__ != 3 || __FLT16_DECIMAL_DIG__ != 5 || __FLT16_MIN_EXP__ != (-13) || __FLT16_MIN_10_EXP__ != (-4) || __FLT16_MAX_EXP__ != 16 || __FLT16_MAX_10_EXP__ != 4 || __FLT16_HAS_DENORM__ != 1 || __FLT16_HAS_INFINITY__ != 1 || __FLT16_HAS_QUIET_NAN__ != 1
 #error C++ half-precision characteristic macros are wrong
 #endif

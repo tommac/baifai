@@ -244,9 +244,13 @@ variants remain undefined. Fifteen half-precision definitions cover the
 quiet-NaN support, and exact `MAX`, `MIN`, `EPSILON`, `DENORM_MIN`, and
 `NORM_MAX` tokens with `F16` suffixes. The queried `FLT16_TRUE_MIN`,
 `FLT16_NORM_MIN`, `FLT16_HAS_SUBNORM`, `FLT16_IS_IEC_60559`, and
-`FLT16_EVAL_METHOD` variants remain undefined in both languages. Other target,
-integer-alias, format, floating-point, atomic, compiler-identification, and C++
-feature-test macros remain pending.
+`FLT16_EVAL_METHOD` variants remain undefined in both languages. Atomic macros
+cover six memory orders with values `0` through `5`, all ten `CLANG_ATOMIC` and
+ten `GCC_ATOMIC` lock-free queries with value `2`, and
+`__GCC_ATOMIC_TEST_AND_SET_TRUEVAL` as `1`. The queried HLE, 128-bit, `char8_t`,
+and floating-point lock-free extension variants remain undefined. Other target,
+integer-alias, format, floating-point, compare-and-swap,
+compiler-identification, and C++ feature-test macros remain pending.
 
 Primary compilation supports nested `#if`, `#ifdef`, `#ifndef`, `#elif`,
 `#elifdef`, `#elifndef`, `#else`, and `#endif`, with per-file balancing and
