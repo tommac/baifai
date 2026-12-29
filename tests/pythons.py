@@ -551,7 +551,7 @@ class Program:
         if data:
             for n, t in own:
                 given = given or self.chance(0.3); v = self.literal(t, 1) if t in SIMPLE or t[0] in ("tuple", "maybe") else f"dataclasses.field(default_factory=lambda: {self.literal(t, 1)})"
-                k["ps"].append((n, t, v if given else None)); self.top.append(f"    {n}: {t if t in SIMPLE else 'object' if t[0] == 'maybe' else t[0]}" + (f" = {v}" if given else ""))
+                k["ps"].append((n, t, v if given else None)); self.top.append(f"    {n}: {t if t in SIMPLE else 'object' if t[0] == 'maybe' else {'f': 'float'}.get(t, t[0])}" + (f" = {v}" if given else ""))
             k["signs"].update(repr=1, **({} if data == "(eq=False)" else {"eq": 1}), **({"lt": 1} if "order" in data else {}))
         else:
             n = self.name("n") if self.chance(0.3) else ""; k["ps"] += [(self.name("p"), t, None) for _, t in own[:-1]] + [(self.name("p"), own[-1][1], self.literal(own[-1][1], 1) if own[-1][1] in SIMPLE and self.chance(0.4) else None)]
