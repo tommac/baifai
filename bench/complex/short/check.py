@@ -342,4 +342,5 @@ if __name__ == "__main__":
         print(f"{name:22} {good} of {all_} answers equal Python's")
         for b in bad:
             print("   ", b)
-    sys.exit(bool(any(r[3] for r in results) or not sys.argv[1:] and own_tests()))
+    own = [] if sys.argv[1:] else own_tests()   # these run also where a benchmark program fails
+    sys.exit(bool(own or any(r[3] for r in results)))
