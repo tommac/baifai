@@ -4644,6 +4644,18 @@ fn cmd_part([S] B B B)->CliOut eff(fs.read):
         (@text_answer (if (== (list_len (.1 t)) 0) "" (@part_command (.1 t) (@as_pairs (.0 t)) (@tail_args args n (list S)))) (.2 t) $1 $2 $3))))
 fn first_args([S] I)->[S]:(fold (range 0 $1) (list S) @pick_line $0)
 
+; `baifai guide`: toolchain/guide.bfc with docs/GUIDE.md in it. With a .bfc file first, what that program needs.
+fn cmd_guide([S] B B B)->CliOut eff(fs.read):
+  (let ((args (@positional_args $0 0 (list S))) (f (get_or args 0 "")))
+    (if (@guide_suffix f ".bfc")
+      (match (@read_file f)
+        ((e) (@finish_err e "E_IO" $1 $2 $3))
+        ((b) (match (bytes_to_str b)
+          ((_) (@finish_err (str_concat f ": not UTF-8 text") "E_IO" $1 $2 $3))
+          ((s) (@guide_reply (@guide_file s (@tail_args args 1 (list S))) $1 $2 $3)))))
+      (@guide_reply (@guide_command args) $1 $2 $3)))
+fn guide_reply(R<S,S> B B B)->CliOut:(match $0 ((e) (@finish_err e "E_GUIDE" $1 $2 $3)) ((t) (@text_answer t (list S) $1 $2 $3)))
+
 ; The file is read under its lock, which is held until the new text is stored: nobody else's edit gets lost.
 fn cmd_put([S] B B B)->CliOut eff(fs.read):
   (let ((args (@positional_args $0 0 (list S))) (path (get_or args 0 "")) (words (@tail_args args 1 (list S))) (drops (@flag_vals $0 0 "--drop" (list S))) (swap (> (list_len words) 0)))
@@ -4679,7 +4691,7 @@ fn locked_text(S)->(+ S O<S>) eff(fs.read):
 fn commands(S)->[S]:
   (case $0
     ("" (list S "schema" "sync" "evolve" "assemble" "build-total" "bindgen" "compact" "check" "inspect" "holes" "verify" "faults" "run" "trace" "query"
-                "graph" "part" "put" "patch" "commit" "bootstrap" "self-build" "serve" "app-build" "app-serve"))
+                "graph" "part" "put" "guide" "patch" "commit" "bootstrap" "self-build" "serve" "app-build" "app-serve"))
     ("evolve " (list S "keygen" "gate" "sign-manifest" "verify-manifest" "status" "report" "propose" "quarantine" "compare" "assess" "score"
                        "recombine" "replay" "cluster" "meta"))
     ("evolve meta " (list S "verify" "backlog" "record" "promote"))
@@ -4709,6 +4721,7 @@ fn usage(S)->S:
       ("graph" "<MODULE>")
       ("part" "<FILE>... [WHAT]...")
       ("put" "<FILE> [TEXT]... [--drop NAME]...")
+      ("guide" "[WHAT]...")
       ("patch" (str_concat "<MODULE> <TRANSACTION> <OUTPUT> [--allow-partial]" cache))
       ("commit" (@cat3 "<MODULE> <TRANSACTION> <OUTPUT> [--verify] [--require-proven] [--run-affected] [--allow-io] [--allow-partial]" genes cache))
       ("bootstrap" "[--stage1 FILE] [--seed FILE] [--wire FILE] [--corpus-dir DIR] [--output-stage2 FILE] [--max-steps N]")
@@ -4768,6 +4781,12 @@ Puts declarations into a .bfc file, all or none, and leaves everything else as i
   put FILE < NEW: NEW has whole declarations. One that is in the file is replaced, if NEW also has the line \";; part ...\" or \";; put ...\" under which it was
   shown and the file still says the same; any other is new and goes behind the one before it. --drop NAME takes one out.
   put FILE [NAME] OLD NEW...: the text OLD, which stands once in the declaration NAME or in the file, becomes NEW; more pairs may follow.
+")
+    ("guide" "
+Shows the language guide of this command (docs/GUIDE.md). Without WHAT the usual sections and the names of the others. A WHAT is
+  FILE.bfc [NAME]...: what that program, or its declarations NAME, need: the rules every program needs, and of the rest only what explains the operators it uses
+  a word of a section's title: that section; all: the whole guide
+  an operator: every paragraph that names it, with its examples
 ")
     (_ ""))
 
@@ -4985,6 +5004,7 @@ fn run_command(S [S] B B B)->CliOut eff(fs.read net rand):
     ("graph"       (@cmd_graph $1 $2 $3 $4))
     ("part"        (@cmd_part $1 $2 $3 $4))
     ("put"         (@cmd_put $1 $2 $3 $4))
+    ("guide"       (@cmd_guide $1 $2 $3 $4))
     ("patch"       (@cmd_patch_or_commit $1 $2 $3 $4 false))
     ("commit"      (@cmd_patch_or_commit $1 $2 $3 $4 true))
     ("bootstrap"   (@cmd_bootstrap $1 $2 $3 $4))
@@ -5271,6 +5291,7 @@ test driver_json_and_codec_self_test:(do
 !use "compact.bf" *
 !use "ed25519.bf" *
 !use "evolve.bf" *
+!use "guide.bf" *
 !use "part.bf" *
 !use "verifier.bf" *
 !use "vm_host.bf" *

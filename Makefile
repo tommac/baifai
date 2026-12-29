@@ -157,7 +157,9 @@ CLI_RUNTIME ?= target/linux/native_linux.bf
 endif
 CLI_BACKEND ?= target/dripstone/native
 CLI_RUNTIME ?= target/dripstone/native_rt.bf
-CLI_PARTS := assembler bf2p bindgen_app cli_core compact ed25519 evolve part verifier vm_host why
+CLI_PARTS := assembler bf2p bindgen_app cli_core compact ed25519 evolve part verifier vm_host why guide
+# the parts built from toolchain/X.bfc as it is; guide.bfc gets docs/GUIDE.md in place of @GUIDE@ first
+CLI_PLAIN := $(filter-out guide,$(CLI_PARTS))
 # A program may do only what the backend is told here (docs/LANGUAGE.md, section 4). "files" stores the files that it returns, "proc" starts programs.
 CLI_MAY := --allow fs.read,rand,files
 CHECK_MAY := --allow fs.read,fs.write,proc,files
@@ -175,9 +177,16 @@ $(CLI)/1/driver.bfc $(CLI)/2/driver.bfc: toolchain/driver.bfc $(OUT)/rebuilt.bf
 	cp $(OUT)/rebuilt.bf $(@D)/compiler.bf
 	sed "s/@COMPILER@/$$(shasum -a 256 $(OUT)/rebuilt.bf | cut -c1-64)/" $< > $@
 
-$(CLI_PARTS:%=$(CLI)/1/%.bf): $(CLI)/1/%.bf: toolchain/%.bfc $(CLI)/1/driver.bfc $(CLI_SEED)
+$(CLI_PLAIN:%=$(CLI)/1/%.bf): $(CLI)/1/%.bf: toolchain/%.bfc $(CLI)/1/driver.bfc $(CLI_SEED)
 	$(call CLI_BUILD,$(CLI_SEED))
-$(CLI_PARTS:%=$(CLI)/2/%.bf): $(CLI)/2/%.bf: toolchain/%.bfc $(CLI)/2/driver.bfc $(CLI)/1/baifai
+$(CLI_PLAIN:%=$(CLI)/2/%.bf): $(CLI)/2/%.bf: toolchain/%.bfc $(CLI)/2/driver.bfc $(CLI)/1/baifai
+	$(call CLI_BUILD,$(CLI)/1/baifai)
+$(CLI)/1/guide.bfc $(CLI)/2/guide.bfc: toolchain/guide.bfc docs/GUIDE.md
+	mkdir -p $(@D)
+	sed "s/@GUIDE@/$$(xxd -p docs/GUIDE.md | tr -d '\n')/" $< > $@
+$(CLI)/1/guide.bf: $(CLI)/1/guide.bfc $(CLI)/1/driver.bfc $(CLI_SEED)
+	$(call CLI_BUILD,$(CLI_SEED))
+$(CLI)/2/guide.bf: $(CLI)/2/guide.bfc $(CLI)/2/driver.bfc $(CLI)/1/baifai
 	$(call CLI_BUILD,$(CLI)/1/baifai)
 # the assembler takes SHA-256 from ed25519, the verifier runs its test inputs on the machine of vm_host, why asks the verifier again, and
 # bf2p takes from compact what it says about code in a comment

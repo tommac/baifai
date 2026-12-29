@@ -267,6 +267,40 @@ def live():
         print("::warning::MCP search on baifai.dev does not find the guide yet: the running image is older than it")
 
 
+def check_shorter():
+    """`baifai guide FILE.bfc` gives at most half of the guide for each program of the toolchain (the twelve of the trial 8b got at most a
+    third, the largest modules here use nearly every operator), one function of it at most a third; the reply is cut only between the
+    guide's paragraphs, and `baifai guide OP` finds an operator that the file doesn't use."""
+    text, problems, sizes = GUIDE.read_text(), [], []
+    named = sorted(set(re.findall(r"`\(?([a-z_][a-z_0-9]*)", text)))
+    for path in sorted((ROOT / "toolchain").glob("*.bfc")):
+        reply = baifai("guide", path)
+        shown = reply.get("text", "")
+        if not reply.get("success") or "\n## Not shown\n" not in shown:
+            problems.append(f"baifai guide {path.name}: {json.dumps(reply)[:300]}")
+            continue
+        sizes.append(len(shown))
+        if len(shown) * 2 > len(text):
+            problems.append(f"baifai guide {path.name} prints {len(shown)} characters, more than half of the guide's {len(text)}")
+        for fence in re.findall(r"^```.*?^```$", shown, re.M | re.S):
+            if fence not in text:
+                problems.append(f"baifai guide {path.name} prints an example that the guide doesn't have: {fence[:80]}")
+        source = path.read_text()
+        used = set(re.findall(r"\((?!@)([a-z_][a-z_0-9]*)", source))
+        other = next(w for w in named if w not in used)
+        about = baifai("guide", other)
+        if not about.get("success") or f"`{other}" not in about.get("text", "") and f"`({other}" not in about.get("text", ""):
+            problems.append(f"baifai guide {other} doesn't find what the guide says about it")
+        first = re.search(r"^fn ([a-z_][a-z_0-9]*)\(", source, re.M)
+        if first:
+            one = baifai("guide", path, first.group(1))
+            if not one.get("success") or len(one.get("text", "")) > len(shown) or len(one.get("text", "")) * 3 > len(text):
+                problems.append(f"baifai guide {path.name} {first.group(1)}: {json.dumps(one)[:300]}")
+    if problems:
+        raise SystemExit("`baifai guide FILE` is wrong:\n  " + "\n  ".join(problems))
+    print(f"baifai guide FILE: {len(sizes)} programs, {min(sizes)} to {max(sizes)} of {len(text)} characters")
+
+
 if __name__ == "__main__":
     if sys.argv[1:] == ["--live"]:
         live()
@@ -275,3 +309,4 @@ if __name__ == "__main__":
             command_too = beside.submit(check_command)
             check()
             command_too.result()
+        check_shorter()
