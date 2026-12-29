@@ -13,4 +13,7 @@
 #if __STDC_UTF_16__ != 1 || __STDC_UTF_32__ != 1
 #error C++ UTF predefined macros are wrong
 #endif
+#if __CHAR_BIT__ != 8 || __SIZEOF_SHORT__ != 2 || __SIZEOF_INT__ != 4 || __SIZEOF_LONG__ != 8 || __SIZEOF_LONG_LONG__ != 8 || __SIZEOF_POINTER__ != 8
+#error C++ target integer layout macros are wrong
+#endif
 int main(){return __STDC__ + __STDC_HOSTED__ + 40;}
