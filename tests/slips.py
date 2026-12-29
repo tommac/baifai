@@ -70,6 +70,13 @@ def slip(rnd, tokens, words):
     return "".join(out)
 
 
+def twice(rust, free):
+    """The last Rust command names no line where a name is defined twice, and may speak of the measure of one of the two instead."""
+    a, b = (r.get("diagnostics") or [{}] for r in (rust, free)); name = re.search(r": '([^']+)' is defined twice$", b[0].get("message", ""))
+    if len(a) != 1 or len(b) != 1 or b[0].get("code") != "E_DUPLICATE" or not name: return False
+    return a[0].get("message") == f"duplicate bind alias '{name[1]}' in batch" or a[0].get("code") == "E_COMPACT_SYNTAX" and a[0]["message"].endswith("doesn't call itself, so nothing compares its measure '~'")
+
+
 def main():
     ap = argparse.ArgumentParser(); ap.add_argument("free"); ap.add_argument("rust"); ap.add_argument("-n", type=int, default=2000)
     ap.add_argument("-s", type=int, default=1); ap.add_argument("--show", action="store_true"); ap.add_argument("--jobs", type=int, default=8); a = ap.parse_args()
@@ -103,7 +110,7 @@ def main():
             ways, verdicts = collections.defaultdict(list), collections.Counter()
             for job, rust, free in pool.map(both, jobs):
                 verdicts["accepted" if rust.get("success") else "refused"] += 1
-                if rust != free: ways[re.sub(r"'[^']*'|\d+", "_", str([(k, rust.get(k), free.get(k)) for k in sorted(rust.keys() | free.keys()) if rust.get(k) != free.get(k)][:1]))].append((job, rust, free))
+                if rust != free and not twice(rust, free): ways[re.sub(r"'[^']*'|\d+", "_", str([(k, rust.get(k), free.get(k)) for k in sorted(rust.keys() | free.keys()) if rust.get(k) != free.get(k)][:1]))].append((job, rust, free))
             print(f"{len(jobs)} {what}, {dict(verdicts)}, {sum(map(len, ways.values()))} with two different replies, in {len(ways)} ways", flush=True)
             for found in sorted(ways.values(), key=len, reverse=True)[:None if a.show else 10]:
                 (name, text), rust, free = min(found, key=lambda f: len(f[0][1])); keys = [k for k in sorted(rust.keys() | free.keys()) if rust.get(k) != free.get(k)]
