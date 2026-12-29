@@ -112,9 +112,18 @@ and sidecar options without a supported primary mode, are explicitly rejected.
 Primary compilation now recursively expands literal quoted and angled includes
 using the same search-path order as dependency generation. Expansion preserves
 source before and after each directive, resolves each nested include from its
-own containing directory, re-expands repeated includes, accepts empty headers,
-and rejects cycles, nesting beyond 200 levels, missing files, and non-UTF-8
-input. `-MD` and `-MMD` sidecars therefore work with headers containing actual
+own containing directory, re-expands repeated unguarded includes, and accepts
+empty headers. Canonical `#ifndef NAME` / `#define NAME` / `#endif` guards
+without alternate branches support repeated, self, and mutual inclusion. A
+recursive guarded re-entry is skipped only when `NAME` is defined; unguarded
+cycles remain errors. `#pragma once` records the resolved header path and skips
+later inclusion, including mutual recursive inclusion. Extra tokens after
+`#pragma once` are accepted without the oracle's warning. Both mechanisms share
+macro state with ordinary preprocessing and retain dependency entries and `-MP`
+phony rules for skipped headers. Other pragmas remain explicit errors during
+primary compilation and are ignored during dependency-only scanning. Include
+cycles, nesting beyond 200 levels, missing files, and non-UTF-8 input are
+rejected. `-MD` and `-MMD` sidecars therefore work with headers containing actual
 C declarations and definitions. Missing headers are never synthesized during
 primary compilation, including when dependency-only `-MG` exists. Object-like
 `#define` and `#undef` are supported: replacement lists are token-expanded
@@ -148,8 +157,8 @@ angled header forms. Expansion preserves token separation so angled header names
 retain their spelling and accepts stringized and function-generated forms.
 Empty, unquoted, and missing-header results are rejected. Literal and expanded
 includes accept Clang's extra-token extension; its warning is not yet emitted.
-Included files use the existing recursive search and macro-state flow. `include_next`, pragmas,
-and unsupported directives still fail explicitly instead of being silently discarded.
+Included files use the existing recursive search and macro-state flow. `include_next`, unsupported
+pragmas during primary compilation, and unsupported directives still fail explicitly instead of being silently discarded.
 
 Primary compilation supports nested `#if`, `#ifdef`, `#ifndef`, `#elif`,
 `#elifdef`, `#elifndef`, `#else`, and `#endif`, with per-file balancing and
@@ -163,8 +172,7 @@ division-by-zero errors. Inactive regions retain line breaks without opening
 includes or changing macro state. The same conditional evaluation and macro-state
 flow drive dependency-only generation.
 
-Include guards, `#pragma once` semantics, predefined macros, modules,
-full `-E` output, framework and built-in
+Predefined macros, modules, full `-E` output, framework and built-in
 search paths, path canonicalization, and other dependency options remain pending.
 Redefinition and other diagnostic wording is not yet generally matched. These
 preprocessor subsets do not complete Phase 2. The development oracle

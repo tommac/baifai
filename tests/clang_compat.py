@@ -86,6 +86,8 @@ VALID = [
     "macro_include.c",
     "macro_include_extra.c",
     "include_extra.c",
+    "include_once.c",
+    "include_guard.c",
     "conditional.c",
     "conditional_include.c",
 ]
@@ -259,6 +261,7 @@ def main():
     dep_dir = args.out / "dependencies"
     dep_dir.mkdir(exist_ok=True)
     (dep_dir / "plain.c").write_text("int plain(void) { return 0; }\n")
+    (dep_dir / "pragma.c").write_text('#pragma unknown\n#include "value.h"\n')
     (dep_dir / "main.c").write_text('#include "value.h"\nint main(void) { return VALUE; }\n')
     (dep_dir / "value.h").write_text("#define VALUE 42\n")
     (dep_dir / "sub").mkdir(exist_ok=True)
@@ -308,9 +311,12 @@ def main():
         (dep_dir / name).write_text("\n")
     dep_cases = [
         ("M", ["-M", "plain.c"], None),
+        ("pragma", ["-M", "pragma.c"], None),
         ("MM", ["-MM", "main.c"], None),
         ("comments", ["-M", "comments.c"], None),
         ("transitive", ["-M", "transitive.c"], None),
+        ("include-once", ["-M", "../../../tests/cc/include_once.c"], None),
+        ("include-guard", ["-M", "-MP", "../../../tests/cc/include_guard.c"], None),
         ("conditional", ["-M", "conditional.c"], None),
         ("macro-include", ["-M", "-I", "user", "macro-include.c"], None),
         ("multiple", ["-M", "plain.c", "main.c"], None),

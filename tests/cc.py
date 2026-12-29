@@ -114,6 +114,8 @@ def main():
         ("macro_include.c", False, 42, None),
         ("macro_include_extra.c", False, 0, None),
         ("include_extra.c", False, 0, None),
+        ("include_once.c", False, 42, None),
+        ("include_guard.c", False, 42, None),
         ("conditional.c", False, 42, None),
         ("conditional_include.c", False, 42, None),
     ]
