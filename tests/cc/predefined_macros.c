@@ -11,7 +11,7 @@ int strcmp(char *a, char *b);
 #define LINE_13 "predefined_macros_generated.h"
 #define GENERATED_HEADER CAT(LINE_, __LINE__)
 #include GENERATED_HEADER
-int main() { __INTPTR_TYPE__ ip = 0; __UINTPTR_TYPE__ up = 0; __SIZE_TYPE__ size = 0; __PTRDIFF_TYPE__ diff = 0; __INTMAX_TYPE__ im = __INTMAX_C(0); __UINTMAX_TYPE__ um = __UINTMAX_C(0);
+int main() { __INTPTR_TYPE__ ip = 0; __UINTPTR_TYPE__ up = 0; __SIZE_TYPE__ size = 0; __PTRDIFF_TYPE__ diff = 0; __INTMAX_TYPE__ im = __INTMAX_C(0); __UINTMAX_TYPE__ um = __UINTMAX_C(0); __WCHAR_TYPE__ wc = 0; __WINT_TYPE__ wi = 0; __CHAR16_TYPE__ c16 = 0; __CHAR32_TYPE__ c32 = 0;
   puts(__FILE__);
   if (__LINE__ != 16) return 1;
   if (OUTER != 17) return 2;
@@ -53,6 +53,15 @@ __LINE__) != -1) return 5;
 #if __INTMAX_WIDTH__ != 64 || __UINTMAX_WIDTH__ != 64
 #error widest integer width macros are wrong
 #endif
+#if __SIG_ATOMIC_MAX__ != 2147483647 || __WCHAR_MAX__ != 2147483647 || __WINT_MAX__ != 2147483647
+#error character-related maximum macros are wrong
+#endif
+#if __SIG_ATOMIC_WIDTH__ != 32 || __WCHAR_WIDTH__ != 32 || __WINT_WIDTH__ != 32
+#error character-related width macros are wrong
+#endif
+#if defined(__SIG_ATOMIC_TYPE__)
+#error SIG_ATOMIC_TYPE must remain undefined
+#endif
 #undef __LINE__
   if (strcmp(STR(__LINE__), "__LINE__") != 0) return 9;
 #define __LINE__ 90
@@ -64,5 +73,5 @@ __LINE__) != -1) return 5;
   if (strcmp(__INTMAX_FMTd__, "ld") != 0 || strcmp(__INTMAX_FMTi__, "li") != 0 || strcmp(__UINTMAX_FMTX__, "lX") != 0 || strcmp(__UINTMAX_FMTo__, "lo") != 0 || strcmp(__UINTMAX_FMTu__, "lu") != 0 || strcmp(__UINTMAX_FMTx__, "lx") != 0) return 13;
   puts(predefined_header_file());
   puts(predefined_generated_file());
-  return ip + up + size + diff + im + um + 42;
+  return ip + up + size + diff + im + um + wc + wi + c16 + c32 + 42;
 }

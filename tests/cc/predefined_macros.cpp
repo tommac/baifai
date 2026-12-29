@@ -37,4 +37,13 @@
 #if __INTMAX_WIDTH__ != 64 || __UINTMAX_WIDTH__ != 64
 #error C++ widest integer width macros are wrong
 #endif
-int main(){__INTPTR_TYPE__ ip=0; __UINTPTR_TYPE__ up=0; __SIZE_TYPE__ size=0; __PTRDIFF_TYPE__ diff=0; __INTMAX_TYPE__ im=__INTMAX_C(0); __UINTMAX_TYPE__ um=__UINTMAX_C(0); return __STDC__ + __STDC_HOSTED__ + ip + up + size + diff + im + um + 40;}
+#if __SIG_ATOMIC_MAX__ != 2147483647 || __WCHAR_MAX__ != 2147483647 || __WINT_MAX__ != 2147483647
+#error C++ character-related maximum macros are wrong
+#endif
+#if __SIG_ATOMIC_WIDTH__ != 32 || __WCHAR_WIDTH__ != 32 || __WINT_WIDTH__ != 32
+#error C++ character-related width macros are wrong
+#endif
+#if defined(__SIG_ATOMIC_TYPE__)
+#error C++ SIG_ATOMIC_TYPE must remain undefined
+#endif
+int main(){__INTPTR_TYPE__ ip=0; __UINTPTR_TYPE__ up=0; __SIZE_TYPE__ size=0; __PTRDIFF_TYPE__ diff=0; __INTMAX_TYPE__ im=__INTMAX_C(0); __UINTMAX_TYPE__ um=__UINTMAX_C(0); __WCHAR_TYPE__ wc=0; __WINT_TYPE__ wi=0; __CHAR16_TYPE__ c16=0; __CHAR32_TYPE__ c32=0; return __STDC__ + __STDC_HOSTED__ + ip + up + size + diff + im + um + wc + wi + c16 + c32 + 40;}

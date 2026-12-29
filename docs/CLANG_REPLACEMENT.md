@@ -205,7 +205,11 @@ canonical `long int` and `long unsigned int` specifier orders. The widest
 integer aliases use those same spellings, 64-bit widths, and `L` / `UL` maxima.
 `__INTMAX_C` and `__UINTMAX_C` paste those suffixes onto their arguments; the
 corresponding `C_SUFFIX` and signed / unsigned `FMT` string macros preserve the
-oracle's exact replacement tokens. Macros for other targets and the remaining
+oracle's exact replacement tokens. `__WCHAR_TYPE__` and `__WINT_TYPE__` are `int`;
+their maxima and `__SIG_ATOMIC_MAX__` are `2147483647`, with all three widths
+`32`. This target has no `__SIG_ATOMIC_TYPE__` macro, so the candidate leaves it
+undefined. `__CHAR16_TYPE__` and `__CHAR32_TYPE__` are respectively `unsigned
+short` and `unsigned int`. Macros for other targets and the remaining
 integer-alias, format, and floating-point limits remain pending.
 
 Primary compilation supports nested `#if`, `#ifdef`, `#ifndef`, `#elif`,
