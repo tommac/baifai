@@ -80,6 +80,14 @@ def main():
         ("neg_call.c", False, 1, None),
         ("neg_record.c", False, 3, None),
         ("signed_variations.c", False, 42, None),
+        ("ulong_div.c", False, 18, None),
+        ("ulong_less.c", False, 1, None),
+        ("ulong_shift.c", False, 15, None),
+        ("unsigned_not.c", False, 1, None),
+        ("unsigned_wrap.c", False, 1, None),
+        ("unsigned_neg.c", False, 1, None),
+        ("unsigned_ops.c", False, 20, None),
+        ("unsigned_variations.c", False, 42, None),
     ]
     for name, cpp, status, stdout in cases:
         source = ROOT / "tests" / "cc" / name

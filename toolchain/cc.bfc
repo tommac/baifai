@@ -620,16 +620,25 @@ fn gen_unary(CG S I)->CG eff(diverge):
                   ("!" (@emit_lines a (list S "cmp x0, #0" "cset w0, eq")))
                   (_ (@seterr a (str_concat "unsupported unary operator " $1))))))
                   (@normalize_result b t)))))))))
-fn apply_bin(CG S)->CG:
-  (case $1
-    ("+" (@line $0 "add x0, x1, x0")) ("-" (@line $0 "sub x0, x1, x0")) ("*" (@line $0 "mul x0, x1, x0"))
-    ("/" (@line $0 "sdiv x0, x1, x0"))
-    ("%" (@emit_lines $0 (list S "sdiv x2, x1, x0" "msub x0, x2, x0, x1")))
-    ("&" (@line $0 "and x0, x1, x0")) ("|" (@line $0 "orr x0, x1, x0")) ("^" (@line $0 "eor x0, x1, x0"))
-    ("<<" (@line $0 "lsl x0, x1, x0")) (">>" (@line $0 "asr x0, x1, x0"))
-    (("==" "!=" "<" ">" "<=" ">=")
-      (@line (@line $0 "cmp x1, x0") (str_concat "cset w0, " (case $1 ("==" "eq") ("!=" "ne") ("<" "lt") (">" "gt") ("<=" "le") (_ "ge")))))
-    (_ (@seterr $0 (str_concat "unsupported binary operator " $1))))
+fn unsigned_type(Ty)->B:(| (> (.1 $0) 0) (case (.0 $0) ((2 6) true) (_ false)))
+fn bin_condition(S B)->S:
+  (if (== $0 "==") "eq"
+    (if (== $0 "!=") "ne"
+      (if (== $0 "<") (if $1 "lo" "lt")
+        (if (== $0 ">") (if $1 "hi" "gt")
+          (if (== $0 "<=") (if $1 "ls" "le")
+            (if $1 "hs" "ge"))))))
+fn operation_type(S Ty Ty)->Ty:(if (case $0 (("<<" ">>") true) (_ false)) (@int_promote $1) (@common_type $1 $2))
+fn apply_bin(CG S Ty)->CG:
+  (let ((u (@unsigned_type $2)))
+    (case $1
+      ("+" (@line $0 "add x0, x1, x0")) ("-" (@line $0 "sub x0, x1, x0")) ("*" (@line $0 "mul x0, x1, x0"))
+      ("/" (@line $0 (if u "udiv x0, x1, x0" "sdiv x0, x1, x0")))
+      ("%" (@emit_lines $0 (list S (if u "udiv x2, x1, x0" "sdiv x2, x1, x0") "msub x0, x2, x0, x1")))
+      ("&" (@line $0 "and x0, x1, x0")) ("|" (@line $0 "orr x0, x1, x0")) ("^" (@line $0 "eor x0, x1, x0"))
+      ("<<" (@line $0 "lsl x0, x1, x0")) (">>" (@line $0 (if u "lsr x0, x1, x0" "asr x0, x1, x0")))
+      (("==" "!=" "<" ">" "<=" ">=") (@line (@line $0 "cmp x1, x0") (str_concat "cset w0, " (@bin_condition $1 u))))
+      (_ (@seterr $0 (str_concat "unsupported binary operator " $1)))))
 fn gen_logical(CG I I B)->CG eff(diverge):
   (let ((n (@label $0)) (a (@gen_expr (.0 n) $1)) (end (.1 n)))
     (let ((b (@emit_lines a (list S "cmp x0, #0" (str_concat (if $3 "b.ne " "b.eq ") (@ln end))))))
@@ -640,16 +649,18 @@ fn gen_assign(CG S I I)->CG eff(diverge):
   (if (== $1 "=")
     (let ((v (@gen_expr $0 $3)) (p (@line v "str x0, [sp, #-16]!")) (a (@gen_addr p $2)) (t (@expr_type $0 $2)))
       (@normalize_result (@line (@store_ty (@line a "ldr x1, [sp], #16") t) "mov x0, x1") t))
-    (let ((t (@expr_type $0 $2)) (a (@gen_addr $0 $2)) (p (@line a "str x0, [sp, #-16]!")) (v (@load_ty p t)) (q (@line v "str x0, [sp, #-16]!")) (r (@gen_expr q $3)))
-      (let ((b (@apply_bin (@line r "ldr x1, [sp], #16") (@assign_op $1))))
-        (@normalize_result (@line (@store_ty (@emit_lines b (list S "mov x3, x0" "ldr x2, [sp], #16" "mov x0, x2" "mov x1, x3")) t) "mov x0, x1") t))))
+    (let ((t (@expr_type $0 $2)) (rt (@expr_type $0 $3)) (op (@assign_op $1)) (ot (@operation_type op t rt)))
+      (let ((a (@gen_addr $0 $2)) (p (@line a "str x0, [sp, #-16]!")) (v (@normalize_result (@load_ty p t) ot)) (q (@line v "str x0, [sp, #-16]!")) (r (@normalize_result (@gen_expr q $3) ot)))
+        (let ((b (@apply_bin (@line r "ldr x1, [sp], #16") op ot)))
+          (@normalize_result (@line (@store_ty (@emit_lines b (list S "mov x3, x0" "ldr x2, [sp], #16" "mov x0, x2" "mov x1, x3")) t) "mov x0, x1") t)))))
 fn assignment_operator(S)->B:(case $0 (("=" "+=" "-=" "*=" "/=" "%=" "&=" "|=" "^=" "<<=" ">>=") true) (_ false))
 fn gen_index(CG I I)->CG eff(diverge):(let ((a (@index_addr $0 $1 $2))) (@load_ty a (@bin_type $0 "[]" $1 $2)))
 fn gen_ordinary(CG S I I)->CG eff(diverge):
-  (let ((l (@gen_expr $0 $2)) (p (@line l "str x0, [sp, #-16]!")) (r (@gen_expr p $3)) (t (@expr_type $0 $2)) (rt (@bin_type $0 $1 $2 $3)))
-    (let ((scaled (if (& (> (.1 t) 0) (| (== $1 "+") (== $1 "-")))
-        (@emit_lines r (list S (str_concat "mov x2, #" (i64_to_str (@type_size (.0 $0) (tup (.0 t) (ssub (.1 t) 1) (.2 t)) (@ns $0)))) "mul x0, x0, x2")) r)))
-      (@normalize_result (@apply_bin (@line scaled "ldr x1, [sp], #16") $1) rt)))
+  (let ((lt (@expr_type $0 $2)) (rt (@expr_type $0 $3)) (ot (@operation_type $1 lt rt)) (result (@bin_type $0 $1 $2 $3)))
+    (let ((l (@normalize_result (@gen_expr $0 $2) ot)) (p (@line l "str x0, [sp, #-16]!")) (r (@normalize_result (@gen_expr p $3) ot)))
+      (let ((scaled (if (& (> (.1 lt) 0) (| (== $1 "+") (== $1 "-")))
+          (@emit_lines r (list S (str_concat "mov x2, #" (i64_to_str (@type_size (.0 $0) (tup (.0 lt) (ssub (.1 lt) 1) (.2 lt)) (@ns $0)))) "mul x0, x0, x2")) r)))
+        (@normalize_result (@apply_bin (@line scaled "ldr x1, [sp], #16") $1 ot) result))))
 fn gen_binary(CG S I I)->CG eff(diverge):
   (case $1
     ("&&" (@gen_logical $0 $2 $3 false)) ("||" (@gen_logical $0 $2 $3 true))
@@ -1489,6 +1500,21 @@ test signed_load_operations:(do
   (assert (== (@load_op (@ty 10)) 4))
   (assert (== (@load_op (@ptrto (@ty 1))) 7))
   (assert (== (@load_op (@ty 0)) 0)))
+test unsigned_operation_types:(do
+  (assert (@unsigned_type (@ty 2)))
+  (assert (@unsigned_type (@ty 6)))
+  (assert (@unsigned_type (@ptrto (@ty 1))))
+  (assert (! (@unsigned_type (@ty 1))))
+  (assert (! (@unsigned_type (@ty 5))))
+  (assert (== (@bin_condition "<" false) "lt"))
+  (assert (== (@bin_condition "<" true) "lo"))
+  (assert (== (@bin_condition ">" true) "hi"))
+  (assert (== (@bin_condition "<=" true) "ls"))
+  (assert (== (@bin_condition ">=" true) "hs"))
+  (assert (== (@bin_condition "==" true) "eq"))
+  (assert (== (@operation_type "+" (@ty 1) (@ty 2)) (@ty 2)))
+  (assert (== (@operation_type ">>" (@ty 2) (@ty 6)) (@ty 2)))
+  (assert (== (@operation_type ">>" (@ty 1) (@ty 6)) (@ty 1))))
 test array_expression_types eff(diverge):
   (match (@parse_program "struct P{int a[4];int*p[3];int z;};int g[2];int*h[3];int main(){return 0;}" false)
     ((e) (assert false))

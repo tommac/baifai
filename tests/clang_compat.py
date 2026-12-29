@@ -52,6 +52,14 @@ VALID = [
     "neg_call.c",
     "neg_record.c",
     "signed_variations.c",
+    "ulong_div.c",
+    "ulong_less.c",
+    "ulong_shift.c",
+    "unsigned_not.c",
+    "unsigned_wrap.c",
+    "unsigned_neg.c",
+    "unsigned_ops.c",
+    "unsigned_variations.c",
 ]
 INVALID = ["syntax.c", "unknown.c", "namespace.c", "extra-brace.c"]
 
