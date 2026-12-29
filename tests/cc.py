@@ -125,6 +125,8 @@ def main():
         ("predefined_atomic_scopes.cpp", True, 42, None),
         ("predefined_integer_limits.c", False, 42, None),
         ("predefined_integer_limits.cpp", True, 42, None),
+        ("predefined_apple_qualifiers.c", False, 42, None),
+        ("predefined_apple_qualifiers.cpp", True, 42, None),
         ("conditional.c", False, 42, None),
         ("conditional_include.c", False, 42, None),
     ]

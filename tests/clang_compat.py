@@ -94,6 +94,8 @@ VALID = [
     "predefined_atomic_scopes.cpp",
     "predefined_integer_limits.c",
     "predefined_integer_limits.cpp",
+    "predefined_apple_qualifiers.c",
+    "predefined_apple_qualifiers.cpp",
     "conditional.c",
     "conditional_include.c",
 ]

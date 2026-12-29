@@ -330,7 +330,12 @@ bridge and streaming-state indicators therefore intentionally coexist with the
 absence of SVE and SME feature indicators. Source-derived Apple and ACLE support
 defines `__APPLE_CC__` as `6000`, `__DYNAMIC__` as `1`, `__ARM_ACLE` as `202420`,
 `__FUNCTION_MULTI_VERSIONING_SUPPORT_LEVEL` as `202430`, and
-`__ARM_PREFETCH_RANGE` as `1`. The three-parameter `__ARM_ACLE_VERSION` macro
+`__ARM_PREFETCH_RANGE` as `1`. The non-Objective-C Apple path defines `__weak`
+as `__attribute__((objc_gc(weak)))`, gives `__strong` and `__unsafe_unretained`
+empty replacements, and leaves `__autoreleasing` undefined. Darwin also defines
+`__nonnull`, `__null_unspecified`, and `__nullable` as `_Nonnull`,
+`_Null_unspecified`, and `_Nullable`. Exact stringized execution fixtures cover
+all six replacements in C and C++. The three-parameter `__ARM_ACLE_VERSION` macro
 preserves the pinned parenthesized arithmetic replacement and is tested through
 both exact expansion and conditional evaluation. `__STATIC__` remains undefined
 in the default dynamic mode. Explicit `arm64-apple-macosxVERSION` targets accept
