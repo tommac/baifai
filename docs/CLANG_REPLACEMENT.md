@@ -195,7 +195,15 @@ sizes with a checked doubling recurrence; the last two retain Clang's `L` and
 `__UINT64_MAX__` macros preserve Clang's decimal values and `LL`, `U`, and `ULL`
 suffixes. Its AArch64 Darwin predefined-macro set does not define the
 corresponding `__INTn_WIDTH__` or `__UINTn_WIDTH__` macros, so these remain
-undefined and the fixtures check their absence. `__INTPTR_TYPE__` and
+undefined and the fixtures check their absence. The exact-width `__INT8_C`,
+`__INT16_C`, `__INT32_C`, `__INT64_C`, `__UINT8_C`, `__UINT16_C`,
+`__UINT32_C`, and `__UINT64_C` function-like macros preserve their arguments,
+except for Clang's `LL`, `U`, and `ULL` pastes on 64-bit signed, 32-bit unsigned,
+and 64-bit unsigned constants respectively. All eight corresponding `C_SUFFIX`
+macros are defined, including empty replacements for signed 8/16/32-bit and
+unsigned 8/16-bit constants. This oracle defines no `__INTPTR_C`,
+`__UINTPTR_C`, or corresponding suffix macros, so those remain undefined.
+`__INTPTR_TYPE__` and
 `__PTRDIFF_TYPE__` are `long int`; `__UINTPTR_TYPE__` and `__SIZE_TYPE__` are
 `long unsigned int`. Their signed maxima retain `L`, their unsigned maxima retain
 `UL`, and all four corresponding `WIDTH` macros are `64`. Signed maxima and

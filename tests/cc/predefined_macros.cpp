@@ -25,6 +25,18 @@
 #if defined(__INT8_WIDTH__) || defined(__INT16_WIDTH__) || defined(__INT32_WIDTH__) || defined(__INT64_WIDTH__) || defined(__UINT8_WIDTH__) || defined(__UINT16_WIDTH__) || defined(__UINT32_WIDTH__) || defined(__UINT64_WIDTH__)
 #error C++ fixed-width integer WIDTH macros must remain undefined
 #endif
+#if !defined(__INT8_C) || !defined(__INT16_C) || !defined(__INT32_C) || !defined(__INT64_C) || !defined(__UINT8_C) || !defined(__UINT16_C) || !defined(__UINT32_C) || !defined(__UINT64_C)
+#error C++ exact-width constant macros must be defined
+#endif
+#if __INT8_C(1) != 1 || __INT16_C(2) != 2 || __INT32_C(3) != 3 || __INT64_C(4) != 4LL || __UINT8_C(5) != 5 || __UINT16_C(6) != 6 || __UINT32_C(7) != 7U || __UINT64_C(8) != 8ULL
+#error C++ exact-width constant macro values are wrong
+#endif
+#if !defined(__INT8_C_SUFFIX__) || !defined(__INT16_C_SUFFIX__) || !defined(__INT32_C_SUFFIX__) || !defined(__INT64_C_SUFFIX__) || !defined(__UINT8_C_SUFFIX__) || !defined(__UINT16_C_SUFFIX__) || !defined(__UINT32_C_SUFFIX__) || !defined(__UINT64_C_SUFFIX__)
+#error C++ exact-width constant suffix macros must be defined
+#endif
+#if defined(__INTPTR_C) || defined(__UINTPTR_C) || defined(__INTPTR_C_SUFFIX__) || defined(__UINTPTR_C_SUFFIX__)
+#error C++ pointer-width constant macros must remain undefined
+#endif
 #if __INTPTR_MAX__ != 9223372036854775807L || __UINTPTR_MAX__ != 18446744073709551615UL || __SIZE_MAX__ != 18446744073709551615UL || __PTRDIFF_MAX__ != 9223372036854775807L
 #error C++ sized integer maximum macros are wrong
 #endif

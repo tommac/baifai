@@ -41,6 +41,18 @@ __LINE__) != -1) return 5;
 #if defined(__INT8_WIDTH__) || defined(__INT16_WIDTH__) || defined(__INT32_WIDTH__) || defined(__INT64_WIDTH__) || defined(__UINT8_WIDTH__) || defined(__UINT16_WIDTH__) || defined(__UINT32_WIDTH__) || defined(__UINT64_WIDTH__)
 #error fixed-width integer WIDTH macros must remain undefined
 #endif
+#if !defined(__INT8_C) || !defined(__INT16_C) || !defined(__INT32_C) || !defined(__INT64_C) || !defined(__UINT8_C) || !defined(__UINT16_C) || !defined(__UINT32_C) || !defined(__UINT64_C)
+#error exact-width constant macros must be defined
+#endif
+#if __INT8_C(1) != 1 || __INT16_C(2) != 2 || __INT32_C(3) != 3 || __INT64_C(4) != 4LL || __UINT8_C(5) != 5 || __UINT16_C(6) != 6 || __UINT32_C(7) != 7U || __UINT64_C(8) != 8ULL
+#error exact-width constant macro values are wrong
+#endif
+#if !defined(__INT8_C_SUFFIX__) || !defined(__INT16_C_SUFFIX__) || !defined(__INT32_C_SUFFIX__) || !defined(__INT64_C_SUFFIX__) || !defined(__UINT8_C_SUFFIX__) || !defined(__UINT16_C_SUFFIX__) || !defined(__UINT32_C_SUFFIX__) || !defined(__UINT64_C_SUFFIX__)
+#error exact-width constant suffix macros must be defined
+#endif
+#if defined(__INTPTR_C) || defined(__UINTPTR_C) || defined(__INTPTR_C_SUFFIX__) || defined(__UINTPTR_C_SUFFIX__)
+#error pointer-width constant macros must remain undefined
+#endif
 #if __INTPTR_MAX__ != 9223372036854775807L || __UINTPTR_MAX__ != 18446744073709551615UL || __SIZE_MAX__ != 18446744073709551615UL || __PTRDIFF_MAX__ != 9223372036854775807L
 #error sized integer maximum macros are wrong
 #endif
@@ -93,6 +105,8 @@ __LINE__) != -1) return 5;
   if (strcmp(__UINT_LEAST8_FMTX__, "hhX") != 0 || strcmp(__UINT_LEAST8_FMTo__, "hho") != 0 || strcmp(__UINT_LEAST8_FMTu__, "hhu") != 0 || strcmp(__UINT_LEAST8_FMTx__, "hhx") != 0 || strcmp(__UINT_LEAST16_FMTX__, "hX") != 0 || strcmp(__UINT_LEAST16_FMTo__, "ho") != 0 || strcmp(__UINT_LEAST16_FMTu__, "hu") != 0 || strcmp(__UINT_LEAST16_FMTx__, "hx") != 0 || strcmp(__UINT_LEAST32_FMTX__, "X") != 0 || strcmp(__UINT_LEAST32_FMTo__, "o") != 0 || strcmp(__UINT_LEAST32_FMTu__, "u") != 0 || strcmp(__UINT_LEAST32_FMTx__, "x") != 0 || strcmp(__UINT_LEAST64_FMTX__, "llX") != 0 || strcmp(__UINT_LEAST64_FMTo__, "llo") != 0 || strcmp(__UINT_LEAST64_FMTu__, "llu") != 0 || strcmp(__UINT_LEAST64_FMTx__, "llx") != 0) return 15;
   if (strcmp(__INT_FAST8_FMTd__, "hhd") != 0 || strcmp(__INT_FAST8_FMTi__, "hhi") != 0 || strcmp(__INT_FAST16_FMTd__, "hd") != 0 || strcmp(__INT_FAST16_FMTi__, "hi") != 0 || strcmp(__INT_FAST32_FMTd__, "d") != 0 || strcmp(__INT_FAST32_FMTi__, "i") != 0 || strcmp(__INT_FAST64_FMTd__, "lld") != 0 || strcmp(__INT_FAST64_FMTi__, "lli") != 0) return 16;
   if (strcmp(__UINT_FAST8_FMTX__, "hhX") != 0 || strcmp(__UINT_FAST8_FMTo__, "hho") != 0 || strcmp(__UINT_FAST8_FMTu__, "hhu") != 0 || strcmp(__UINT_FAST8_FMTx__, "hhx") != 0 || strcmp(__UINT_FAST16_FMTX__, "hX") != 0 || strcmp(__UINT_FAST16_FMTo__, "ho") != 0 || strcmp(__UINT_FAST16_FMTu__, "hu") != 0 || strcmp(__UINT_FAST16_FMTx__, "hx") != 0 || strcmp(__UINT_FAST32_FMTX__, "X") != 0 || strcmp(__UINT_FAST32_FMTo__, "o") != 0 || strcmp(__UINT_FAST32_FMTu__, "u") != 0 || strcmp(__UINT_FAST32_FMTx__, "x") != 0 || strcmp(__UINT_FAST64_FMTX__, "llX") != 0 || strcmp(__UINT_FAST64_FMTo__, "llo") != 0 || strcmp(__UINT_FAST64_FMTu__, "llu") != 0 || strcmp(__UINT_FAST64_FMTx__, "llx") != 0) return 17;
+#define XSTR(x) STR(x)
+  if (strcmp(XSTR(__INT8_C_SUFFIX__), "") != 0 || strcmp(XSTR(__INT16_C_SUFFIX__), "") != 0 || strcmp(XSTR(__INT32_C_SUFFIX__), "") != 0 || strcmp(XSTR(__INT64_C_SUFFIX__), "LL") != 0 || strcmp(XSTR(__UINT8_C_SUFFIX__), "") != 0 || strcmp(XSTR(__UINT16_C_SUFFIX__), "") != 0 || strcmp(XSTR(__UINT32_C_SUFFIX__), "U") != 0 || strcmp(XSTR(__UINT64_C_SUFFIX__), "ULL") != 0) return 18;
   puts(predefined_header_file());
   puts(predefined_generated_file());
   return ip + up + size + diff + im + um + wc + wi + c16 + c32 + l8 + l16 + l32 + l64 + u8 + u16 + u32 + u64 + f8 + f16 + f32 + f64 + uf8 + uf16 + uf32 + uf64 + 42;
