@@ -128,9 +128,14 @@ invocations, and the same recursive-self-expansion suppression as object-like
 macros. Variadic definitions accept `...` and substitute `__VA_ARGS__`, including
 omitted packs, trailing commas, comma-separated forwarding, and nested argument
 pre-expansion. Function-like definitions and uses also flow through included
-files and survive `#undef` and redefinition. Macro includes, `include_next`,
-pragmas, and unsupported directives still fail explicitly instead of being
-silently discarded.
+files and survive `#undef` and redefinition. Function-like macros support `#`
+stringizing with whitespace normalization and backslash/quote escaping. Both
+function-like and object-like replacements support `##` token pasting: operands
+that are parameters remain unexpanded beside `##`, empty arguments act as
+placemarkers, pasted tokens are validated and rescanned, and ordinary arguments
+are pre-expanded. Misplaced `#` or `##` and pastes that do not form exactly one
+preprocessing token are rejected. Macro includes, `include_next`, pragmas, and
+unsupported directives still fail explicitly instead of being silently discarded.
 
 Primary compilation supports nested `#if`, `#ifdef`, `#ifndef`, `#elif`,
 `#elifdef`, `#elifndef`, `#else`, and `#endif`, with per-file balancing and
@@ -144,8 +149,8 @@ division-by-zero errors. Inactive regions retain line breaks without opening
 includes or changing macro state. Conditional directives in dependency-only
 scanning remain explicitly unimplemented.
 
-Stringizing, token pasting, macro-generated includes, `__VA_OPT__`, GNU named
-variadic parameters, include guards, `#pragma once` semantics, predefined
+Macro-generated includes, `__VA_OPT__`, GNU named variadic parameters, include
+guards, `#pragma once` semantics, predefined
 macros, modules, full `-E` output, framework and built-in search paths, path
 canonicalization, and other dependency options remain pending. Redefinition and
 other diagnostic wording is not yet generally matched. This object-like subset

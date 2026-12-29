@@ -79,10 +79,11 @@ VALID = [
     "member_access_variations.cpp",
     "function_macro.c",
     "function_macro_variadic.c",
+    "function_macro_operators.c",
     "conditional.c",
     "conditional_include.c",
 ]
-INVALID = ["syntax.c", "unknown.c", "namespace.c", "extra-brace.c", "suffix.c", "too_big.c", "numeric_suffix_variations.c", "numeric_radix_overflow.c", "twice.c", "twice_local.c", "private.cpp", "function_macro_arity.c", "conditional_unterminated.c", "conditional_duplicate_else.c", "conditional_divzero.c", "conditional_unmatched.c", "conditional_malformed.c"]
+INVALID = ["syntax.c", "unknown.c", "namespace.c", "extra-brace.c", "suffix.c", "too_big.c", "numeric_suffix_variations.c", "numeric_radix_overflow.c", "twice.c", "twice_local.c", "private.cpp", "function_macro_arity.c", "function_macro_hash.c", "function_macro_paste_start.c", "function_macro_paste_end.c", "function_macro_paste_result.c", "conditional_unterminated.c", "conditional_duplicate_else.c", "conditional_divzero.c", "conditional_unmatched.c", "conditional_malformed.c"]
 # Apple Clang accepts extra tokens after #else as an extension; cc.py retains the strict diagnostic.
 
 
