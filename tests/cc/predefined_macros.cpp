@@ -85,6 +85,12 @@
 #if __FLT_MANT_DIG__ != 24 || __FLT_DIG__ != 6 || __FLT_DECIMAL_DIG__ != 9 || __FLT_MIN_EXP__ != (-125) || __FLT_MIN_10_EXP__ != (-37) || __FLT_MAX_EXP__ != 128 || __FLT_MAX_10_EXP__ != 38 || __FLT_HAS_DENORM__ != 1 || __DBL_MANT_DIG__ != 53 || __DBL_DIG__ != 15 || __DBL_DECIMAL_DIG__ != 17 || __DBL_MIN_EXP__ != (-1021) || __DBL_MIN_10_EXP__ != (-307) || __DBL_MAX_EXP__ != 1024 || __DBL_MAX_10_EXP__ != 308 || __DBL_HAS_DENORM__ != 1 || __LDBL_MANT_DIG__ != 53 || __LDBL_DIG__ != 15 || __LDBL_DECIMAL_DIG__ != 17 || __LDBL_MIN_EXP__ != (-1021) || __LDBL_MIN_10_EXP__ != (-307) || __LDBL_MAX_EXP__ != 1024 || __LDBL_MAX_10_EXP__ != 308 || __LDBL_HAS_DENORM__ != 1 || __DECIMAL_DIG__ != 17
 #error C++ floating characteristic macros are wrong
 #endif
+#if __FLT16_MANT_DIG__ != 11 || __FLT16_DIG__ != 3 || __FLT16_DECIMAL_DIG__ != 5 || __FLT16_MIN_EXP__ != (-13) || __FLT16_MIN_10_EXP__ != (-4) || __FLT16_MAX_EXP__ != 16 || __FLT16_MAX_10_EXP__ != 4 || __FLT16_HAS_DENORM__ != 1 || __FLT16_HAS_INFINITY__ != 1 || __FLT16_HAS_QUIET_NAN__ != 1
+#error C++ half-precision characteristic macros are wrong
+#endif
+#if defined(__FLT16_TRUE_MIN__) || defined(__FLT16_NORM_MIN__) || defined(__FLT16_HAS_SUBNORM__) || defined(__FLT16_IS_IEC_60559__) || defined(__FLT16_EVAL_METHOD__)
+#error C++ unsupported half-precision macros must remain undefined
+#endif
 #if defined(__FLT_HAS_SUBNORM__) || defined(__DBL_HAS_SUBNORM__) || defined(__LDBL_HAS_SUBNORM__)
 #error C++ floating HAS_SUBNORM macros must remain undefined
 #endif

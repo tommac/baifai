@@ -239,8 +239,14 @@ expand to `1` despite omission from `-dM`; the `HAS_SUBNORM` variants remain
 undefined. Fifteen floating-limit macros preserve the exact `MAX`, `MIN`,
 `EPSILON`, `DENORM_MIN`, and `NORM_MAX` literal tokens for all three types,
 including `F` / `L` suffixes and exponent signs. The `TRUE_MIN` and `NORM_MIN`
-variants remain undefined. Other target, integer-alias, format, and
-floating-point macros remain pending.
+variants remain undefined. Fifteen half-precision definitions cover the
+`FLT16` mantissa, decimal and exponent characteristics, denormal, infinity and
+quiet-NaN support, and exact `MAX`, `MIN`, `EPSILON`, `DENORM_MIN`, and
+`NORM_MAX` tokens with `F16` suffixes. The queried `FLT16_TRUE_MIN`,
+`FLT16_NORM_MIN`, `FLT16_HAS_SUBNORM`, `FLT16_IS_IEC_60559`, and
+`FLT16_EVAL_METHOD` variants remain undefined in both languages. Other target,
+integer-alias, format, floating-point, atomic, compiler-identification, and C++
+feature-test macros remain pending.
 
 Primary compilation supports nested `#if`, `#ifdef`, `#ifndef`, `#elif`,
 `#elifdef`, `#elifndef`, `#else`, and `#endif`, with per-file balancing and

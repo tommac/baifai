@@ -101,6 +101,12 @@ __LINE__) != -1) return 5;
 #if __FLT_MANT_DIG__ != 24 || __FLT_DIG__ != 6 || __FLT_DECIMAL_DIG__ != 9 || __FLT_MIN_EXP__ != (-125) || __FLT_MIN_10_EXP__ != (-37) || __FLT_MAX_EXP__ != 128 || __FLT_MAX_10_EXP__ != 38 || __FLT_HAS_DENORM__ != 1 || __DBL_MANT_DIG__ != 53 || __DBL_DIG__ != 15 || __DBL_DECIMAL_DIG__ != 17 || __DBL_MIN_EXP__ != (-1021) || __DBL_MIN_10_EXP__ != (-307) || __DBL_MAX_EXP__ != 1024 || __DBL_MAX_10_EXP__ != 308 || __DBL_HAS_DENORM__ != 1 || __LDBL_MANT_DIG__ != 53 || __LDBL_DIG__ != 15 || __LDBL_DECIMAL_DIG__ != 17 || __LDBL_MIN_EXP__ != (-1021) || __LDBL_MIN_10_EXP__ != (-307) || __LDBL_MAX_EXP__ != 1024 || __LDBL_MAX_10_EXP__ != 308 || __LDBL_HAS_DENORM__ != 1 || __DECIMAL_DIG__ != 17
 #error floating characteristic macros are wrong
 #endif
+#if __FLT16_MANT_DIG__ != 11 || __FLT16_DIG__ != 3 || __FLT16_DECIMAL_DIG__ != 5 || __FLT16_MIN_EXP__ != (-13) || __FLT16_MIN_10_EXP__ != (-4) || __FLT16_MAX_EXP__ != 16 || __FLT16_MAX_10_EXP__ != 4 || __FLT16_HAS_DENORM__ != 1 || __FLT16_HAS_INFINITY__ != 1 || __FLT16_HAS_QUIET_NAN__ != 1
+#error half-precision characteristic macros are wrong
+#endif
+#if defined(__FLT16_TRUE_MIN__) || defined(__FLT16_NORM_MIN__) || defined(__FLT16_HAS_SUBNORM__) || defined(__FLT16_IS_IEC_60559__) || defined(__FLT16_EVAL_METHOD__)
+#error unsupported half-precision macros must remain undefined
+#endif
 #if defined(__FLT_HAS_SUBNORM__) || defined(__DBL_HAS_SUBNORM__) || defined(__LDBL_HAS_SUBNORM__)
 #error floating HAS_SUBNORM macros must remain undefined
 #endif
@@ -124,6 +130,7 @@ __LINE__) != -1) return 5;
   if (strcmp(XSTR(__INT8_C_SUFFIX__), "") != 0 || strcmp(XSTR(__INT16_C_SUFFIX__), "") != 0 || strcmp(XSTR(__INT32_C_SUFFIX__), "") != 0 || strcmp(XSTR(__INT64_C_SUFFIX__), "LL") != 0 || strcmp(XSTR(__UINT8_C_SUFFIX__), "") != 0 || strcmp(XSTR(__UINT16_C_SUFFIX__), "") != 0 || strcmp(XSTR(__UINT32_C_SUFFIX__), "U") != 0 || strcmp(XSTR(__UINT64_C_SUFFIX__), "ULL") != 0) return 18;
   if (strcmp(__INTPTR_FMTd__, "ld") != 0 || strcmp(__INTPTR_FMTi__, "li") != 0 || strcmp(__PTRDIFF_FMTd__, "ld") != 0 || strcmp(__PTRDIFF_FMTi__, "li") != 0 || strcmp(__UINTPTR_FMTX__, "lX") != 0 || strcmp(__UINTPTR_FMTo__, "lo") != 0 || strcmp(__UINTPTR_FMTu__, "lu") != 0 || strcmp(__UINTPTR_FMTx__, "lx") != 0 || strcmp(__SIZE_FMTX__, "lX") != 0 || strcmp(__SIZE_FMTo__, "lo") != 0 || strcmp(__SIZE_FMTu__, "lu") != 0 || strcmp(__SIZE_FMTx__, "lx") != 0) return 19;
   if (strcmp(XSTR(__FLT_MAX__), "3.40282347e+38F") != 0 || strcmp(XSTR(__FLT_MIN__), "1.17549435e-38F") != 0 || strcmp(XSTR(__FLT_EPSILON__), "1.19209290e-7F") != 0 || strcmp(XSTR(__FLT_DENORM_MIN__), "1.40129846e-45F") != 0 || strcmp(XSTR(__FLT_NORM_MAX__), "3.40282347e+38F") != 0 || strcmp(XSTR(__DBL_MAX__), "1.7976931348623157e+308") != 0 || strcmp(XSTR(__DBL_MIN__), "2.2250738585072014e-308") != 0 || strcmp(XSTR(__DBL_EPSILON__), "2.2204460492503131e-16") != 0 || strcmp(XSTR(__DBL_DENORM_MIN__), "4.9406564584124654e-324") != 0 || strcmp(XSTR(__DBL_NORM_MAX__), "1.7976931348623157e+308") != 0 || strcmp(XSTR(__LDBL_MAX__), "1.7976931348623157e+308L") != 0 || strcmp(XSTR(__LDBL_MIN__), "2.2250738585072014e-308L") != 0 || strcmp(XSTR(__LDBL_EPSILON__), "2.2204460492503131e-16L") != 0 || strcmp(XSTR(__LDBL_DENORM_MIN__), "4.9406564584124654e-324L") != 0 || strcmp(XSTR(__LDBL_NORM_MAX__), "1.7976931348623157e+308L") != 0) return 20;
+  if (strcmp(XSTR(__FLT16_MAX__), "6.5504e+4F16") != 0 || strcmp(XSTR(__FLT16_MIN__), "6.103515625e-5F16") != 0 || strcmp(XSTR(__FLT16_EPSILON__), "9.765625e-4F16") != 0 || strcmp(XSTR(__FLT16_DENORM_MIN__), "5.9604644775390625e-8F16") != 0 || strcmp(XSTR(__FLT16_NORM_MAX__), "6.5504e+4F16") != 0) return 21;
   puts(predefined_header_file());
   puts(predefined_generated_file());
   return ip + up + size + diff + im + um + wc + wi + c16 + c32 + l8 + l16 + l32 + l64 + u8 + u16 + u32 + u64 + f8 + f16 + f32 + f64 + uf8 + uf16 + uf32 + uf64 + 42;
