@@ -16,6 +16,15 @@
 #if __CHAR_BIT__ != 8 || __SIZEOF_SHORT__ != 2 || __SIZEOF_INT__ != 4 || __SIZEOF_LONG__ != 8 || __SIZEOF_LONG_LONG__ != 8 || __SIZEOF_POINTER__ != 8
 #error C++ target integer layout macros are wrong
 #endif
+#if __ORDER_LITTLE_ENDIAN__ != 1234 || __ORDER_BIG_ENDIAN__ != 4321 || __ORDER_PDP_ENDIAN__ != 3412 || __BYTE_ORDER__ != __ORDER_LITTLE_ENDIAN__ || __LITTLE_ENDIAN__ != 1 || __BIGGEST_ALIGNMENT__ != 8 || __PIC__ != 2 || __pic__ != 2
+#error C++ byte order, alignment, and PIC macros are wrong
+#endif
+#if !defined(__REGISTER_PREFIX__) || !defined(__USER_LABEL_PREFIX__)
+#error C++ register and user label prefix macros must be defined
+#endif
+#if defined(__BIG_ENDIAN__) || defined(__PDP_ENDIAN__) || defined(__PIE__) || defined(__pie__)
+#error C++ unsupported target layout macros must remain undefined
+#endif
 #if __SCHAR_MAX__ != 127 || __SHRT_MAX__ != 32767 || __INT_MAX__ != 2147483647 || __LONG_MAX__ != 9223372036854775807L || __LONG_LONG_MAX__ != 9223372036854775807LL
 #error C++ signed integer maximum macros are wrong
 #endif

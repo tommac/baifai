@@ -254,7 +254,12 @@ with value `1`; the unsuffixed and 32-byte variants remain undefined. All six
 `float`, `double`, and `long double` `HAS_INFINITY` and `HAS_QUIET_NAN` macros
 expand to `1`, while the queried `FLT128` variants remain undefined. Other
 target, integer-alias, format, floating-point, compiler-identification, and C++
-feature-test macros remain pending.
+feature-test macros remain pending. Target layout also defines the three order
+constants as `1234`, `4321`, and `3412`, expands `__BYTE_ORDER__` through
+`__ORDER_LITTLE_ENDIAN__`, and sets `__LITTLE_ENDIAN__` to `1`.
+`__BIGGEST_ALIGNMENT__` is `8`; `__REGISTER_PREFIX__` is defined with an empty
+replacement and `__USER_LABEL_PREFIX__` with `_`; both PIC spellings are `2`.
+The big-endian, PDP-endian, and PIE indicator variants remain undefined.
 
 Primary compilation supports nested `#if`, `#ifdef`, `#ifndef`, `#elif`,
 `#elifdef`, `#elifndef`, `#else`, and `#endif`, with per-file balancing and
