@@ -518,6 +518,12 @@ $(SHORT)/short: $(SHORT)/short.bf $(NATIVE)
 	$(call NATIVE_BUILD,$(MAY_short),$<)
 short-check: $(SHORT)/short $(SHORT)/short_lib.bf $(filter target/cli/baifai,$(COMMAND))
 	BAIFAI=$(COMMAND) NATIVE=$(DRIP)/native NATIVE_RT=$(DRIP)/native_rt.bf BAIFAI_COMPILER=$(OUT)/rebuilt.bf $(PYTHON) -B bench/complex/short/check.py
+# Random programs and single calls whose answers Python itself gives. They speak of Python as 3.13 and 3.14 have it, and `python3` may be older.
+CPYTHON ?= $(or $(firstword $(shell command -v python3.14 python3.13 /opt/homebrew/bin/python3.14 /opt/homebrew/bin/python3.13)),python3)
+.PHONY: pythons-check
+pythons-check: $(SHORT)/short $(SHORT)/short_lib.bf $(filter target/cli/baifai,$(COMMAND))
+	$(CPYTHON) -B tests/pythons.py -n 200 --jobs 5
+	$(CPYTHON) -B tests/python_calls.py -n 8 --jobs 5
 # Compile one program in the short form, make up calls of its functions and print what they give, and what its `show` lines ask for, if it has any:
 # make short-run FILE=shop.b
 short-run: $(SHORT)/short $(SHORT)/short_lib.bf $(filter target/cli/baifai,$(COMMAND))

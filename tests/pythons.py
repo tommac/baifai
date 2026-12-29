@@ -869,6 +869,7 @@ def one(job):
 
 def main():
     import argparse, subprocess as sp
+    if sys.version_info < (3, 13): sys.exit("this asks Python 3.13 or newer, because the short form answers as these do: make pythons-check finds one")
     a = argparse.ArgumentParser(); a.add_argument("-n", type=int, default=300); a.add_argument("-s", default=None); a.add_argument("--only", type=int); a.add_argument("--free", action="store_true"); a.add_argument("--jobs", type=int, default=min(8, os.cpu_count() or 2)); a.add_argument("--show", type=int, default=5); a.add_argument("--reasons", type=int, default=0); a.add_argument("--cut", type=int, default=30); a.add_argument("--print", action="store_true")
     o = a.parse_args(); seed = o.s or sp.run(["git", "rev-parse", "--short=10", "HEAD^{tree}"], cwd=ROOT, capture_output=True, text=True).stdout.strip() or "0"
     which = [o.only] if o.only is not None else range(o.n); ways = ("free",) if o.free else ("free", "typed")

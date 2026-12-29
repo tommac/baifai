@@ -1,16 +1,17 @@
 #!/usr/bin/env python3
-"""tests/python_calls.py [values|names|small|patterns|fractions|sums|letters ...] [-n PROGRAMS] [-s SEED] [--jobs N] [--show N] [-m TEXT]: single calls in the short form, whose answers Python itself gives. A test harness.
+"""tests/python_calls.py [values|names|small|blanks|patterns|fractions|sums|letters ...] [-n PROGRAMS] [-s SEED] [--jobs N] [--show N] [-m TEXT]: single calls in the short form, whose answers Python itself gives. A test harness.
 
 tests/pythons.py writes whole programs. Here is what those meet too seldom:
   values     every built-in function, method and operator with values of every kind, fitting ones and others, without types
   names      every built-in function and method with each value given by its name, and with a name that it doesn't have
   small      the small functions of tests/python_calls.txt with random values: without types and with them, in Python's spelling and in the short one. Each that has had types has to get them still
+  blanks     the same small functions in Python's spelling with other blanks and line ends between their parts, wherever Python allows them
   patterns   random patterns with groups, classes, flags and what stands ahead or behind, over random texts
   fractions  every operator and function of numbers with each pair of special ones, such as nan, inf and -0.0
   sums       sums and means of random lists with whole numbers of any size, floats and a start, to the last digit
   letters    every character there is, with each method that asks for its kind or gives its other case, and with classes in patterns
 An answer has to be Python's, and a failure has to be of Python's kind. A call may be refused, or fail where Python goes on, only for a reason that stands in KNOWN."""
-import argparse, ast, collections, concurrent.futures as cf, functools, inspect, os, random, re, signal, subprocess, sys, symtable, tempfile, textwrap, unicodedata, warnings
+import argparse, ast, collections, concurrent.futures as cf, functools, inspect, io, os, random, re, signal, subprocess, sys, symtable, tempfile, textwrap, tokenize, unicodedata, warnings
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent)); sys.dont_write_bytecode = True
@@ -303,6 +304,43 @@ def small(seed, n, of, short):
     return sum(len(x.calls) for x in items + plain_), bad
 
 
+# ---------------------------------------------------------------- blanks
+def spaced(r, code):
+    """The same code to Python, as its tree shows, with other blanks between its parts."""
+    tree = ast.dump(ast.parse(textwrap.dedent(code)))
+    for _ in range(6):
+        lines = code.split("\n"); cuts = []; last = None; depth = inside = 0
+        for t in tokenize.generate_tokens(io.StringIO(code).readline):
+            kind = tokenize.tok_name[t.type]
+            if kind in ("NEWLINE", "NL", "INDENT", "DEDENT", "COMMENT", "ENDMARKER"): last = None; continue
+            if kind.endswith("STRING_END"): inside -= 1
+            if last and last.end[0] == t.start[0] and not inside and not kind.endswith("STRING_END"):
+                a, b = last.end[1], t.start[1]; line = lines[t.start[0] - 1]; apart = all(c.isalnum() or c in "_\"'" for c in (line[a - 1], line[b])); k = r.random()
+                new = line[a:b] if k < 0.5 else " " if k < 0.8 else "  " if k < 0.85 else " \\\n  " if k < 0.88 else "\n  " if k < 0.93 and depth else " " if apart else ""
+                cuts.append((t.start[0] - 1, a, b, new))
+            if kind.endswith("STRING_START"): inside += 1
+            if kind == "OP": depth += (t.string in "([{") - (t.string in ")]}")
+            last = t
+        for row, a, b, new in reversed(cuts): lines[row] = lines[row][:a] + new + lines[row][b:]
+        other = "\n".join(lines)
+        try:
+            if other != code and ast.dump(ast.parse(textwrap.dedent(other))) == tree: return other
+        except SyntaxError: pass
+    return code
+
+
+def blanks(seed, n, of):
+    r = random.Random(f"blanks/{seed}/{n}"); ts = templates(); random.Random(f"blanks/{seed}").shuffle(ts); items, typed = [], []
+    for i, (mark, whole, code, names) in enumerate(t for t in ts[n::of] if t[0] != "s"):
+        f = f"t_{i}"; world = {}; other = spaced(r, written(f, code, whole, names, False)); exec(IMPORTS + other, world); calls, want = [], []
+        for _ in range(3 if names else 1):
+            c = f"{f}({', '.join(repr(near(r) if x in 'ijkn' and 'range(' in code else KINDS[x](r)) for x in names)})"
+            if c not in calls and (w := answer(c, world, 0.5)) is not None: calls.append(c); want.append(w)
+        if calls: items.append(Item(other.rstrip("\n"), other, calls, want)); typed += items[-1:] if mark in "+p" else []
+    bad = judged("free", IMPORTS, items) + [(x, c, w, g.replace("refused: ", "gets no types any more: ", 1)) for x, c, w, g in judged("typed", IMPORTS, typed)]
+    return sum(len(x.calls) for x in items), bad
+
+
 # ---------------------------------------------------------------- patterns
 LETTERS = ("abc-", "aAbB1_ .-\n\tzZéÉßſK²٣ñǅΣσς中\u00a0\u0130\u0131µμ")
 EDGES = ("^", "$", r"\b", r"\B", r"\A", r"\Z", "(?=", "(?!", "(?<")
@@ -407,10 +445,12 @@ def one(job): f, *more = job; return f, *globals()[f](*more)
 
 
 def main():
+    if sys.version_info < (3, 13): sys.exit("this asks Python 3.13 or newer, because the short form answers as these do: make pythons-check finds one")
     a = argparse.ArgumentParser(); a.add_argument("which", nargs="*", default=[]); a.add_argument("-n", type=int, default=16); a.add_argument("-s", default=None); a.add_argument("--jobs", type=int, default=5); a.add_argument("--show", type=int, default=40); a.add_argument("-m", default="")
-    o = a.parse_args(); which = o.which or ["values", "names", "small", "patterns", "fractions", "sums", "letters"]; seed = o.s or subprocess.run(["git", "rev-parse", "--short=10", "HEAD^{tree}"], cwd=p.ROOT, capture_output=True, text=True).stdout.strip() or "0"; jobs = []
+    o = a.parse_args(); which = o.which or ["values", "names", "small", "blanks", "patterns", "fractions", "sums", "letters"]; seed = o.s or subprocess.run(["git", "rev-parse", "--short=10", "HEAD^{tree}"], cwd=p.ROOT, capture_output=True, text=True).stdout.strip() or "0"; jobs = []
     if "letters" in which: jobs += [("letters", seed, i) for i in range(len(ASKED))]
     if "small" in which: n = max(1, len(templates()) // 40); jobs += [("small", seed, i, n, s) for i in range(n) for s in (False, True)]
+    if "blanks" in which: n = max(1, len(templates()) // 60); jobs += [("blanks", seed, i, n) for i in range(n)]
     if "values" in which: jobs += [("values", seed, i) for i in range(o.n)]
     if "names" in which: jobs += [("names", seed, i, 16) for i in range(16)]
     if "sums" in which: jobs += [("sums", seed, i) for i in range(o.n)]
