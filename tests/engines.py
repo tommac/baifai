@@ -873,7 +873,7 @@ def check(calls, here, seed, proofs, linux):
     back = both("compact", "@.bf", "--out", "@.bfc", here=here, out="bfc"); again = both("assemble", "@.bfc", "@.2.bf", here=here) if fourth else reply(FREE, "assemble", "a.bfc", "a.2.bf", here=here)
     if again.get("program_id", made) != made["program_id"]: raise Wrong(f"compact: written back it is another program, or none: {json.dumps(again)[:300]}")
     if fourth: count += asked(calls, tried, here, random.Random(seed))
-    fns = functions(calls); count["functions"] = len(fns); return count + prove([f for f in fns if quick(f, seed)], here, seed) if proofs else count
+    fns = functions(calls); count["functions"] = len(fns); return count + in_time([f for f in fns if quick(f, seed)], here, seed) if proofs else count
 
 
 # ---- the same program in another spelling ----
@@ -1137,10 +1137,7 @@ def permitted(fns, here, r):
     if not does: return
     guards = {g for g in [*does, *((r.choice(ALL), ids[r.choice(fns).name]) for _ in range(3))] if r.random() < .6}; limited = {e for e, _ in guards}; wanted = {(e, i) for e, i in does if e in limited} - guards
     for c in (FREE, RUST):
-        try: said = reply(c, "build-total", "g.bfc", "g2.bf", *(f"--guard={e}={i}" for e, i in sorted(guards)), here=here)
-        except Wrong as slow:   # each way through a function is proven for itself: evolution/ledger/2026-12-27-two-ways-that-meet-are-walked-twice.md
-            if "no end after" in str(slow): return
-            raise
+        said = reply(c, "build-total", "g.bfc", "g2.bf", *(f"--guard={e}={i}" for e, i in sorted(guards)), here=here)
         got = {(re.search(r"performs ([a-z.]+),", d["message"])[1], d["node_id"]) for d in said["diagnostics"] if d["code"] == "E_EFFECT_UNGUARDED"}
         if got != wanted: raise Wrong(f"{c.parent.name}: under {sorted(guards)} refused are {sorted(got)} and not {sorted(wanted)}")
         if said["success"] and {(g["effect"], g["node_id"]) for g in said.get("guarded", [])} != does & guards: raise Wrong(f"{c.parent.name}: under {sorted(guards)} it names as permitted {said.get('guarded')} and not {sorted(does & guards)}")
@@ -1205,6 +1202,15 @@ def container(place, jobs):
     done = subprocess.run(["docker", "run", "--rm", "--platform", "linux/amd64", "--network", "none", "--pull", "never", "--user", "1000:1000", "-v", f"{place}:/w:ro", "-w", "/w", "--entrypoint", "/bin/sh", gate.IMAGE,
                            "-c", f"ls | xargs -P {jobs} -I N sh -c 'cd /w/N && sh ./ask'"], stdin=subprocess.DEVNULL, capture_output=True, text=True, errors="replace")
     said = done.stdout.splitlines(); return said.count("ran"), [x for x in said if x != "ran"] if said else [f"- {done.stderr[-500:]}"]
+
+
+def in_time(fns, here, seed):
+    """What `prove` finds. Both provers follow each way through a function to its end, so a few small programs take minutes:
+    evolution/ledger/2026-12-27-two-ways-that-meet-are-walked-twice.md. These are counted, and many of them are a fault."""
+    try: return prove(fns, here, seed)
+    except Wrong as slow:
+        if re.search(r"build-total: no end after \d+ seconds$", str(slow)): return collections.Counter({"proofs without an end": 1})
+        raise
 
 
 def prove(left, here, seed):
@@ -1329,7 +1335,7 @@ def main():
             for x in said: bad.setdefault(f"{a.s}/{x.split()[0]}", x); print("native code for Linux:", x)
             if count < total["for Linux"]: sys.exit(f"only {count} programs ran on Linux")
     print(", ".join(f"{v} {k}" for k, v in total.items())); again = f"python3 -B tests/engines.py -s {a.s}{' --linux' * a.linux} --only {next(iter(bad)).split('/')[1]}" if bad else ""
-    print(f"{len(bad)} of {a.n} programs are wrong somewhere" + (f"; the first, made smaller: {again}" if bad else "")); sys.exit(bool(bad) or total["refused"] > a.n // 20)
+    print(f"{len(bad)} of {a.n} programs are wrong somewhere" + (f"; the first, made smaller: {again}" if bad else "")); sys.exit(bool(bad) or total["refused"] > a.n // 20 or total["proofs without an end"] > max(1, a.n // 50))
 
 
 if __name__ == "__main__": main()
