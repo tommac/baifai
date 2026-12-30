@@ -668,7 +668,7 @@ test large:(do
 | `E_MODULE_SIZE` | a type over 16,384 parts, as by `(tup v v)` 14 times: use a list |
 | `E_PRECONDITION` in a test | the test calls a function with a value that its `?` forbids |
 
-For a conditional result, the guest verifier can carry `==` and `!=` on an integer parameter and a literal or another parameter into the result check. Swapping operands is safe. A join keeps only shared facts. With 256 boolean facts already stored, new comparison keys are skipped. A missing fact can leave the result unproven. Keep the original contract.
+For a direct guard or result check, the verifier can reuse `==` and `!=` between an integer parameter and a literal or another parameter, in either order. A compound precondition may still need a separate proof. A join keeps only shared facts. At 256 boolean facts, new comparison keys are skipped. If a proof stays open, keep the original contract.
 
 ```bfc
 !bf2 sentinel

@@ -2737,28 +2737,47 @@ fn apply_cond_rec(Dbm Opd B {I (* I Inst)} I I)->Dbm ~ (* 2 (clamp (- 4096 $5) 0
                                           (@dbm_constrain_diff (.3 oa) (.1 ob) (.2 ob) (.1 oa) (.2 oa) (@i128_zero))
                                           (.3 oa)))
                                       (if (| (& (== op 32) $2) (& (== op 33) (== $2 false)))
-                                        (let ((oa (@dbm_operand_var (@dbm_note_eq st1 a b true) a db))
+                                        (let ((oa (@dbm_operand_var st1 a db))
                                               (ob (@dbm_operand_var (.3 oa) b db)))
                                           (if (& (.0 oa) (.0 ob))
                                             (let ((s2 (@dbm_constrain_diff (.3 ob) (.1 oa) (.2 oa) (.1 ob) (.2 ob) (@i128_zero))))
                                               (@dbm_constrain_diff s2 (.1 ob) (.2 ob) (.1 oa) (.2 oa) (@i128_zero)))
                                             (.3 ob)))
                                         (if (| (& (== op 33) $2) (& (== op 32) (== $2 false)))
-                                          (let ((ne (@dbm_note_eq st1 a b false))
-                                                (is_a0 (& (== (.0 a) 2) (== (.1 a) 0)))
+                                          (let ((is_a0 (& (== (.0 a) 2) (== (.1 a) 0)))
                                                 (is_b0 (& (== (.0 b) 2) (== (.1 b) 0))))
                                             (if (| is_a0 is_b0)
                                               (let ((other (if is_a0 b a))
-                                                    (oo (@dbm_operand_var ne other db))
+                                                    (oo (@dbm_operand_var st1 other db))
                                                     (s2 (.3 oo)))
                                                 (if (& (.0 oo) (@i128_eq (.2 oo) (@i128_zero)))
                                                   (@dbm_set_nonzero s2 (get_or (.0 s2) (.1 oo) (tup 0 0 0)))
                                                   s2))
-                                              ne))
+                                              st1))
                                           st1)))))))))))))))))))))
 
 fn apply_cond(Dbm Opd B {I (* I Inst)} I)->Dbm:
-  (@apply_cond_rec $0 $1 $2 $3 $4 0)
+  (@dbm_direct_eq (@apply_cond_rec $0 $1 $2 $3 $4 0) $1 $2 $3)
+; Scalarization may lower != to the negation of ==. Accept one such wrapper.
+; A comparison inside a conjunction or disjunction cannot stand for the whole goal.
+fn dbm_direct_eq(Dbm Opd B {I (* I Inst)})->Dbm:
+  (if (!= (.0 $1) 6) $0
+    (match (map_get $3 (.1 $1))
+      ((_) $0)
+      ((df)
+        (let ((ins (.1 df)) (ops (.6 ins)))
+          (if (& (== (.1 ins) 38) (== (list_len ops) 1))
+            (@dbm_atomic_eq $0 (get_or ops 0 (tup 0 0)) (! $2) $3)
+            (@dbm_atomic_eq $0 $1 $2 $3))))))
+fn dbm_atomic_eq(Dbm Opd B {I (* I Inst)})->Dbm:
+  (if (!= (.0 $1) 6) $0
+    (match (map_get $3 (.1 $1))
+      ((_) $0)
+      ((df)
+        (let ((ins (.1 df)) (op (.1 ins)) (ops (.6 ins)))
+          (if (& (| (== op 32) (== op 33)) (== (list_len ops) 2))
+            (@dbm_note_eq $0 (get_or ops 0 (tup 0 0)) (get_or ops 1 (tup 0 0)) (if (== op 32) $2 (! $2)))
+            $0)))))
 
 fn proves_bool_true_rec(Dbm Opd {I (* I Inst)} I I)->(* B Dbm) ~ (+ (* 2 (clamp (- 4096 $4) 0 4096)) 1):
   (if (.5 $0) (tup true $0)
@@ -2796,7 +2815,8 @@ fn proves_bool_true_rec(Dbm Opd {I (* I Inst)} I I)->(* B Dbm) ~ (+ (* 2 (clamp 
                       (_ (tup false st))))))))))))
 
 fn proves_bool_true(Dbm Opd {I (* I Inst)} I)->(* B Dbm):
-  (@proves_bool_true_rec $0 $1 $2 $3 0)
+  (if (.5 (@dbm_direct_eq $0 $1 false $2)) (tup true $0)
+    (@proves_bool_true_rec $0 $1 $2 $3 0))
 
 fn dbm_bind_block_args_loop(Dbm I I [Opd] I)->Dbm ? (>= $4 0) ~ (ssub (list_len $3) $4):
   (if (>= $4 (list_len $3)) $0
@@ -2907,11 +2927,11 @@ fn dbm_step_inst(Dbm Inst {I (* I Inst)} I B B)->(* B [Dbm]):
                     (tup false (list Dbm))
                     (tup true (list Dbm (if (== op 19) (@dbm_relate_quotient s1 dv a b $3) s1)))))))))
         ((32 33 34 35 36 37 38 39 40)
-          (let ((pt (@proves_bool_true st dst_op $2 $3))
+          (let ((pt (@proves_bool_true_rec st dst_op $2 $3 0))
                 (s1 (.1 pt)))
             (if (.0 pt)
               (tup true (list Dbm (@dbm_set_bool s1 (tup 4 dst 0) true)))
-              (let ((pos (@apply_cond s1 dst_op true $2 $3))
+              (let ((pos (@apply_cond_rec s1 dst_op true $2 $3 0))
                     (s2 (@dbm_with_work s1 (.6 pos))))
                 (tup true (list Dbm (if (.5 pos) (@dbm_set_bool s2 (tup 4 dst 0) false) s2)))))))
         (41
