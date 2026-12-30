@@ -676,7 +676,15 @@ def run(cmd, seconds=60, **more):
     return p.returncode, p.stdout.decode(errors="replace"), p.stderr.decode(errors="replace")
 
 
-def source(text, calls, marks=False): return text + "".join(f"show {c}\n" + (f'show "{MARK}{i}"\n' if marks else "") for i, c in enumerate(calls))
+def shows(calls, marks=False):
+    return "".join(f"show {c}\n" + (f'show "{MARK}{i}"\n' if marks else "") for i, c in enumerate(calls))
+
+
+def source(text, calls, marks=False):
+    # A sheet of bare show lines reads unprefixed braces in the short spelling.
+    # Put the spelling declaration last so typed refusals still name the same calls.
+    spelling = "" if re.search(r"^def\s", text, re.M) else "def _python_sheet(): return 0\n"
+    return text + shows(calls, marks) + spelling
 
 
 def free(d, text, calls, seconds=20):
@@ -880,6 +888,34 @@ def one(job):
     return i, faults, became, len(p.calls), small
 
 
+def sheet_spelling(check_types):
+    """Keep the two meanings of the same unprefixed text distinct."""
+    # Seed 2a9ba3e1a2, program 193, call 13. Keep the expression independent of generator changes.
+    text = "import re, math, itertools, functools, collections, heapq, bisect, json, string\n"
+    calls = ["(lambda x, y=2: x * y - len('-'.join(['90:b .z ', '!c-', '!-aa,', 'x=1;y=2', '{x}'])))(int(False))",
+             "(lambda x: '{x}')(0)", "(lambda x: f'{x}')(0)", "(lambda x: r'{x}')(0)",
+             "'{x}'", "['{x}' for x in [0]]"]
+    with tempfile.TemporaryDirectory() as td:
+        d = Path(td)
+        f = d / "p.b"
+        f.write_text(text + shows(calls))
+        code, out, err = run([SHORT, "run", str(f)])
+        if code or err or out != '-28\n"0"\n"0"\n"{x}"\n"{x}"\n["0"]\n':
+            raise AssertionError(("short sheet", code, out, err))
+        want = python(text, calls)
+        code, got = free(d, text, calls)
+        if code or got != want or not got.startswith("-30\n"):
+            raise AssertionError(("Python sheet", code, want, got))
+        if check_types:
+            # Direct calls of anonymous functions cannot be lowered with types.
+            comprehensions = ["['{x}' for x in [0]]", "[f'{x}' for x in [0]]", "[r'{x}' for x in [0]]"]
+            want = python("", comprehensions)
+            how, got = typed(d, "", comprehensions)
+            if how != "ran" or got != want:
+                raise AssertionError(("typed Python sheet", how, want, got))
+    print(f"{len(calls)} sheet expressions checked in both spellings")
+
+
 def late_locals():
     """A missing binding must fail. A bound optional value must round-trip, even when empty."""
     text = """def branch(p):
@@ -990,6 +1026,7 @@ def main():
     if o.print:
         for i in which: p = Program(f"{seed}/{i}"); print(source(p.text, p.calls))
         return 0
+    sheet_spelling(not o.free and o.only is None)
     if not o.free and o.only is None: late_locals()
     count = collections.Counter(); bad = []; calls = 0
     with cf.ProcessPoolExecutor(o.jobs) as pool:

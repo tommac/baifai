@@ -1436,8 +1436,9 @@ def main():
         entry_trap()
         formatter_guard()
         shared_step()
-        # Also keep the byte list whose literal was hidden behind a local name.
-        for case in ("238608f343/243", "small-guard-check/11", "3eb40b30fb/244", "d1fa5b35db/145"):
+        # Keep the byte list hidden behind a local name and the inlined calls
+        # whose literal remainders made the two safety checks disagree.
+        for case in ("238608f343/243", "small-guard-check/11", "3eb40b30fb/244", "d1fa5b35db/145", "2a9ba3e1a2/386"):
             seed, wrong, count, _ = one((case, False, ""))
             if wrong or count.get("refused") or count.get("proofs without an end"): sys.exit(f"{seed}: {wrong or dict(count)}")
     if a.linux and subprocess.run(["docker", "image", "inspect", gate.IMAGE], stdin=subprocess.DEVNULL, capture_output=True).returncode: return print("no container here, only GitHub's machines run this")
