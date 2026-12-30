@@ -51,6 +51,7 @@ def main():
         ("line_directive.c", False, 42, None),
         ("line_directive_extra.c", False, 42, None),
         ("line_marker.c", False, 42, None),
+        ("line_marker_flags.c", False, 42, None),
         ("null_directive.c", False, 42, None),
         ("string.c", False, 0, "cc string ok\n"),
         ("overload.cpp", True, 42, None),
@@ -154,7 +155,7 @@ def main():
             raise SystemExit(f"{name}: expected stdout {stdout!r}, got {actual!r}")
         print(f"PASS {name}: exit {status}" + (f", stdout {stdout.strip()!r}" if stdout else ""))
 
-    invalid = ["syntax.c", "unknown.c", "namespace.c", "extra-brace.c", "include-missing.c", "suffix.c", "too_big.c", "numeric_suffix_variations.c", "numeric_radix_overflow.c", "twice.c", "twice_local.c", "private.cpp", "function_macro_arity.c", "function_macro_named_variadic_duplicate.c", "function_macro_named_variadic_trailing.c", "function_macro_named_variadic_unterminated.c", "function_macro_va_opt_object.c", "function_macro_va_opt_nested.c", "function_macro_va_opt_unterminated.c", "function_macro_va_opt_missing_open.c", "function_macro_hash.c", "function_macro_paste_start.c", "function_macro_paste_end.c", "function_macro_paste_result.c", "macro_include_empty.c", "macro_include_name.c", "macro_include_missing.c", "line_directive_missing.c", "line_directive_number.c", "line_directive_filename.c", "line_directive_escape.c", "line_marker_number.c", "conditional_unterminated.c", "conditional_duplicate_else.c", "conditional_divzero.c", "conditional_trailing.c", "conditional_unmatched.c", "conditional_malformed.c"]
+    invalid = ["syntax.c", "unknown.c", "namespace.c", "extra-brace.c", "include-missing.c", "suffix.c", "too_big.c", "numeric_suffix_variations.c", "numeric_radix_overflow.c", "twice.c", "twice_local.c", "private.cpp", "function_macro_arity.c", "function_macro_named_variadic_duplicate.c", "function_macro_named_variadic_trailing.c", "function_macro_named_variadic_unterminated.c", "function_macro_va_opt_object.c", "function_macro_va_opt_nested.c", "function_macro_va_opt_unterminated.c", "function_macro_va_opt_missing_open.c", "function_macro_hash.c", "function_macro_paste_start.c", "function_macro_paste_end.c", "function_macro_paste_result.c", "macro_include_empty.c", "macro_include_name.c", "macro_include_missing.c", "line_directive_missing.c", "line_directive_number.c", "line_directive_filename.c", "line_directive_escape.c", "line_marker_number.c", "line_marker_return.c", "conditional_unterminated.c", "conditional_duplicate_else.c", "conditional_divzero.c", "conditional_trailing.c", "conditional_unmatched.c", "conditional_malformed.c"]
     for name in invalid:
         source = ROOT / "tests" / "cc" / name
         output = OUT / f"invalid-{source.stem}.s"

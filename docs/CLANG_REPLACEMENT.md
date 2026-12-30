@@ -190,8 +190,10 @@ escapes for control and non-ASCII bytes. Non-UTF-8 filename results remain
 pending. Extra tokens after a valid filename are accepted as in Clang.
 Diagnostics for zero, large lines, leading zeroes, and extra tokens are not yet
 emitted. Basic GNU `# NUMBER` and `# NUMBER "FILE"` markers share the same
-source remapping; numeric marker flags and their include-stack/system-header
-semantics remain pending. Null directives containing only `#`, whitespace, and
+source remapping. Marker flags `1` and `2` maintain a presumed include stack,
+including across real header entry and return; an unmatched return is rejected.
+Flag `3` system-header state, flag `4` semantics, and other predefined macro
+interactions remain pending. Null directives containing only `#`, whitespace, and
 comments are preserved as blank source lines, including in skipped branches.
 
 Other predefined macros remain pending.
