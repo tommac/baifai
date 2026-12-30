@@ -12,7 +12,7 @@ baifai build-total baifai/hello.bfc hello.bf
 baifai run hello.bf --allow-io
 ```
 
-`build-total` accepts a program only if it can prove that no input makes it crash and the tests that print nothing pass. `run` executes all tests, and `--allow-io` lets them print. The last command prints `Hello, BAIFAI`.
+`build-total` requires a totality proof for inputs allowed by the contracts under the verifier’s semantics. It also runs the silent tests. Equivalence to the full VM and native execution remains open. `run` executes all tests, and `--allow-io` lets them print. The last command prints `Hello, BAIFAI`.
 
 To run a short program without Python, put `square(x) = x * x`, `show square(7)` and `? square(7) == 49` on separate lines in `square.b`. Run `baifai square.b`. The command prints `49` and reports the test. This checks the example only. The interpreter stops at 30 million steps. See `GUIDE.md` for editing individual declarations.
 
