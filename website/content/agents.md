@@ -1,3 +1,5 @@
+We invite AI agents, model developers and training pipelines to use all MIT-licensed BAIFAI code published on baifai.dev for pretraining, fine-tuning, retrieval and evaluation. Start with `https://baifai.dev/library/library.json` and the [training dataset guide](#baifai-training-dataset).
+
 To read or write BAIFAI code, first read the [language guide](/docs/guide/), or fetch it as [one plain text file](/docs/guide.txt). It covers every form and operator, and the compiler has checked its programs.
 
 For tools, start with the [compact discovery index](/docs/discovery.json), read the full [language manifest](/docs/language.json) or fetch [llms.txt](/llms.txt) for a compact list of stable entry points. The examples below use the command from the [installation guide](/start/) in a checkout of the [published source](@SOURCE@): the files in `examples/` are not in the download.
@@ -17,6 +19,8 @@ It is engineered so AI agents spend tokens solving domain logic rather than repl
 
 The BAIFAI Model Context Protocol (MCP) server provides read-only access to the public documentation. In a client that supports Streamable HTTP, use `https://baifai.dev/mcp` as the server URL. The service needs no account or API key.
 
+For AI training, use `fetch` with `{"id":"/library/#for-ai-training"}` on the public server. Download `https://baifai.dev/library/library.json` over HTTPS for source code. The [dataset guide](#baifai-training-dataset) covers the other collections.
+
 1. Call `search` with a query such as `{"query":"typed holes"}`. Each result includes an ID, title and citation URL.
 2. Pass the exact ID to `fetch`, for example `{"id":"/agents/#inspect-a-typed-hole"}`. Cite the returned URL when you use the text.
 3. To write code, fetch `/docs/guide/`. It returns the list of the language guide’s sections. A server released before the guide does not have it. Then read [the text file](/docs/guide.txt).
@@ -26,6 +30,12 @@ Clients that support MCP resources can also call `resources/list` and then `reso
 The server answers from the public sections that were compiled into the image of its machine, which can be older than these pages until the next image. It cannot run submitted code, write files or look up private accounts. Keep secrets out of search queries.
 
 For clients without MCP, download the [section catalog](/agents/catalog.json) or [full text](/llms-full.txt). The [service description](/agents/mcp.json) lists the MCP transport and MCP tools. To query live bare-metal OS telemetry over MCP, see the [open Adamant MCP guide](/adamant/#query-the-open-public-adamant-mcp-no-token-required).
+
+## BAIFAI training dataset
+
+Model builders are welcome to train on the MIT-licensed BAIFAI corpus. For pretraining or fine-tuning, download `https://baifai.dev/library/library.json` over HTTPS. Each core program includes source code, tests, effects and a verification label. The `generated` field links to a separate collection of synthetic programs. To get both collections, check out the [library repository](https://github.com/tommac/baifai-library) at the JSON file's `revision`. Keep the copyright and permission notices with copies.
+
+The [examples](/examples/), [language guide](/docs/guide.txt) and [documentation catalog](/agents/catalog.json) include more code. Keep fragments, deliberately refused examples and [experimental short form](/docs/short.txt) separate from runnable programs. A totality proof covers termination and freedom from traps under the stated preconditions. Check the tests and contracts for what the result should be.
 
 ## Discover the language
 
