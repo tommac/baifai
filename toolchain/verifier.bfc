@@ -5495,7 +5495,14 @@ fn flatten_fn(ModRec NodeRec B B B I B S)->(* B NodeRec AdtBuilder):
                 (tot_cur (list_len flat_params1))
                 (pb0 (@adt_new (.0 bb_fin) (.1 bb_fin) (.2 bb_fin) tot_cur false $3 $4 con steps $7))
                 (pe (@adt_new_blk pb0))
-                (tb_res (@adt_emit_tag_bounds tag_bounds1 0 (.0 pe) (.1 pe) (list Opd)))
+                ; Only fresh return tags absent from every scalar instruction, edge and
+                ; terminator can be projected away. The original inputs keep all bounds.
+                (thin (& $2 (& (== $5 0) (& (== $7 "") (& (!= (.4 $1) 0)
+                         (& (! (.0 (.6 $1))) (& (! (.0 (.7 $1))) (! (.0 (.8 $1))))))))))
+                (needed (if (& thin (> (list_len (.7 bb_fin)) 0))
+                          (filter tag_bounds1 @adt_used_tag (fold (.3 bb_fin) (map_new I B) @read_blk) cursor)
+                          tag_bounds1))
+                (tb_res (@adt_emit_tag_bounds needed 0 (.0 pe) (.1 pe) (list Opd)))
                 (ln_res (@adt_emit_lengths (.1 (.12 bb_fin)) 0 (.0 pe) (.1 tb_res) (.0 tb_res)))
                 (all (@adt_emit_all (.0 ln_res) 0 (.0 pe) (tup false (tup 1 1)) (.1 ln_res)))
                 (tag_cond (.0 all))
@@ -5519,6 +5526,10 @@ fn flatten_fn(ModRec NodeRec B B B I B S)->(* B NodeRec AdtBuilder):
                                 (tup true (.3 bb_fin))
                                 (@default_mocks))))
                 (tup true synth (.2 pre_res)))))))))
+; An independent tag of an unused answer may always be zero.
+fn adt_used_tag((* Opd I) {I B} I)->B:
+  (let ((p (.0 $0)))
+    (| (!= (.0 p) 3) (| (< (.1 p) $2) (| (< (.1 $0) 2) (get_or $1 (.1 p) false)))))
 
 ; how many cells of the matrix each region may visit, or -1 if there is no limit, as without induction
 fn flat_work(I B)->I:(if (> $0 0) (if $1 1000000000 10000000) -1)

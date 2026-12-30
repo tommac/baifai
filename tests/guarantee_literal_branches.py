@@ -112,6 +112,27 @@ def replay(guest, compiler):
     check("safe", repeated("z"), both("c3ea3e3b9702d8f24d0fbba32aca819190aa1dbbf528665f8030ec9fcf45fe74"),
           artifact="f64fbdaf43e474a5c79e9dce7732cfed6193770de838505e201a3cc5866b0231")
 
+    # Clock and random values lead to many optional string results. Keep the
+    # original proof request and the independently compiled successful function.
+    seed = "d1fa5b35db/180"
+    fns = engines.functions(engines.Chance(seed).calls)
+    def tag_source(names):
+        return ("!bf2 proofs\n" + "\n".join(engines.declare(f) for f in fns if f.name in names) + "\n").encode()
+    source = tag_source({"f0", "f1", "f2", "f3", "f4", "f8", "f10", "f11", "f12", "f13"})
+    if sha(source) != "d20c46cdbc1876fa4714f04b87a4105834e774929047841ae56fec944ff6d886":
+        raise AssertionError((seed, sha(source)))
+    check(seed, source, errors=[("f2", "E_COUNTEREXAMPLE", "")] * 2 + [
+        ("f12", "E_COUNTEREXAMPLE", ""), ("f13", "E_TOTAL_UNPROVEN", ""),
+        ("f10", "E_TOTAL_UNPROVEN", ""), ("f11", "overflow", "use ssub instead of -")], seconds=60)
+    check("fresh-tags", tag_source({"f1"}), artifact="e8ee85d3101b3d05cc0d64f780108286bf082e9a21d3259a0dc80fc8e937ec75")
+    # An unused answer cannot hide a trap. A used tag must retain both outcomes.
+    option = '(str_slice "q" 0 (clock_now))'
+    for ident, tail in (
+            ("unused", f"(let ((x {option})) (/ 7 $0))"),
+            ("none", f"(match {option} ((_) (/ 7 $0)) ((s) 1))"),
+            ("some", f"(match {option} ((_) 1) ((s) (/ 7 $0)))")):
+        check("tag-" + ident, probe(tail, "clock"), errors=[("f", "zero divisor", "(sdiv_or 7 $0 0)")])
+
     # Only the deterministic generator from engines.permitted. Freeze the actual
     # input and grants independently of any answer from the guest under test.
     seed = "8ef3ec9230/38"

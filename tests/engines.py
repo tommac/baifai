@@ -431,8 +431,12 @@ class Make:
 
     def low(self, n):
         """Numbers for bytes: a written one above 255 is refused, of a computed one the low 8 bits count."""
-        for k in n.k:
-            if k.t == "I" and k.op == "const" and n.op in ("list", "list_push"): k.a &= 255
+        for i, k in enumerate(n.k):
+            if k.t == "I" and n.op in ("list", "list_push"):
+                if k.op == "const": k.a &= 255
+                # The parser follows a local name to a written integer. Keep the
+                # complete value for its other uses, including the initial fold.
+                elif k.op == "let" or (k.op == "var" and k.a.startswith("v")): n.k[i] = do("w+", k, num(0))
             if k.t == n.t: self.low(k)
         if n.op == "const": n.a = tuple(x & 255 for x in n.a)
         if n.op == "var" and n.a.startswith("v"): self.byte_lists |= {n.a}
@@ -1135,6 +1139,29 @@ def mocked(tried, made, bytes_, here, seed):
     return spelled(source, functions([t[:2] for t in tried]), seed, here, ran) if int(seed.split("/")[1]) % 4 == 2 else collections.Counter()
 
 
+def byte_alias():
+    """Keep the original invalid literal and the computed byte, in both commands."""
+    for build in ("(list I {})", "(list_push (list_new I) {})"):
+        for value in ("v", "(let ((x v)) x)"):
+            for command in (FREE, RUST):
+                with tempfile.TemporaryDirectory(prefix="byte-alias-") as d:
+                    here = pathlib.Path(d)
+                    for computed in (False, True):
+                        item = f"(w+ {value} 0)" if computed else value
+                        src = f'!bf2 alias\nfn f()->Bytes:(let ((v 4611686018427387903)) (u8_list_to_bytes {build.format(item)}))\ntest low:(assert (== (@f) b"ff"))\n'
+                        (here / "t.bfc").write_text(src)
+                        r = reply(command, "build-total", "t.bfc", "t.bf", here=here)
+                        if not computed:
+                            if r["success"] is not False or [x["code"] for x in r["diagnostics"]] != ["E_COMPACT_SYNTAX"] or (here / "t.bf").exists():
+                                raise Wrong(f"byte alias accepted or misdiagnosed: {command} {r}")
+                        elif not (r["success"] and r["total_proven"] and (here / "t.bf").is_file()):
+                            raise Wrong(f"computed byte: {command} {r}")
+                        else:
+                            ran = reply(command, "run", "t.bf", here=here)
+                            if not ran["success"] or [(t["name"], t["status"]) for t in ran["tests"]] != [("low", "passed")]:
+                                raise Wrong(f"computed byte value: {command} {ran}")
+
+
 def entry_trap():
     """A guaranteed trap used to leave the guest proving an inlined formatter for minutes.
     This extra guest regression checks the permission scan too. The ordinary paired cases still run below."""
@@ -1405,11 +1432,12 @@ def main():
     # An offset past the largest multiplier of a bit once produced a literal larger than MAX.
     # Keep the input even when the tree and hence the random cases change.
     if a.only is None and not a.linux:
+        byte_alias()
         entry_trap()
         formatter_guard()
         shared_step()
         # Also keep the byte list whose literal was hidden behind a local name.
-        for case in ("238608f343/243", "small-guard-check/11", "3eb40b30fb/244"):
+        for case in ("238608f343/243", "small-guard-check/11", "3eb40b30fb/244", "d1fa5b35db/145"):
             seed, wrong, count, _ = one((case, False, ""))
             if wrong or count.get("refused") or count.get("proofs without an end"): sys.exit(f"{seed}: {wrong or dict(count)}")
     if a.linux and subprocess.run(["docker", "image", "inspect", gate.IMAGE], stdin=subprocess.DEVNULL, capture_output=True).returncode: return print("no container here, only GitHub's machines run this")
