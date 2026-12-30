@@ -35,5 +35,8 @@ __LINE__) != -1) return 5;
   if (strcmp(__FILE__, "esc\"quote\\slash\nline.c") != 0) return 11;
   if (__LINE__ != 301) return 12;
   if (line_directive_generated() != 42) return 13;
+#line 350 "oct\141l-\x68\x65\x78-\u00e9-\U0001F600.c"
+  if (strcmp(__FILE__, "octal-hex-é-😀.c") != 0) return 14;
+  if (__LINE__ != 351) return 15;
   return 42;
 }

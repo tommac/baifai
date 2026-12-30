@@ -183,10 +183,11 @@ decimal digit separators and zero, and retains the current presumed filename
 when no filename is given. It remaps `__LINE__` and `__FILE__` in ordinary
 expansion, conditional expressions, and macro-generated include operands.
 Included files start with their physical locations and restore the caller's
-presumed location on return. Ordinary filenames support the standard simple
-character escapes; octal, hexadecimal, universal-character, and non-UTF-8
-filename escapes remain pending. Extra tokens after a valid filename are
-accepted as in Clang. Diagnostics for zero, large lines, leading zeroes, and
+presumed location on return. Ordinary filenames support simple, octal,
+hexadecimal, and universal-character escapes. Unicode escapes validate scalar
+values and encode UTF-8; generated `__FILE__` literals use fixed-width octal
+escapes for control and non-ASCII bytes. Non-UTF-8 filename results remain
+pending. Extra tokens after a valid filename are accepted as in Clang. Diagnostics for zero, large lines, leading zeroes, and
 extra tokens are not yet emitted, and GNU `# NUMBER` line markers remain
 pending.
 
