@@ -366,3 +366,6 @@ if __name__ == "__main__":
             result = exercise(CLI, Path(os.environ.get("BAIFAI_COMPILER") or GUEST).resolve(), Path(folder))
         print("E_RETURN record gaps:", result["unique"], "unique,", result["ambiguous"],
               "ambiguous,", result["unrelated"], "unrelated")
+        import diagnostic_origin
+        with tempfile.TemporaryDirectory() as folder:
+            diagnostic_origin.exercise(CLI, Path(os.environ.get("BAIFAI_COMPILER") or GUEST).resolve(), Path(folder))

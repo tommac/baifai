@@ -1487,17 +1487,41 @@ fn add_fns(SchemaCtx [PTok])->SchemaCtx:(fold (@signatures $1) $0 @add_fn)
 ; A failed build can still name the fields of a declared result. Use only
 ; !fn signatures and !rec declarations in this source, never a guessed shape.
 fn result_field_name((* S S))->S:(.0 $0)
+fn result_scalar(S)->B:(case $0 (("I" "B" "S" "Y") true) (_ false))
+fn simple_field(B (* S S))->B:(& $0 (@result_scalar (.1 $1)))
 fn result_record({S [S]} [PTok])->{S [S]}:
   (if (!= (@tok_text $1 0) "!rec") $0
     (match (@declared_fields $1)
       ((_) $0)
-      ((fs) (map_put $0 (@tok_text $1 1) (map (.0 fs) @result_field_name)))))
+      ((fs) (if (fold (.0 fs) true @simple_field)
+              (map_put $0 (@tok_text $1 1) (map (.0 fs) @result_field_name)) $0))))
+; One token must supply exactly one scalar. No operations, local bindings,
+; nested expressions or references to a record of another declared type.
+fn direct_component(B I [PTok] [S])->B:
+  (if (! $0) false
+    (let ((word (@tok_text $2 $1)))
+      (if (@str_starts_with word "$")
+        (@result_scalar (get_or $3 (@whole_int (@s_slice word 1 (str_len word))) ""))
+        (| (== word "true") (== word "false") (.0 (@parse_compact_i64 word))
+           (@str_starts_with word "\"") (@str_starts_with word "b\"")))))
+; $1 points at ->. Require the complete body to be one explicit tuple
+; return, one component short of the named result. Shape alone cannot
+; distinguish an incomplete tuple from a different record or match arm.
+fn direct_tuple_result([PTok] I [S] I)->B:
+  (let ((start (+ $1 5)) (end (- (list_len $0) 1)))
+    (if (& (== (@tok_text $0 $1) "->") (== (@tok_text $0 (+ $1 2)) "ret")
+           (== (@tok_text $0 (+ $1 3)) "(") (== (@tok_text $0 (+ $1 4)) "tup")
+           (== (@tok_text $0 end) ")") (> end start) (== (- end start) (- $3 1)))
+      (fold (range start (- end start)) true @direct_component $0 $2) false))
 fn result_fields_step({S (* S [S])} [PTok] {S [S]})->{S (* S [S])}:
-  (if (!= (@tok_text $1 0) "!fn") $0
-    (let ((sig (@prescan_fn_sig $1)))
-      (match (map_get $2 (.3 sig))
+  (if (| (!= (@tok_text $1 0) "!fn") (!= (@tok_text $1 2) "(")) $0
+    (let ((params (@read_param_types_loop $1 3 (list_len $1) (list S)))
+          (record (@tok_text $1 (+ (.2 params) 1))))
+      (match (map_get $2 record)
         ((_) $0)
-        ((names) (if (.0 sig) (map_put $0 (.1 sig) (tup (.3 sig) names)) $0)))))
+        ((names)
+          (if (& (.0 params) (@direct_tuple_result $1 (.2 params) (.1 params) (list_len names)))
+            (map_put $0 (@tok_text $1 1) (tup record names)) $0)))))
 fn result_fields(S)->{S (* S [S])}:
   (let ((empty (map_new S (* S [S]))))
     (match (@lex_bf2p $0)

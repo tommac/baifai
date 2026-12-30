@@ -24,9 +24,16 @@ export BAIFAI="$PWD/baifai/bin/baifai" && python3 -I check.py reference
 
 ## Benchmark your agent
 
-1. Read the [guide](/docs/guide.txt). Give the agent only prompts and headers from `tasks.json` plus `starter/`. Keep cases and `reference/` out of context.
+1. Give the agent the [guide](/docs/guide.txt), the **Accepted expressions** section of the kit’s `README.md`, `starter/` and only the prompts and headers from `tasks.json`. Keep all cases and `reference/` out of context. The practice checker accepts fewer operators than the compiler.
 2. Run `cp -R starter entry`. Have the agent complete the three expressions in `entry/` for battery charge, rotation and pallet count.
 3. In the same shell run `python3 -I check.py entry`. Keep every attempt. Require a proved contract and every test. Returning zero satisfies all three contracts and solves **0/3**.
+
+Keep both header lines unchanged. Replace only the final zero with one ASCII expression. Use single lowercase letters for local names and signed decimal integers with at most 19 digits. Each file must fit 4,096 bytes. The body allows 128 tokens and 24 levels of parentheses. Each parenthesis costs one token. The kit permits these tokens alongside names and integers.
+
+```text
+$0 $1 ( ) let if sel true false == != > >= < <= & | !
++ - * / % neg sadd ssub smul clamp sdiv_or smod_or
+```
 
 ## Fine-tune a model
 
@@ -46,4 +53,4 @@ No independent training reports verified yet. For listing, publish the model or 
 
 ## Submit a result
 
-[Open the GitHub submission form](https://github.com/tommac/baifai/issues/new?template=agent-trial.yml). Put **BAIFAI Challenge** in the title and use only public prompts. Link the report and any model card under **Attempts**. For the release above enter `f703ab59306b376bb2ac77df6dd0e02f6f19fbdc` as the BAIFAI commit. Issues are public. Remove secrets and keep blind material private until the round closes.
+[Open the GitHub submission form](https://github.com/tommac/baifai/issues/new?template=agent-trial.yml). Put **BAIFAI Challenge** in the title and use only public prompts. Link the report and any model card under **Attempts**. For this kit, enter the [BAIFAI 2.2.0 release](https://github.com/tommac/baifai/releases/tag/v2.2.0) commit `f703ab59306b376bb2ac77df6dd0e02f6f19fbdc`. The Source link below identifies the revision used for the site’s benchmark report. Issues are public. Remove secrets and keep blind material private until the round closes.

@@ -177,23 +177,23 @@ def export_library(read, save, shell, icon, base, git, rev, release=True):
 
     n = counts["rejected"]
     failed = f" {n:,} file{'s' if n != 1 else ''} failed a check and {'are' if n != 1 else 'is'} not listed." if n else ""
-    more = (f'\n<li><strong>Generated programs.</strong> <a href="{git}/tree/{rev}/generated">{generated["verified"]:,} more programs {icon("up")}</a>'
-            + (', all proven total,' if generated["proven"] == generated["verified"] else f', {generated["proven"]:,} of them proven total,')
-            + f' are in the repository\'s <code>generated/</code> folder. A program generator wrote them: '
-            'each computes a random expression over integers, lists, texts, bytes, options or results and has one test. They show the syntax and the '
-            'types in many combinations, not how to design a program, so they are not on these shelves or in library.json. '
-            '<code>generated/verified.json</code> lists them with their hashes.</li>') if generated else ""
+    more = (f'\n<li><strong>Generated exercises.</strong> The <a href="{git}/blob/{rev}/generated/verified.json">generated manifest {icon("up")}</a> lists {generated["verified"]:,} exercises'
+            + ('. All passed the strict totality check.' if generated["proven"] == generated["verified"] else f'. The strict totality check passed for {generated["proven"]:,}.')
+            + f' Each tests one generated expression. '
+            'Keep related generator families together when splitting training and evaluation data. '
+            'The shelves and library.json contain only the core set. '
+            'See the <a href="/agents/#baifai-training-dataset">dataset guide</a>.</li>') if generated else ""
     rows = "".join(f'<tr><td><a href="/library/{slug(c)}/">{h(title(c))}</a></td><td>{len(v)}</td>'
                    f'<td>{sum(p["tier"] == "proven" for p in v)}</td></tr>' for c, v in shelves.items())
-    body = f'''<p class="lead"><strong>The place for AI models to learn BAIFAI.</strong> {counts["verified"]:,} verified programs, {counts["proven"]:,} of them proven total, all open source under the MIT License.</p>
+    body = f'''<p class="lead"><strong>Train on BAIFAI.</strong> All {counts["verified"]:,} core programs passed embedded tests. The strict totality check passed for {counts["proven"]:,}.</p>
 <p>{h(INVITATION.split(". ", 1)[1])}</p>
 <h2 id="for-ai-training">For AI training</h2>
 <ul>
-<li><strong>Permission.</strong> The <a href="{git}/blob/{rev}/LICENSE">MIT License</a> allows training, fine-tuning, evaluation and retrieval, for any purpose, commercial or not. We want models to learn from this code.</li>
-<li><strong>One file.</strong> <a href="/library/library.json">library.json</a> holds every verified program with its source, tests, effects and label. It names the compiler that built them and links to <code>verified.json</code>, which has the hash of every source and program.</li>
-<li><strong>The repository.</strong> The same programs are in <a href="{git}">tommac/baifai-library on GitHub {icon("up")}</a>, with <code>verified.json</code> naming the ones that passed.</li>
-<li><strong>Two labels.</strong> <em>Proven total</em> programs also pass <code>baifai build-total</code>: no input makes them trap. <em>Tested</em> programs compile and pass their tests, but the total gate refuses them, often because an integer can overflow.</li>
-<li><strong>What the labels don't cover.</strong> Neither label means that the answers are right beyond the tested cases, and most programs test only one. <a href="{git}/blob/main/CONTRIBUTING.md#better-tests">Better tests</a> are welcome.</li>
+<li>The <a href="{git}/blob/{rev}/LICENSE">MIT License</a> covers commercial use. Keep copyright and permission notices with copies.</li>
+<li><a href="/library/library.json">library.json</a> includes core sources, tests, effects and labels. The <a href="{git}/blob/{rev}/verified.json">core manifest</a> records hashes and compiler identity.</li>
+<li>Get the checker and contribution guide from <a href="{git}">tommac/baifai-library {icon("up")}</a>.</li>
+<li><em>Proven total</em> means <code>baifai build-total</code> established termination and freedom from modeled traps under the declared preconditions. <em>Tested</em> means the tests passed and the strict check did not.</li>
+<li>Neither label guarantees the intended answer. Keep counterexamples and unresolved cases distinct. Add <a href="{git}/blob/main/CONTRIBUTING.md#better-tests">tests</a> and reserve unseen tasks for evaluation.</li>
 <li><strong>One source form.</strong> Every program is compact BAIFAI and starts with <code>!bf2</code>.</li>{more}
 </ul>
 <h2 id="shelves">Shelves</h2>
@@ -202,8 +202,8 @@ def export_library(read, save, shell, icon, base, git, rev, release=True):
 <p>A program is listed only if the self-hosted guest compiler builds it with the cross-check, it has at least one test and passes every one, and it asks for no effect except printing. The checker also refuses copies of other programs, arithmetic that does nothing, secrets in the text and licenses other than MIT. Each rule has a planted fault that it must refuse before any program is checked. Guest compiler <code>{compiler}</code> built every program listed here.{failed}</p>
 <h2 id="contribute">Add a program</h2>
 <p>Anyone can contribute. The <a href="{git}/blob/main/CONTRIBUTING.md">contribution guide {icon("up")}</a> has a prompt that you can give your agent. Open a pull request with one <code>.bfc</code> file per program. Continuous integration runs the checker from the main branch, and a maintainer reviews every pull request.</p>'''
-    desc = (f"{counts['verified']} verified, open-source BAIFAI programs under the MIT License: "
-            "the place for AI models to learn BAIFAI. Train on them.")
+    desc = (f"{counts['verified']} tested core BAIFAI programs under the MIT License. "
+            "Get training examples, labels and manifests.")
     save("library/index.html", shell("library", TITLE, desc, frame(None, TITLE, body)))
     search.insert(0, [TITLE, "/library/", "Code library", desc])
     return {"pages": pages, "search": search, "counts": counts, "description": desc, "index": index}

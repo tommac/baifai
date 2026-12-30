@@ -649,7 +649,7 @@ test large:(do
 | `E_COMPACT_SYNTAX` `unclosed '('` | the `(` at this column has no `)`. One is missing at the end of its declaration. |
 | `E_COMPACT_SYNTAX` `expects 3 argument(s), got 2` | an `if` without its third argument, or a `)` in the wrong place |
 | `E_COMPACT_SYNTAX` `'ret' behind ';' is a comment` | `;` doesn't separate statements: what stands behind it on the line would be lost. Join conditions as `(& A B)`. A remark behind code may not begin with a bracket or with code. |
-| `E_TYPE` `E_RETURN` | Check branch and result types, `O<T>` vs `T` and record fields in `mk`, `upd`, `getf` or `.Item.price`. For a local `!rec` result one field short, `details.record_gap` names a unique missing field or gives possible positions (first is 1). |
+| `E_TYPE` `E_RETURN` | Check branches, `O<T>` vs `T`, results, `mk`, `upd`, `getf`, `.Item.price`. For a local scalar `!rec` and direct `ret (tup ...)` one field short, `details.record_gap` can name a field or its possible positions (1-based). |
 | `E_NAME` | a function that doesn't exist, or `$1` in a function with one parameter |
 | `E_DISCARD` | a value that nothing uses, such as a comparison in a test without `assert` |
 | `E_RESERVED_NAME` | Avoid `true`, `none`, `$0`, numbers, function `self`, operator variants and types `I`, `str`, `P [T]`. Use `@` only on calls. Put success second for `Ok`, `?`, `try`, `ok`, `err`, `some`, `none` or match explicitly by variant. |

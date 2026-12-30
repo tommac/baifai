@@ -1,4 +1,4 @@
-BAIFAI separates running a test from proving a property. A test evaluates one path. A proof checks a specified claim under its preconditions using a supported verification method.
+A test checks specific cases. A proof covers a stated claim under its preconditions. Treat an unsupported operation, resource limit or stale certificate as unresolved. A matching digest identifies bytes. Verify their origin and the claim separately.
 
 ## Write a postcondition
 
@@ -50,7 +50,7 @@ The [December 21 build](@CHECKS@/verification) uses BAIFAI Prover to check each 
 | Static checker | Success and the identity of the unchanged program |
 | Encoder | Every output byte and the program recovered by decoding |
 
-The [seven build records](@CHECKS@/verification/results.json) cover 152,252,152 replayed execution steps. In a separate check, Lean proves that the extracted instruction graphs preserve behavior across all 270 regions, including calls and register renaming. The compiler’s own build produced 171,823 matching bytes.
+The [December 21, 2026 records](@CHECKS@/verification/results.json) cover 152,252,152 replayed steps in seven builds. Lean separately checked behavior preservation across 270 extracted regions. The compiler in that study reproduced 171,823 bytes. Release 2.2.0 reproduces 175,630.
 
 These proofs assume the same meaning for primitive operations on each side. They rely on the extraction tools, the virtual machine and the host’s handling of compact syntax. Proving the four guest implementations correct for every input and establishing full virtual machine semantics remain open.
 

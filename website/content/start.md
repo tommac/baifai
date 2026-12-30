@@ -1,4 +1,4 @@
-To install BAIFAI on macOS or Linux, run one command. It gets the command-line tool, the compiler and the language guide. You need no Rust, Python or Make.
+BAIFAI 2.2.0 ships a command, compiler and guide for Apple silicon and Intel Macs, and for Linux on x86-64 and ARM64. The download requires no Rust, Python or Make.
 
 <h2 id="1-build-the-cli">1. Install BAIFAI or build the compiler</h2>
 
@@ -10,7 +10,7 @@ baifai --version
 
 This unpacks a folder `baifai` where you are. The PATH setting applies to this shell. To keep the command, move the folder where you want it and link `baifai/bin/baifai` from a folder on your PATH. On Windows, use WSL.
 
-On a Mac, use this command rather than a browser: macOS blocks the program after a browser download, because it isn't signed with an Apple certificate. The [releases page](https://github.com/tommac/baifai/releases/latest) has checksums.
+The macOS download is unsigned. Check the archive against the [release checksums](https://github.com/tommac/baifai/releases/latest).
 
 Use the [2.2.0 build instructions](https://github.com/tommac/baifai/tree/v2.2.0#build-from-source) for the released sources. Development builds use a different bootstrap process.
 

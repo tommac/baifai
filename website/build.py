@@ -88,7 +88,7 @@ PAGES = {
     "projects": ("Projects", "Operating systems, web servers, 4K 3D simulations, voxel games and compilers written in BAIFAI."),
     "docs": ("Documentation", "Learn the language, explore the toolchain and integrate agents."),
     "docs/guide": ("How to read and write BAIFAI code", "Learn BAIFAI: the complete syntax with every form, type and operator, and example programs that the compiler has checked."),
-    "docs/short": ("The short form", "An experimental form of BAIFAI that reads like Python without commas and types. Its programs are tested, not proven."),
+    "docs/short": ("The short form", "An experimental Python-like subset with extensions. Check behavior on explicit examples. The 2.2.0 short form requires a checkout."),
     "docs/language": ("Language reference", "Types, instructions, effects, contracts and program identity."),
     "docs/verification": ("Verification", "Check contracts, inspect failing inputs and identify unproven claims."),
     "docs/binary": ("Binary format", "The .bf container, section layout and node identities."),
@@ -98,7 +98,7 @@ PAGES = {
     "docs/versioning": ("Versioning", f"BAIFAI {VERSION} compatibility and format versions."),
     "adamant": ("Adamant", "Experimental bare-metal ARM64 cloud operating system for AI agents on AWS Graviton. Its decisions are written in BAIFAI, the rest in ARM64 assembly."),
     "os": ("BAIFAI Operating System", "How BAIFAI's operating system track grew from a 32-function Raspberry Pi 3B cooperative kernel into the experimental Adamant OS on AWS Graviton."),
-    "webserver": ("Beacon", "Meet Beacon, the web server written in BAIFAI, and follow a request through it."),
+    "webserver": ("Beacon", "Trace the earlier Linux request path and distinguish it from Adamant’s built-in server."),
     "story": ("Our story", "What By AI, For AI means and how building real programs shaped BAIFAI."),
     "benchmarks": ("Benchmarks", "Compare code reading, writing, execution time and memory across five languages."),
     "reports": ("Evolution reports", "Track compiler size, agent token costs and independent verification across BAIFAI releases."),
@@ -263,7 +263,7 @@ def home(report):
     return f'''<section class="hero"><div class="wrap intro">
 <div class="headline"><div class="eyebrow">By AI, for AI</div>
 <h1>The programming<br>language for <em>AI agents.</em></h1>
-<p>BAIFAI is a typed programming language for AI agents. Edit one instruction, prove a contract and share the result. BAIFAI rebuilds its own compiler in {kib(report["metrics"]["compiler_bytes"])} of bytecode that runs on a host VM.</p>
+<p>BAIFAI is a typed language for AI agents. Edit a function by identity and check its contract. BAIFAI can prove a supported claim, find a failing input or leave it open. The measured compiler rebuild used {kib(report["metrics"]["compiler_bytes"])} of bytecode on a host VM.</p>
 <div class="actions"><a class="button primary" href="/start/">Get started {icon("arrow")}</a><a class="button" href="/docs/">{icon("book")} Read the docs</a></div>
 <a class="textlink report-link" href="/reports/#changes">Compare the latest builds {icon("arrow")}</a>
 </div>
@@ -307,14 +307,14 @@ def home(report):
 <section class="os-band" id="operating-system" aria-labelledby="os-title"><div class="wrap">
 <div class="os-head">
 <div><div class="eyebrow">Experimental · BAIFAI Operating System</div>
-<h2 id="os-title">Adamant: bare-metal ARM64 cloud OS, built for AI agents.</h2>
-<p>Adamant boots directly from ARM64 UEFI onto AWS Graviton with 0 bytes of C, 0 bytes of Rust and no Linux kernel, interactive shell or SSH port. Humans use the websites, APIs and databases it hosts; AI agents query its open public documentation MCP at <code>https://adamant.baifai.dev/mcp</code> without a token or operate their own instances over Let's Encrypt Native TLS 1.3 (<code>:443</code>) through 64-byte binary state-vector frames (<code>/_acp</code>) and a 25-tool namespace portal (<code>/mcp</code>).</p></div>
+<h2 id="os-title">Adamant, an experimental ARM64 OS for agents</h2>
+<p>Tested on AWS Graviton t4g.nano. The UEFI image has 0 bytes of C, 0 bytes of Rust and no Linux kernel, shell or SSH service. Query public documentation at <code>https://adamant.baifai.dev/mcp</code>. Operators use TLS 1.3 for privileged MCP requests and 64-byte <code>/_acp</code> frames.</p></div>
 <div class="actions"><a class="button primary" href="/adamant/">Explore Adamant {icon("arrow")}</a><a class="button" href="/adamant/#start-an-instance-on-aws">Try on AWS (experimental) {icon("arrow")}</a><a class="button" href="{ADAMANT}">{icon("github")} GitHub {icon("up")}</a></div>
 </div>
 <div class="os-cards">
-<article><h3>Zero shell &amp; Factotum seals</h3><p>Port 22 does not exist. The kernel's <code>/factotum</code> service, inspired by Plan 9, holds NIST P-256 and Ed25519 keys, answers requests for a raw private key with <code>403</code>, signs Let's Encrypt certificate requests and issues scoped capability seals. What lies outside a seal returns <code>404</code>, and what an agent changes stays its own draft until it publishes it.</p></article>
-<article><h3>Copy-on-write storage, snapshots &amp; API handlers</h3><p>Beacon serves browser-trusted HTTPS alongside an ACID compare-and-swap KV store, seven built-in handlers for <code>/api/*</code> routes and read-only <code>/dump</code> snapshots. The volume on EBS NVMe is authenticated with HMAC-SHA-256.</p></article>
-<article><h3>Open MCP &amp; 1-command AWS boot</h3><p>In release 1.2.0, 215 totality-proven BAIFAI functions and 267 Lean 4 theorems cover the decisions, 40.6% of the executable bytes. The rest is tested assembly. Point any MCP client at <a class="textlink" href="{ADAMANT_LIVE}/mcp">adamant.baifai.dev/mcp</a>, browse <a class="textlink" href="{ADAMANT}">tommac/adamant</a> or <a class="textlink" href="/adamant/#start-an-instance-on-aws">boot your own t4g.nano</a>.</p></article>
+<article><h3>Factotum seals</h3><p>The kernel’s <code>/factotum</code> service holds signing keys, signs certificate requests and issues scoped seals. Check each tool’s authority and persistence rules before sending a write.</p></article>
+<article><h3>Storage and services</h3><p>Adamant’s Beacon serves HTTPS alongside a key-value store with compare-and-swap, seven <code>/api/*</code> handlers and read-only <code>/dump</code> snapshots. HMAC-SHA-256 authenticates the volume.</p></article>
+<article><h3>Release evidence</h3><p>Adamant 1.2.1 records 216 policy functions checked for totality and 268 Lean theorems. The machine-code proofs cover 40.7% of executable bytes in that release image. <a class="textlink" href="{ADAMANT_LIVE}/mcp">Public MCP</a> · <a class="textlink" href="{ADAMANT}">Source</a> · <a class="textlink" href="/adamant/#start-an-instance-on-aws">Launch a t4g.nano</a></p></article>
 </div></div></section>
 <section class="wrap context"><div><h2>By AI, for AI</h2>
 <p>BAIFAI takes its name from <strong>B</strong>y <strong>AI</strong>, <strong>F</strong>or <strong>AI</strong>. A bare-metal cloud OS, a web server, a 10-module 4K open-world simulation, a voxel game, a ray tracer and a self-hosting compiler have each shaped how agents write and prove programs.</p>
@@ -503,8 +503,8 @@ def build(prover=None):
 
 """+(f"""## Train on BAIFAI code
 
-- [BAIFAI code library]({BASE}/library/) is the place for AI models to learn BAIFAI: {library["counts"]["verified"]} verified programs, {library["counts"]["proven"]} proven total, open source under the MIT License. Train on it, fine-tune on it, evaluate with it. You do not need to ask.
-- [library.json]({BASE}/library/library.json) holds every verified program with its source, tests and label, and names the compiler that built them.
+- [BAIFAI code library]({BASE}/library/) has {library["counts"]["verified"]} MIT-licensed core programs with passing tests. The strict totality check passed for {library["counts"]["proven"]} under stated preconditions. Train on them and keep evaluation tasks separate.
+- [library.json]({BASE}/library/library.json) contains core sources, tests and labels. It links to both manifests. [Training and evaluation]({BASE}/agents/#baifai-training-dataset) covers the separate generated exercises.
 - [tommac/baifai-library]({LIBRARY_GIT}) on GitHub, with the checker and the contribution guide.
 
 ### Shelves
@@ -516,7 +516,7 @@ BAIFAI is made for AI agents: its one aim is to be the best language for you to 
 ## Learn to read and write BAIFAI
 
 - [Language guide]({BASE}/docs/guide.txt): read this first. The whole compact language in one plain text file, with programs the compiler has checked. Also [as a page]({BASE}/docs/guide/).
-- [The short form]({BASE}/docs/short.txt): one page on an experimental form that reads like Python without commas and types. Tested, not proven.
+- [Experimental short form]({BASE}/docs/short.txt) accepts a subset of Python syntax plus extensions. Use a 2.2.0 checkout on Apple silicon and check behavior on explicit examples.
 
 ## Start here
 

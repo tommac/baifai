@@ -25,7 +25,7 @@ We want agents to spend fewer tokens reconstructing context and correcting mista
 <time datetime="2026-12-20">December 19–20, 2026</time>
 <h3>The compiler became a BAIFAI program</h3>
 <p>Writing a compiler forced us to deal with long lists, repeated types and programs too large to send cheaply as text. The runtime began sharing unchanged parts of lists. The compact <code>.bfc</code> syntax gave agents another way to write the same instructions.</p>
-<p>Then we asked the compiler to compile its own source. The native assembler built the first generation. That compiler built the second, which built the third. All three produced the same 171,823 bytes in the measured build. This checks reproducibility for that source. Rust still supplies the virtual machine, compact frontend and proof engine.</p>
+<p>The native assembler built the first compiler. Each generation built the next. The three outputs matched at 171,823 bytes for that source. Rust supplied the VM, compact frontend and proof engine. Release 2.2.0 later reproduced 175,630 bytes.</p>
 <p><a href="@SOURCE@/docs/SELF_HOSTING.md">Reproduce the build</a> · <a href="/benchmarks/#formats">Compare the input formats</a></p>
 </div>
 
