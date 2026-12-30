@@ -1,0 +1,3 @@
+| Iteration | Evidence | Recommendation and test | Status |
+|---|---|---|---|
+| Typed evidence fields for cross-project review | Adamant’s review passes ten independent conditions. A positional boolean tuple allows swapping two fields without a type error. The current single-missing-field controls check the combined decision but cannot bind a supplied observation to its intended field. | BFC-REVIEW-FIELDS-001. Let the compact form bind a required set of distinct named evidence types and a common immutable trial ID. Compile complete evidence in any order. Reject a duplicate, omission, substituted kind or a different trial ID before evaluation. Prove that an unverified receipt cannot yield an authorization. | Unsigned proposal. No compiler or population change. |

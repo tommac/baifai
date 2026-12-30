@@ -28,6 +28,12 @@ Since nobody reads the code, the checker is its only reader. These three hold wh
 
 People say what the work is for, what it may do and what it may cost. They never have to approve code by reading it.
 
+## Adamant
+
+Build the operating system that agents would choose for themselves. Give no weight to human readability or Linux compatibility. Treat Plan 9, files, processes and even the proposed persistent task as hypotheses. A better design must win on difficult work under the same externally pinned requirements. A web interface may serve people without dictating the design.
+
+Write new OS components in BAIFAI and replace inherited assembly and foreign tools with measured, independently checked implementations. An obstacle is a language proposal with a test. Adamant's [evolution process](EVOLUTION.md#adamant-and-the-language) must meet or exceed BAIFAI's, including independent replay, preserved failures, recovery, conservation and rollback. No experiment grants itself authority.
+
 ## What everything else is judged by
 
 1. **Cost per finished task, on hard tasks.** Count every token: learning, reading, failed attempts and repairs. The [plan](../PLAN.md) sets the targets.

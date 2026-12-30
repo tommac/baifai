@@ -20,7 +20,7 @@ The cost is the provider's whole bill for all attempts, divided by the finished 
 
 ## How the work runs
 
-- The phases come in this order, and nothing new starts before 0.1 is closed. Every step's *done when* is its test. It is written before the work and kept with its result.
+- The phases follow this order with one exception. If test B says go, phase 3 precedes 2.5 and the remainder of 2.4. Nothing new starts before 0.1 is closed. Every step's *done when* is its test. It is written before the work and kept with its result.
 - Every step leaves its entry in the [ledger](evolution/ITERATIONS.md), a file of its own in [evolution/ledger](evolution/ledger), and changes the [guide](docs/GUIDE.md) in the same commit.
 - Trials, reference programs and rivals' programs stay outside this repository.
 - Each toolchain file has one owner at a time. The core compiler is changed only for the faults of 0.4.
@@ -41,7 +41,7 @@ Each fault is first stored as a control that fails, then repaired.
 - [ ] **1.2 A trial bench that can't fool us.** The agent reaches only its own provider. Tasks, models, runs and the way of averaging are fixed by hash before the first run. Hidden tests notice at least 90% of the planted faults that change an answer. *Done when* Python against Python gives an interval that contains 1 and is no wider than 4% either way, and a probe finds no hidden test, key or network.
 - [ ] **1.3 Four tests, each able to end an idea.**
   - **A. What do new programs cost** on 24 unseen tasks, with models of three makers? Up to 1.15 times Python: phase 2 in full. Above 1.5 times: only what board 2 needs as well.
-  - **B. Do proofs catch what tests miss?** 40 tasks with a contract by someone else, hostile input and three changes each, written in Python with its own tests. At least 8 of 160 runs that still let the user down: go on. Two or fewer, repeated with larger programs: board 2 loses its point.
+  - **B. Do proofs catch what tests miss?** 40 tasks with a contract by someone else, hostile input and three changes each, written in Python with its own tests. Decide before 2.3 ends. Go when at least 8 of 160 runs report success despite failing the operator after checking the contract on every answer, and the strict form can express at least half of those contracts and refuses the wrong programs. Two or fewer, confirmed on larger programs, end the case for board 2. Until resolved, keep the result open.
   - **C. Does a proven promise replace reading?** It has to make changes at least 20% cheaper than today's view of a function and than signatures alone. If not, contracts carry no claim about cost.
   - **D. Can the small checker also limit steps and memory?** Half of the functions get a limit at most 100 times too high.
 - [ ] **1.4 `part` and `put` for our own source.** `part` shows a function, what it uses and who uses it. `put` replaces it and refuses if something that was read has moved. Both are in the command written in BAIFAI, and what was shown goes back without a changed byte. In the replay readers still took 58% of the characters and missed 20 of 379 touched lines, so the step stays open. *Done when* writing back what was shown gives the same bytes for every `.bfc` file in `examples/`, and a replay of 30 past changes misses no touched line with at most half of the characters agents read then.
@@ -52,7 +52,7 @@ Each fault is first stored as a control that fails, then repaired.
 - [ ] **2.1 One command, one reply.** The short form moves into `baifai FILE`. It applies every repair that has exactly one answer and can't change a result, reports all faults at once with the next step, runs the file's tests, and says what "safe" leaves out. *Done when* 95% of 240 first programs on 40 new topics run, as many changes come out right as with Python, no repair changes a right result, and the median answer takes less than a second.
 - [ ] **2.2 Most programs get types, and with them the proof.** A small checker answers first. *Done when* two thirds of 240 first programs on 40 new topics, and 85% of the finished ones, have types and are at least checked.
 - [ ] **2.3 Programs read and write, and strangers can run them.** Standard input, arguments, big and fractional numbers with types, and one offline download for Linux and macOS. *Done when* a fresh agent finishes a task on a clean Linux machine without network, Python or Rust.
-- [ ] **2.4 At most 1.5 times Go's time.** *Done when* twelve small programs chosen by someone else reach it in the geometric mean, none above 4 times, with at most 3 times Go's memory.
+- [ ] **2.4 At most 1.5 times Go's time.** Maps and lists first. The rest waits for test B. *Done when* twelve small programs chosen by someone else reach it in the geometric mean, none above 4 times, with at most 3 times Go's memory.
 - [ ] **2.5 Measure, then let strangers measure.** We stop after two rounds that miss the goal, or if programs still take more than twice Go's time by then.
 
 ## Phase 3: the cheapest proven programs
@@ -61,7 +61,7 @@ Each fault is first stored as a control that fails, then repaired.
 - [ ] **3.2 Contracts in the short form, and a prover that can do them.** Someone else's contract lies in a file that the agent can't change, and its id is part of the verdict. *Done when* at least 80 of 100 true contracts pass without a helper condition, and none of 100 false ones. An extension that doesn't unlock at least three is dropped.
 - [ ] **3.3 Contracts are tested before they are trusted.** One that allows two results for one input is refused unless the freedom is declared.
 - [ ] **3.4 Permissions and limits come from outside, as data:** effect, targets, limit and period. The gate proves that every act stays inside, over any sequence of calls, and the runtime holds the same limits.
-- [ ] **3.5 The comparison with rivals.** Pilots first. We stop when both pilots after 3.4 are lost.
+- [ ] **3.5 The comparison with rivals.** Include Bend 2 among board 2 rivals and in the first pilot. Pilots first. We stop when both pilots after 3.4 are lost.
 
 ## Phase 4: the cheapest programs that live
 
@@ -79,8 +79,25 @@ Each fault is first stored as a control that fails, then repaired.
 - [ ] **5.4** MCP with the same operations as the command, for agents without a shell.
 - [ ] **5.5** One BAIFAI program does one unattended job in public for 30 days, with every stop in a public log.
 
-## What waits until phase 2 has ended
+## Adamant and the language
 
-New features for Adamant, Beacon and Dripstone, more speed for Dripstone, the compiler on Adamant, more backends, shorter spellings, proofs of today's large verifiers, more library programs, and the jobs of the [signed population](docs/EVOLUTION.md). Repairs go on everywhere, and so does what has a date. Values that are stated instead of computed step by step ([results](bench/complex/RESULTS-derived.md)) stay in Dripstone: on programs that aren't about related data they saved almost nothing more.
+Adamant asks what operating system agents would choose. Use Plan 9 to generate experiments. Linux compatibility carries zero weight. A Linux host for compiler tests creates no requirement for the OS. Build Adamant in BAIFAI, including the path to a self-hosted build. Keep native interfaces open to replacement by measured alternatives.
+
+| When Adamant encounters a limit | BAIFAI work and acceptance |
+|---|---|
+| Persistent tasks and handoffs | Exercise 3.2 to 3.4 on independently pinned effects. Include revoked parents, old assignments, pending orders and restored snapshots. A child cannot amplify the grant. |
+| Bounded native services | Evaluate the recorded `BFC-NATIVE-BYTES-019` proposal with an explicit request arena, typed results, exhaustion and reuse. Require a matching guest build, negative controls and separate ARM64 evidence. |
+| Private trials and adoption | Exercise 4.1 to 4.4. Recheck affected dependencies and the exact tested artifact before adoption. A stale version must fail even when its previous checks passed. |
+| Native software development and distribution | Rebuild the isolated guest and OS twice. Compare one node with three on the same workload. A 30-day synthetic exercise supplies evidence only for its stated scope. The public job in 5.5 retains its own test. |
+
+Follow [the shared evolution rules](docs/EVOLUTION.md#adamant-and-the-language). A language improvement needs independent proof and replay in BAIFAI and a measured gain on Adamant. Either side may reject it. Preserve all earlier acceptance criteria, external pins, stop rules and permission boundaries.
+
+## What waits
+
+The assigned Adamant A2 work on durable task identity, authority, budgets, orders, private trials and handoff proceeds in its own workstream. The OS and language may record new needs now. A proposed language change still follows the compiler’s sequence and gates.
+
+For everything else below, wait until the second pilot of 3.5 if test B says go, or the end of phase 2 otherwise. Keep unresolved work paused while the test is open. Awareness work can start after 2.3.
+
+The pause covers other new features for Adamant, Beacon and Dripstone, more speed for Dripstone, the compiler on Adamant, more backends, shorter spellings, proofs of today's large verifiers, more library programs and the jobs of the [signed population](docs/EVOLUTION.md). Repairs go on everywhere, and so does what has a date. Values that are stated instead of computed step by step ([results](bench/complex/RESULTS-derived.md)) stay in Dripstone: on programs that aren't about related data they saved almost nothing more.
 
 Nobody says "correct" for what the gate accepts, or "cheaper than Python" before an unseen trial shows it.
