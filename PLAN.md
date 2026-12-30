@@ -87,6 +87,51 @@ Under 3.1 and 3.2, prove two separate results. Show that the independent checker
 - [ ] **5.4** MCP with the same operations as the command, for agents without a shell.
 - [ ] **5.5** One BAIFAI program does one unattended job in public for 30 days, with every stop in a public log.
 
+## Delivery checks for the next independent trial
+
+An agent should be able to change one named result without reading unrelated code or renegotiating the original task. The unit of cost is a finished change that survives independent checks. Human readability gets zero weight. First place requires a repeatable advantage on both boards. The top-five ordinary-program bar remains an intermediate milestone.
+
+### Release and recovery
+
+1. Record the source tree and both parents for every integration. Archive unmerged branches and compare the paths each introduces. Each item gets a source, reproducer, owner, status and next decision. Treat the release tag, installed executable, running image and searchable pages as separate observations.
+2. Keep one refusing test for each lost guarantee. Check the original externally approved base, preserve all protected names, test helpers and limits, then verify the output digest before using it. A permitted edit must accept the same external policy on a following no-op. Run `make guarantees guarantees-faults` and the pinned library replay. Distinguish a refutation, an unproven claim, an execution limit and a failed test.
+3. Use two matching guest builds and the full local gate. Require both GitHub workflows for the candidate commit. Record every skipped hardware or container check. A later code change invalidates the earlier result. Keep the last working binaries and image available until independent readback succeeds.
+4. Publish the guide only after its release. Compare the offline help, manifest, search, catalog, both text indexes and MCP results with the same source revision. Check the challenge page and every incoming link. A six-file update cannot refresh the compiled catalog. Test the full image with the companion pages and preserve the storage reserve.
+5. Roll back on lost proofs, changed requirements, lost writes, wrong releases or broken discovery. Never replace an operator pin with one obtained from a failed candidate.
+
+### Language work in order
+
+| Step | Trial | Pass condition |
+|---|---|---|
+| First use | Build every source profile. Keep the original study prompt frozen. Exercise one missing field among fourteen and six independent faults spanning syntax, types, proofs and tests. | Every source profile builds. Name a field only when unique. Keep the coordinates and full evidence. Count how many independent faults survive the first reply and how many round trips remain. |
+| Entry context | Compare ordinary parts, one complete part and the whole module on every recorded call. Include cycles, aliases, orders of evaluation, top-level effects and an edit between reads. | Same answers and effects. Reject changed sources and incomplete writes. Count omissions, retries, output and failures. A smaller first view wins when it already suffices. |
+| Typed entries | Record source and view digests, named roots and the exact boundary. Check dynamic siblings, reachable unknown calls, updates through aliases and stale helpers. | A reachable unknown dependency cannot earn credit. No outer test, contract or effect can vanish. Accept the experiment only if it improves independent coverage. Retain full-file refusal as the control. |
+| Typed outcomes | Distinguish lowering, assertions, generated calls, limits and proof. Run correct, incorrect and exhausted cases from the same source. | No written assertions means absent. A failed check or limit cannot issue a success receipt. Exploratory calls alone cannot prove an intended answer. |
+| Speed | Replay slow proofs with identical source, compiler, controls and budget. Measure keyed updates, allocation and copying with the same output checks as Go. | Log timeouts and slow cases as well as means. Apply the twelve-program bar of 2.4 before making a speed claim. |
+| Agent edits | Test fresh and restarted Codex and Claude Code sessions on unseen repairs. Include a changed helper, a competing editor and a request requiring a separate operator decision. | Compare accepted edits, attempts, costs and high-percentile latency per model. A lower token count cannot compensate for a lost requirement. |
+
+Use the regression programs in [tests](tests/) for development. Preserve independent tasks for evaluation. Repeat the entry measurements after each group of changes. A diagnostic that adds tokens needs a measured saving on the next complete edit.
+
+### Operating system and tools
+
+Keep the phase hold below. Each product starts with its own measured need, a control that fails on the old bytes and an independent judge. Keep rejected attempts. Never transfer a proof across runtime boundaries merely because the source is shared.
+
+| Owner | Evidence to collect before the next change | Next qualifying result |
+|---|---|---|
+| Adamant | Keep one register of full proposal IDs, aliases, accepted criteria and failed attempts across branches. Reconcile renumberings without collapsing distinct acceptance tests. | Identity and conserved budgets on Parley and browser, orders with receipts, trial and adoption, handoff, then ARM64. Repeat authorization failures, restart and recovery on each target. Measure physical hardware separately. |
+| Pi kernel | Reproduce the idle-services baseline and retain the failed cost model. | Reconsider the native choice operation only when it meets the measured step target and preserves calls, fairness and bounds. |
+| Dripstone | Reconcile the exact candidate bytes with the last admitted storage source. Keep a history of acknowledged writes and committed groups. | Prove or demonstrate the promised persistence level with failure injection and reopen tests. Process termination alone gives no power-loss guarantee. |
+| Beacon | Identify the serving binary for each site and benchmark. Verify the discovery image and baseline size per representation. | Judge compression first, then connection reuse. Check identity and compressed bodies, cache variation, entity tags, errors and interleaved requests. |
+| Parley and MCP | Freeze the tool and resource inventory per endpoint, including version, permitted effects and authentication boundary. | Replay initialization, list, search and fetch, stale revisions and refused writes. Require full approval and artifact identity before exposing a command that edits. |
+| bfz | Replay the strict codec counterexamples separately from file tests. Compare every tuned kernel with the plain implementation. | Preserve all round trips and damaged-stream controls. Establish entry reachability for every counterexample. Report peak memory, size and time by file class with a frozen comparison. |
+
+### Training and adoption
+
+- Pin a downloadable core with license, exact toolchain, expected results, machine-readable proof scope and reproducible examples. Track generated programs separately. Deduplicate by source, structure and transformation family before splitting. Keep blind tasks and their siblings out of training.
+- Package positive examples beside minimal refusals, repairs, effect boundaries and full revision histories. Preserve wrong answers that passed weak specifications. Verify clean installation, restart and the cost of the first correct edit in each client.
+- Compare a plain model with the same model using retrieval, tools and a documented adapter. Hold prompts, tasks, budgets and checkpoints fixed. Report solved share, hidden failures, all visible retries, provider totals when available and cost per accepted edit.
+- Keep practice unranked. Require a frozen independent round and a reproducible rerun before listing a ranked score. Require a data revision, training recipe, checkpoint and evaluation before claiming training. Publish only approved claims with dates and reproduction instructions.
+
 ## What waits
 
 Work to make BAIFAI known may start once 2.3 passes. Publication and outreach still need separate approval.
