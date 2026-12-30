@@ -192,8 +192,10 @@ Diagnostics for zero, large lines, leading zeroes, and extra tokens are not yet
 emitted. Basic GNU `# NUMBER` and `# NUMBER "FILE"` markers share the same
 source remapping. Marker flags `1` and `2` maintain a presumed include stack,
 including across real header entry and return; an unmatched return is rejected.
-Flag `3` system-header state, flag `4` semantics, and other predefined macro
-interactions remain pending. Null directives containing only `#`, whitespace, and
+Flag `3` selects system-header state, including with flags `1` and `2`; a marker
+without it selects non-system state. Included headers inherit the selected state,
+so `-M` and `-MM` classify them accordingly. Flag `4` semantics and other
+predefined macro interactions remain pending. Null directives containing only `#`, whitespace, and
 comments are preserved as blank source lines, including in skipped branches.
 
 Other predefined macros remain pending.

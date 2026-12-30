@@ -21,6 +21,7 @@ VALID = [
     "line_directive_extra.c",
     "line_marker.c",
     "line_marker_flags.c",
+    "line_marker_system.c",
     "null_directive.c",
     "string.c",
     "overload.cpp",
@@ -302,6 +303,10 @@ def main():
         '#if defined(BRANCH)\n#include "after.h"\n#endif\n')
     (dep_dir / "branch.h").write_text('#define BRANCH 1\n#include "sub/nested.h"\n')
     (dep_dir / "after.h").write_text("")
+    (dep_dir / "line-marker-system.c").write_text(
+        '# 1 "outer.h" 1 3\n#include "value.h"\n'
+        '# 2 "inner.h" 1\n#include "after.h"\n'
+        '# 3 "outer.h" 2 3\n# 4 "primary.c" 2\n')
     for name in ("standard.c", "standard.cpp"):
         (dep_dir / name).write_text('#include "standard-branch.h"\nint main(){return STANDARD_VALUE;}\n')
     (dep_dir / "standard-branch.h").write_text(
@@ -357,6 +362,8 @@ def main():
         ("include-once", ["-M", "../../../tests/cc/include_once.c"], None),
         ("include-guard", ["-M", "-MP", "../../../tests/cc/include_guard.c"], None),
         ("conditional", ["-M", "conditional.c"], None),
+        ("line-marker-system-M", ["-M", "line-marker-system.c"], None),
+        ("line-marker-system-MM", ["-MM", "line-marker-system.c"], None),
         ("standard-c", ["-M", "standard.c"], None),
         ("standard-c++", ["-M", "standard.cpp"], None),
         ("macro-include", ["-M", "-I", "user", "macro-include.c"], None),
