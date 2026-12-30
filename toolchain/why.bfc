@@ -29,7 +29,7 @@ type Cert = (* I I S S Diag)
 type ModRec = (* S [TypeEnt] {TypeEnt I} {Bytes NodeRec} {S Bytes} {Bytes Cert} B Search)
 type SymVar = (* I I I)
 type ExactSum = (* I (* I I128) (* I I128) B)
-type Dbm = (* [SymVar] {SymVar I} [[I128]] {SymVar B} {SymVar B} B I [ExactSum])
+type Dbm = (* [SymVar] {SymVar I} [[I128]] {SymVar B} {SymVar B} B I [ExactSum] B)
 type DbmExit = (* Dbm Opd I)
 type Keep = (* I [I])
 type AdtNode = (* I Opd I [I])
@@ -663,8 +663,8 @@ fn why_ask_for(ModRec Bytes I S)->S:
 ; What function $1 has to promise for the result to meet $2, a condition of `$ret`, and to ask of the result before, which is $3
 fn why_ask_step(ModRec Bytes S S)->S:
   (let ((nd (@why_node $0 $1)) (pre (@why_told_all $0 (.1 (.7 nd)))))
-    (if (& (! (.0 (.7 nd))) (! (.0 (.8 nd)))) (@cat5 "give " (@why_name $0 $1) " the precondition " $3 (str_concat " and the postcondition " $2))
-      (if (>= (@str_find pre $3) 0) (@why_ask_for $0 $1 2 $2) (@cat3 (@why_ask_for $0 $1 1 $3) " and " (@why_ask_for $0 $1 2 $2)))))
+    (if (>= (@str_find pre $3) 0) (@why_ask_for $0 $1 2 $2)
+      (@cat5 "use a separate helper for " (@why_name $0 $1) " with precondition " $3 (str_concat " and postcondition " $2))))
 
 ; the author's function without a postcondition that alone decides about value $3, or ""
 fn why_maker(I ModRec Trace Opd)->S ~ (clamp $0 0 100):
@@ -707,9 +707,9 @@ fn why_unseen(ModRec Bytes Bytes)->Reason:
         (element (| (@why_reads first pre) (& (== form "foldi") (@why_reads 2 pre)))))
     (if (& folds element)
       (tup "precondition" "" (@cat5 "the precondition of " name " speaks of an element, so it can't be shown inside '" form "'")
-        (@cat3 "leave the element out of the precondition of " name ", and check it in its body"))
+        (str_concat "use a step that checks each element before calling " name))
       (tup "precondition" "" (@cat5 "the precondition of " name " can't be shown inside '" form "'")
-        (@cat4 "let " name " check it in its body instead"
+        (@cat3 "use a step that checks the precondition before calling " name
           (if (| element (& (== form "scan") (@why_reads 0 pre))) "" ", or put a fixed value into a function of its own")))))
 
 ; whether the author can only mean one value by operand $2: a parameter, a constant or what an arm of a match gets
@@ -759,7 +759,7 @@ fn why_guarded(NodeRec)->NodeRec:
     (tup (@WHY_PROBE) 0 (.2 $0) 0 (.4 $0) (list Bytes) (.6 d) (.7 d) (.8 d)
       (tup true (list_push (list_push (map bs @why_then (list_len bs)) (tup (.0 b) (.1 b) (.2 b) (.3 b) (list Inst call) end)) (tup (.0 b) (.1 b) (.2 b) (.3 b) (.4 b) end)))
       (.10 d)))
-; Whether the prover sees that a test of its precondition is enough for a call of function $1. It doesn't for `!=`, `|`, texts and others.
+; Whether the prover sees that a test of its precondition is enough for a call of function $1. Probe the actual condition because the answer depends on the expression and available tactics.
 fn why_sees_guard(ModRec Bytes)->B:
   (let ((caller (@why_guarded (@why_node $0 $1))) (proven (@why_with_certs $0 (map_put (.5 $0) $1 (@cert 0 1 "assumed")))))
     (== (@try_prove_by_measure_induction (@why_with_node proven caller) caller) 1))
@@ -788,7 +788,7 @@ fn why_guard(Case Trace S)->S:
         (first (str_concat (if (== named "") "" (@cat3 "bind " named " with let first, then "))
                  (if (== made "") "" (@cat4 "put " made (if (== (list_len makes) 1) " into a function of its own" " into functions of their own") ", then ")))))
     (if (! plain)
-      (if (!= f id) (@cat3 "let " (@why_name m f) " check it in its body instead") (str_concat first (@why_by_function m f)))
+      (if (!= f id) (str_concat "use a step that checks the precondition before calling " (@why_name m f)) (str_concat first (@why_by_function m f)))
       (if (== first "")
         (@cat4 (if (== f id) "make this call" "run this fold") " only if " (if (== $2 "") "the whole precondition holds" "that condition holds")
           (if (== f id) "" ", and take its start value otherwise"))
@@ -895,10 +895,10 @@ fn why_fix_value(Case Trace Opd)->S:
         (limits (if (.0 ret) (@why_return_limits m $1 (.1 ret) v $2) ""))
         (x (@why_expr m (.1 ret) v)) (again (@why_again m x)) (probe (@why_checked nd)))
     (if (!= limits "") (if again (@cat5 "return (clamp " x " " limits ")") (@cat3 "return (clamp VALUE " limits "), where VALUE is what it returns now"))
-      (if (| (== (.1 text) 1) (== (.1 text) 2)) "leave this out of the postcondition: the prover doesn't look into a constant text"
-        (if (!= (@try_prove_by_measure_induction (@why_with_node (.1 $0) probe) probe) 1) (@why_promise_less)
-          (if (@why_none_fits $0 $1 $2) "require more in the precondition: there may be no value that meets the postcondition" (str_concat
-            (if (@why_same_twice m (.1 ret) v true) "require more in the precondition, or "
+      (if (| (== (.1 text) 1) (== (.1 text) 2)) "keep the postcondition and test the constant text separately while its proof is open"
+        (if (!= (@try_prove_by_measure_induction (@why_with_node (.1 $0) probe) probe) 1) (@why_keep_post)
+          (if (@why_none_fits $0 $1 $2) "check whether every allowed input admits a result that meets the postcondition" (str_concat
+            (if (@why_same_twice m (.1 ret) v true) ""
               (if (@why_let_does m (.1 ret) v (.3 nd) true) "bind the result with let first, test it, and "
                 (@cat3 "put " (if again x "the result") " into a function of its own, test what it returns, and ")))
             "return another value where the postcondition doesn't hold"))))))
@@ -907,8 +907,8 @@ fn why_fix_post(Case Trace Opd)->S:
   (let ((m (.0 $0)) (ret (@why_meaning m $1 (tup 4 0))) (v (.2 ret)) (ins (@why_defining m (.1 ret) v))
         (by (if (& (.0 ret) (& (== (.1 ins) 96) (== (.2 ins) 0))) (@why_fix_call $0 $1 $2 v ins) (tup false ""))))
     (if (.0 by) (.1 by)
-      (let ((value (@why_fix_value $0 $1 $2))) (if (| (== (.1 by) "") (== value (@why_promise_less))) value (@cat3 (.1 by) ", or " value)))))
-fn why_promise_less()->S:"leave this out of the postcondition, or promise a length or a limit instead"
+      (let ((value (@why_fix_value $0 $1 $2))) (if (| (== (.1 by) "") (== value (@why_keep_post))) value (@cat3 (.1 by) ", or " value)))))
+fn why_keep_post()->S:"keep the postcondition and check each return path against it"
 
 ; `KIND X of NAME may fail`, or without X if the author can't write that
 fn why_fails(S S S)->S:
@@ -926,7 +926,7 @@ fn why_precondition(Case Trace Opd S S S B)->Reason:
       (if (! step)
         (tup (if (>= (@str_find says "(@") 0) "predicate" "precondition") $5 (if (== form "cata") (str_concat "in an arm of 'cata': " fails) fails)
           (@why_guard $0 $1 (if $6 "" (if (== says "") "?" says))))
-        (if (if (== $3 "") (! (@why_reads 0 pre)) (< (@str_find $3 "$0") 0)) (tup "precondition" "" fails (@cat3 "let " name " check it in its body instead"))
+        (if (if (== $3 "") (! (@why_reads 0 pre)) (< (@str_find $3 "$0") 0)) (tup "precondition" "" fails (str_concat "use a step that checks the precondition before calling " name))
           (let ((says (@why_told m (map pre @why_put_blk (tup 3 0) (tup 4 0)) (.2 at) (@why_put $2 (tup 3 0) (tup 4 0)))))
             (tup "precondition" "" (@cat5 name " may break its own precondition" (if (== $3 "") "" " ") $3 $4)
               (if (== says "") (@cat3 "give " name " a postcondition that implies its precondition") (@why_ask_for m id 2 says))))))))
@@ -956,7 +956,7 @@ fn why_condition(Case Failure)->Reason:
             (2 (tup "postcondition" (if (== place "") here place) (str_concat (@why_fails "postcondition" words "") known) (@why_fix_post $0 t cond)))
             (1 (@why_precondition $0 t cond words facts here (> (@why_open_parts 1000 (@why_blks m t) $1 defs checked (@why_opd (.6 check) 0) (.3 $1)) 1)))
             (_ (tup "assertion" here (@why_inside $0 t (@cat3 (if (== words "") "this assertion" (str_concat "assert " words)) " may fail" known))
-                 (if (& readable (@why_again m shown)) "require it in the precondition" "return another value where it may fail"))))))))
+                 (if (& readable (@why_again m shown)) "check which path reaches the assertion without establishing it" "return another value where it may fail"))))))))
 
 ; where the option is computed whose first arm leads to block $4
 fn why_lookup(ModRec [Blk] I Trace I)->Trace ? (>= $2 0) ~ (ssub (list_len $1) $2):
@@ -981,7 +981,7 @@ fn why_trap(Case Failure)->Reason:
           "return a default here instead of the trap"))
       (if (!= (.0 end) 4) (@why_nothing)
         (tup "trap" (@why_coord $0 t) (@why_inside $0 t (@cat3 "trap " (@why_quote (.3 end)) " may be reached"))
-          "return a value here, or exclude the case in the precondition"))))
+          "handle this case under the existing contract"))))
 
 fn why_loop(S)->Reason:
   (tup "loop" $0 "the prover does not cover this loop" "write it as a fold, or as recursion with a measure (~)")
@@ -1031,8 +1031,8 @@ fn why_not_covered(Case Trace)->Reason:
       (if (< (.1 $1) 0) "the prover does not cover this function here"
         (@why_inside $0 $1
           (@cat3 "the prover does not cover " (if (!= op 0) (if (== op 96) (@inst_name op (.2 i)) (@why_head op)) (if (== region 3) "this branch" "this contract")) " here")))
-      (if (& (== region 2) (!= op 0)) (@why_promise_less)
-        (if (@why_never_stops op) "move this part into its own function without a contract" "move this part into its own function with a postcondition"))))
+      (if (& (== region 2) (!= op 0)) (@why_keep_post)
+        (if (@why_never_stops op) "isolate this operation in a helper and keep the original contract" "move this part into its own function with a postcondition"))))
 
 fn why_excluded_reason(S S S)->Reason:(tup $0 "" $1 $2)
 fn why_names([S] Bytes ModRec)->[S]:(list_push $0 (@why_name $2 $1))
@@ -1140,7 +1140,7 @@ fn why_lengths(Case Attempt)->Attempt:
 ; `try_prove_with_zones` for the flat code of a function, which has no postcondition of its own. $2: `flat_work`
 fn why_flat(Case NodeRec I)->Attempt:
   (let ((holds (tup 0 0 (@why_nothing)))
-        (start (list Dbm (@dbm_alloc_params (@dbm_with_work (@dbm_new) 0) (.2 $1) 0)))
+        (start (list Dbm (@dbm_alloc_params (@dbm_with_work (@dbm_for_result (.0 (.8 (.2 $0)))) 0) (.2 $1) 0)))
         (pre (.1 (.7 $1)))
         (p (if (.0 (.7 $1)) (@why_run pre start $2 (@keep_all)) (tup true (list DbmExit) false))))
     (if (! (@types_all_scalar (.2 $1) 0)) (tup 1 4 (@why_nothing))
@@ -1439,7 +1439,7 @@ fn why_asking(S I Case S)->S:
         (at (fold (range 0 (list_len (.1 (.9 nd)))) 0 @why_named_block $3)))
     (if (!= $0 "") $0
       (if (& (@why_holds $2 nd numbered) (! (@why_holds $2 (@why_trap_node nd at) (@why_trap_node numbered at))))
-        (@cat3 "(>= $" (i64_to_str $1) " 0) in the precondition") "")))
+        (@cat3 "check negative values of $" (i64_to_str $1) " separately under the same contract") "")))
 
 fn why_with_dec(NodeRec [Blk])->NodeRec:
   (tup (.0 $0) (.1 $0) (.2 $0) (.3 $0) (.4 $0) (.5 $0) (tup (.0 (.6 $0)) $1) (.7 $0) (.8 $0) (.9 $0) (.10 $0))
@@ -1459,7 +1459,7 @@ fn why_raise(Case Reason B)->S:
   (let ((r (@why_raised $0)))
     (if (! (.0 r)) ""
       (let ((o (@why_own (.1 r) $2)) (more (if (== (.0 o) 0) "" (@why_ask (.1 r) $1))))
-        (if (| (== (.0 o) 0) (!= more "")) (@cat3 (.2 r) " as the measure" (if (== more "") "" (str_concat " and " more)))
+        (if (| (== (.0 o) 0) (!= more "")) (if (== more "") (str_concat (.2 r) " as the measure") (@cat4 "use " (.2 r) " as the measure and " more))
           (if (| (== (.0 (.2 o)) "") (& (== (.0 (.2 o)) (.0 $1)) (== (.1 (.2 o)) (.1 $1)))) ""
             (@cat3 "use " (.2 r) " as the measure, because above its limit the one now stays the same"))))))
 
@@ -1472,7 +1472,7 @@ fn why_better(Case Reason B)->Reason:
     (("measure descent" "measure floor" "overflow")
       (let ((ask (@why_ask $0 $1)) (fix (if (& (== ask "") (== (.0 $1) "measure descent")) (@why_raise $0 $1 $2) ask)))
         (if (== fix "") $1
-          (tup (.0 $1) (.1 $1) (.2 $1) (if (== (@str_find fix "use ") 0) fix (@cat3 "proven with " fix (if $2 ", once its callees are" "")))))))
+          (tup (.0 $1) (.1 $1) (.2 $1) (if (| (!= ask "") (== (@str_find fix "use ") 0)) fix (@cat3 "proven with " fix (if $2 ", once its callees are" "")))))))
     (_ $1))
 
 ; ============================================================================
@@ -1571,14 +1571,29 @@ fn why_report([Report] Bytes ModRec [Bytes] {Bytes B} Blame Calls [Bytes])->[Rep
     (let ((blocked (fold $3 (list Bytes) @why_blocked $1 (.0 $5)))
           ; The author wrote the fold, not the function behind it.
           (no (tup (@empty_bytes) ""))
-          (owner (if (@why_generated $2 $1) (let ((near (@why_near 1000 (@why_set $1) $6))) (fold $7 (fold $3 (fold blocked no @why_owner $1 $2 near) @why_owner $1 $2 near) @why_owner $1 $2 near)) no))
+          (generated (@why_generated $2 $1))
+          (near (if generated (@why_near 1000 (@why_set $1) $6) (map_new Bytes B)))
+          (owner (if generated (fold $7 (fold $3 (fold blocked no @why_owner $1 $2 near) @why_owner $1 $2 near) @why_owner $1 $2 near) no))
           (shown (if (== (.1 owner) "") false (@why_has (get_or (.0 $5) (.0 owner) (map_new Bytes B)) $1)))
           (waiting (- (list_len blocked) (if shown 1 0))))
       (if (@why_has $4 $1)
         (list_push $0 (tup (if (& (!= (.1 owner) "") (@why_has $4 (.0 owner))) (.0 owner) $1) "" waiting))
         (match (map_get (.1 $5) $1)
           ((_) $0) ; Every one to blame that isn't refuted has a reason.
-          ((r) (list_push $0 (tup (@empty_bytes) (@why_json $2 $1 r owner) waiting)))))))
+          ((r)
+            (let ((more (if (& shown (> waiting 0))
+                          (fold blocked (list Report) @why_other_owner (.0 owner) $1 $2 near r)
+                          (list Report)))
+                  (first (tup (@empty_bytes) (@why_json $2 $1 r owner) (- waiting (list_len more)))))
+              (fold more (list_push $0 first) @why_add_owner)))))))
+; A single generated helper can serve distinct written functions. Each immediate
+; owner needs its own call location. Functions further up only wait for a fix.
+fn why_other_owner([Report] Bytes Bytes Bytes ModRec {Bytes B} Reason)->[Report]:
+  (if (| (== $1 $2) (! (@why_has $5 $1))) $0
+    (let ((at (@why_call_to 1000000 $4 $1 $3 0 0)))
+      (if (== at "") $0
+        (list_push $0 (tup (@empty_bytes) (@why_json $4 $3 $6 (tup $1 at)) 0)))))
+fn why_add_owner([Report] Report)->[Report]:(list_push $0 $1)
 
 fn why_refuted({Bytes B} (* Bytes B))->{Bytes B}:(if (.1 $1) (map_put $0 (.0 $1) true) $0)
 fn why_assumed({Bytes Cert} (* Bytes B))->{Bytes Cert}:(map_put $0 (.0 $1) (@cert 0 1 "assumed"))

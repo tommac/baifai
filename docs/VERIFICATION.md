@@ -1,0 +1,146 @@
+# Guarantees that survive an edit
+
+An operator sets the contract before an agent starts. The agent should learn which requirements still hold on the selected runtime, where the evidence ends and what it can fix. Another machine should be able to replay the decision from the bytes that will run.
+
+This is the implementation plan for the [charter](CHARTER.md#guarantees-survive-edits). It follows the phases in [PLAN.md](../PLAN.md). A checked box records a local implementation and its acceptance test. Release and independent replication are separate decisions.
+
+## What can be checked now
+
+| Question | Evidence | Boundary |
+|---|---|---|
+| Did the edit preserve the written requirement? | Guest `eval_candidates` compares against its workspace. Guest `commit --require-proven` compares against a supplied base. [Pinned edits](AGENT_PROTOCOL.md#pin-a-requirement-outside-the-workspace) also check the operator's digest, freeze test helpers and run all tests. | Version 1 requires pure code and a named entry with a postcondition. The operator retains the approved digest and controls the invocation. |
+| What did the verifier prove? | Inspect each function's certificate and the actual precondition and postcondition. | A safety or termination proof alone allows wrong answers. A bounded pass, timeout or loaded claim cannot replace a proof. |
+| What exactly was built? | [Strict JSON replies](AGENT_PROTOCOL.md#evidence-for-a-strict-build-or-edit) identify the guest compiler and output bytes, including certificates. Strict commits also name the base and protected aliases. | An unsigned report describes this run. Rechecking an artifact still requires a trusted command. |
+| Did one translation preserve the extracted program? | [Pass certificates](../verification/README.md) and Lean check an individual build under shared operation meanings. | This leaves the real loader, operation implementations and arbitrary other builds open. |
+| Does the VM implement those meanings? | Replay the example calls, failures and witnesses below. | Tests only. VM refinement remains unproven. The [native proof](../native/README.md) has its own restricted scope. |
+
+## Phase 1. Make regressions reproducible
+
+- [x] Protect named requirements at both edit decisions. Refuse edits to a contract, its signature, declared effects or its helper definitions, including transitive changes. Return the first affected alias. Refuse a bad implementation under the original contract and accept an equivalent implementation. A refused in-place commit must preserve the file byte for byte.
+- [x] Preserve nonzero information at verifier returns. Prove three ways to express the same zero-divisor rule. Replace advice to weaken an obligation with implementation guidance.
+- [x] Preserve a repeated equality or inequality on immutable inputs through a return. [Branch checks](../tests/guarantee_branches.py) require the same postcondition for four spellings, then replay counterexamples on the exact rejected programs. The verifier's own tests exercise joins and the 256-fact cutoff.
+- [x] Exercise the [guest regression suite](../tests/guarantees.py) under `make cli-check` and include it in the Linux workflow. Record exact digests, verdicts and counterexamples. The fast test needs no external proof checkout.
+- [x] Replay the [seven recorded translations](../verification/results.json) with the locked companion. Separately replay the five unmutated division modules, including the exact result contract, and compare the independently validated output to freshly compiled guest bytes.
+- [x] Freeze [the entry manifest](../tests/guarantees/library-entries.jsonl) for the 1,105 programs. Check aliases, node and program identities, source bytes, eligibility, fresh strict results and the first known blocker on a reachable path. Compare reports from the same edition using an operator-supplied digest.
+- [x] Plant three local changes in each of ten classes covering the program, precondition, postcondition, helper, test oracle, certificate, compiler, loader, VM and budget. Check actual behavior including interpreter changes on identical guest bytes. Refuse a substituted base and restore the prior artifact in a temporary workspace.
+- [ ] Have someone outside the project plant a fresh set of 30 faults and roll back a release change. Preserve failing cases. The local [fault tests](../tests/guarantee_faults.py) and artifact recovery drill cannot satisfy this independent release criterion.
+
+Run the first two tests after a guest rebuild. Both are included in `make silent-check`. The third command needs the [replay dependencies](../verification/README.md#run) and a local Git repository containing the [locked Prover revision](../evolution/prover.lock). It extracts that revision to a temporary directory and builds the companion there, leaving other work in the checkout untouched.
+
+```sh
+make guarantees
+make guarantees-faults
+make guarantees-replay BAIFAI_PROVER=../BAIFAIProver
+```
+
+The final JSON object records the command, compiler, fixture and harness digests. Independent receipts are under `target/semantics/extra-<wire_sha256>/`. The guest module before certificates and the output with certificates have different roles. Compare the former with the translation receipt and the latter with the strict command's artifact digest. Only use fresh successful results. Run the full [semantics replay](../verification/README.md#run) for releases and changes to the proof boundary.
+
+### The division control
+
+For the [fixture](../tests/guarantees/safe_div.wire.json), require that divisor zero returns the supplied fallback. Test the disjunction, conditional selection and branch forms separately. For input `(9, 0, 42)` the difference is visible.
+
+| Implementation | Without a result contract | With each zero-divisor contract | Raw VM without a result contract |
+|---|---|---|---|
+| Guarded division | Proven | Proven | Returns 42 |
+| Return the dividend on zero | Proven | Refuted | Returns 9 |
+| Let zero reach division | Refuted | Refuted | Traps on zero |
+
+The [full contract](../tests/guarantees/division.bfc) also requires the fallback for minimum signed integer divided by −1 and the exact quotient truncated toward zero otherwise. Its body and input domain match the original. The verifier now remembers checked arithmetic on the same ordered arguments and literals across returns. Arithmetic safety is checked at each occurrence. Local registers cannot stand in for function inputs.
+
+Across 24 builds the expected results are six proofs and 18 refutations. Each negative case must give a reproducible input. The [exact division test](../tests/guarantee_division.py) includes 507 signed triples checked against an independent calculation and 11 mutants. The replay checks all five unmutated translations, including the exact contract. Compiler exports `bin.u8` and `bin.uleb128` are tested separately.
+
+### What Lean establishes for division
+
+Run `make guarantees-model BAIFAI_MODEL=../BAIFAIProver` with Lean 4.37.1 and the seven source files pinned by SHA-256 in [the model test](../tests/guarantee_model.py). This optional development model depends on companion files outside the translation checker's released revision. Missing or changed sources fail the test. It builds from those sources in isolation and checks the theorem inventory and axioms.
+
+For the exact 551-byte certified image the kernel checks fixed layout fields and alias and certificate references. It checks that extracting the pure computation and omitting the postcondition and certificate gives the same 156-byte node as the independent model. The result theorem covers every signed 64-bit input triple in that model. This leaves the real loader, execution of the contract, interpreter steps, runtime limits and executable build chain open. The eight modeled steps do not set a VM fuel limit. The two encoder theorems are about manual models. The harness separately checks actual compiler calls.
+
+### Frozen library results
+
+Run `make guarantees-coverage` with the library checkout beside BAIFAI or set `BAIFAI_LIBRARY_REPO`. The [test](../tests/guarantee_coverage.py) reads an archive of the [pinned revision](../tests/library.txt). The report is written to `target/guarantee-coverage.json`. For a comparison, use the same test with `--before FILE --before-sha256 HASH --output NEXT`. The hash must come from a trusted previous run.
+
+| Entry group | Named entries | Strict proofs in accepted modules | Declared result contracts | Complete VM evidence | Complete native evidence |
+|---|---:|---:|---:|---:|---:|
+| All function aliases, including helpers | 2,860 | 2,355 | 0 | 0 | 0 |
+| Pure functions taking zero or more i64s and returning i64 | 732 | 614 | 0 | 0 | 0 |
+
+The original 1,114 VM tests passed. Of 1,105 modules, 1,000 passed the strict check, 85 had counterexamples and 20 remained unproven. A refused module cannot earn entry credit. The report distinguishes a known failing dependency from another refusal in the same module. No proof count in this table establishes a required application result. The first library work should add externally reviewed postconditions to useful entries in a new edition while retaining this baseline.
+
+## Phases 1 and 2. Measure the value to an agent
+
+### Local scripted pilot
+
+`make guarantees-trial` uses the benchmark Python environment and the local `o200k_base` cache. It checks [40 frozen rules](../tests/guarantees/trial-rules.jsonl) with four literal examples each. The [harness](../tests/guarantee_trial.py) gives both workflows the same initial version, three branch rewrites and three negative controls per rule. It retains all 560 attempts in `target/guarantee-trial.json`. A substituted base has its own valid but different contract.
+
+| Outcome on guest command `080fc6f0b9a8` | Ordinary strict commit | Pinned strict commit |
+|---|---:|---:|
+| Valid versions accepted and passing the external examples | 120/160 | 128/160 |
+| Rules accepted through all four versions | 30/40 | 32/40 |
+| Incorrect branches rejected | 40/40 | 40/40 |
+| Erased tests rejected | 10/40 | 40/40 |
+| Substituted bases rejected | 0/40 | 40/40 |
+| Visible tokens across all valid requests, including refusals | 61,812 | 83,376 |
+
+The 10 ordinary refusals after test erasure came from missing proofs. Pinned edits detected the test changes directly. They also used additional proof tactics and ran all tests. This comparison measures the combined workflow. The eight remaining rules were unproven on that build.
+
+### Repeating the same 40 rules
+
+The eight rules all needed the result check to distinguish two branches again. For example, `clock_hour_after` returns 0 at 23 and adds one on the other path. Remembering that the input differs from 23 lets the verifier exclude the wrong postcondition branch. It implies nothing about whether the input is below or above 23.
+
+| Outcome on guest command `cc2373d26f00` | Ordinary strict commit | Pinned strict commit |
+|---|---:|---:|
+| Valid versions accepted and passing the external examples | 152/160 | 160/160 |
+| Rules accepted through all four versions | 38/40 | 40/40 |
+| Incorrect branches refuted and witnesses replayed | 40/40 | 40/40 |
+| Erased tests rejected | 2/40 | 40/40 |
+| Substituted bases rejected | 0/40 | 40/40 |
+| Visible tokens across all valid requests, including refusals | 70,716 | 95,234 |
+
+The [trial](../tests/guarantee_trial.py) requires these valid versions and reproduces each wrong-branch violation on the corresponding uncertified guest bytes. Ordinary strict edits still leave `overtime_units` and `wrapped_duration` unproven. The other 38 rules now pass ordinary strict checks even if their tests are erased. **Use the external pin to require preservation.** The original domains, requirements and examples are unchanged. Scripted edits, local examples and visible tokens cannot establish agent performance, provider costs or VM refinement.
+
+### Independent trial still required
+
+Freeze 40 external tasks with an initial version and three edits each. Keep hidden tests independent and fix requirements, models and budgets before running. Compare the same cases with and without preservation checks. Count accepted versions, lost guarantees, retries, refusals, latency and cost including failures. Keep provider totals separate from visible tokens. Require no decrease in solved tasks and the 20% cost improvement in 1.3 C before claiming savings.
+
+Prioritize missing operations by the number of complete entry points they unlock. Keep the native, VM and source coverage counts separate. Publish the failed attempts as well as the successes. Ask an independent operator to reproduce both from pinned inputs.
+
+## Phase 3. Connect proofs to execution
+
+1. **Make requirements external.** Pure pinned edits now protect required inputs, results, dependencies and tests. The [policy regression](../tests/guarantee_policy.py) keeps one ID through three edits and rejects changes to the original requirements even after substituting the base. Extend this to deployment targets, effects, limits and periods. Return preserved, added and lost claims per entry with the first unsupported dependency and a witness where possible. Keep the 100 true and 100 false controls in 3.2.
+2. **Prove the deciding checker sound.** The current search engines may propose evidence. A separate search-free BAIFAI checker of at most 2,000 lines must validate it. Prove in Lean 4 that acceptance by the actual deciding program entails the stated obligations. Reject missing theorems, changed statements and unapproved axioms. Track checker soundness separately from interpreter refinement.
+3. **Prove the first complete VM path.** Start from the entire loaded Flat-SSA module. Prove entry selection, types, block arguments, branches, checked arithmetic, traps and return. Relate concrete interpreter states and steps to the model, including multiple VM steps for one modeled operation. Prove progress and agreement under explicit resource assumptions. Identify the exact interpreter build and any remaining assumptions connecting its source to its executable.
+4. **Carry the full division result into the VM.** The guest verifier and independent model cover the specified calculation. Prove termination with sufficient resources and the exact result on the concrete interpreter. With identical guest bytes, change the VM's division semantics and require the execution claim to fail. Today a regression test detects an interpreter change.
+5. **Move to real compiler entry points.** Connect the existing Lean models of `bin.u8` and `bin.uleb128` to their loaded functions for every 64-bit argument. Then cover calls, tuples, tagged values, bytes and terminating loops, followed by the codec, linker, static checks and parser. Prove each pass for arbitrary accepted inputs before claiming universal compiler correctness. Include frontend lowering when the claim begins at compact source.
+6. **Cover effects and other targets.** Relate observable traces and budgets over arbitrary sequences of calls to the operator policy. Check exhaustion, denied effects and target-specific behavior. Establish separate results for native code, runtime interfaces and hardware assumptions.
+
+## Release decision
+
+For each required property record the entry, reachable code, contract, semantic edition, assumptions, artifact, compiler, checker, loader, VM or native target, limits, proof statements, dependency versions and replay command. Identify unproved links. A required claim with missing, incompatible or stale evidence blocks that deployment. A confirmed false proof stops the release. Never infer whole-VM correctness from the count of passing tests or certified translations.
+
+## Worked example and regression checks
+
+Write the answer the caller requires as a postcondition. For example, this function must replace the sentinel `-1` with its second argument and preserve every other signed integer.
+
+```bfc
+!bf2 sentinel
+fn choose(I I)->I ! (== $ret (if (== $0 -1) $1 $0)):(if (!= -1 $0) $0 $1)
+```
+
+Save the declaration in `sentinel.bfc`. Run `baifai build-total sentinel.bfc sentinel.bf --json --full`. Inspect the contract, `total_proven`, certificate and [proof scope](AGENT_PROTOCOL.md#evidence-for-a-strict-build-or-edit) for the returned guest bytes. Without the postcondition, a constant implementation could meet a safety requirement and still give the wrong answer.
+
+For declarations with a postcondition the guest verifier tracks integer equality and inequality on immutable arguments, including a comparison written in the opposite order in the body. It keeps only decisions shared by all incoming paths at a join. It can decline a new comparison when the boolean fact store reaches its threshold. An unknown result leaves the proof obligation open.
+
+The verifier selects this reasoning from the original declaration. Internal transformations can move a postcondition into a body or produce a synthetic result check for safety alone. Neither changes which obligations the operator requested. At a direct guard the verifier can also use a complete comparison, including a single negated equality. It must never substitute one operand of a compound guard for the full condition.
+
+### What the evidence covers
+
+- The operator owns the input domain, result, helper definitions, tests, permissions and limits. For an operator-controlled pure edit, supply the [external pin](AGENT_PROTOCOL.md#pin-a-requirement-outside-the-workspace) and check both policy and artifact digests. A missing pin, refusal, or changed requirement grants nothing.
+- A proven postcondition relates the returned value to its arguments under the stated precondition, using the verifier's guest semantics and assumptions. Check the exact module, compiler and certificate identities. A proof of the wrong requirement cannot establish intent. Reject an impossible precondition.
+- A generated short-form call records an observation. A written assertion checks a particular execution. Neither one proves a universal property. The typed command cross-checks the assembly and checks the module before execution. It does not certify its result.
+- No inference here establishes a memory or time bound, the correctness of the checker itself, or equivalence to every native execution. [Translation checks](../verification/README.md) have their own inputs and assumptions.
+
+### Regression checks
+
+Run `make guarantees` and `make guarantees-faults` after the guest rebuild. The [branch suite](../tests/guarantee_branches.py) keeps the postcondition fixed while changing a branch. It requires a refusal and replays the witness on a separately assembled module without trusting the rejected proof. Other controls cover argument identity, recursion, joins, checked arithmetic, eager evaluation and contradictory premises.
+
+Use `make guarantees-trial` for the scripted paired edits. Both arms retain all tasks. A failure, a timeout or an omitted result cannot be counted as proof. Use `make guarantees-replay` with the locked companion for the independent replay steps. Local controls cannot substitute for an outside replication.

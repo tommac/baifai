@@ -1,0 +1,3 @@
+| Iteration | Evidence | Recommendation and test | Status |
+|---|---|---|---|
+| Keep a named version and its guide together | The start page specified 2.2.0 but downloaded latest, and practice linked to a moving guide. A later release can change the platform set, grammar and answers. | Offer a checked command that returns the release, platform and guide digest needed for an example. Switch the newest release and require that a pinned practice session retain the recorded version and guide. Refuse a wrong compiler, a stale guide or an unsupported target. | Proposed (unsigned). The setup example reuses the pinned checksum chain from the challenge and names the bundled guide. Bash and Zsh parse it. No new public release. |

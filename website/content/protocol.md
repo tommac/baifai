@@ -1,4 +1,4 @@
-The CLI reads compact source (`.bfc`), arity-prefix Polish modules (`.bfp` / `!bf2p`), flat instruction graphs (`.bf2.json`) and binary modules (`.bf`). Add `--json` to request structured results, `--pretty` for indented JSON, or `--ai-brief` on `check`, `build-total` and `run` for `<40`-token digest witnesses.
+The CLI reads `.bfc`, `.bfp` (`!bf2p`), `.bf2.json` and `.bf`. Use `--json` for structured results or `--pretty` for indented JSON. `--ai-brief` on `check`, `build-total` and `run` returns a compact digest. Compare it with a trusted pin and inspect the actual verification result.
 
 ## Command reference
 
@@ -7,7 +7,7 @@ The CLI reads compact source (`.bfc`), arity-prefix Polish modules (`.bfp` / `!b
 | `schema` | Print the full manifest, `--compact` discovery index (`<500` tokens) or `--guide <profile>` starter guide. |
 | `bootstrap` and `self-build` | Verify the three-stage self-hosting fixed point or compile source with the guest BAIFAI compiler (`compiler.bf`). |
 | `assemble` | Lower and compile compact, `!bf2p` or JSON source through the guest compiler to a checked `.bf` binary. |
-| `build-total` | Compile through the guest compiler under the strict zero-crash totality gate (`FLAG_TOTAL_PROVEN`). |
+| `build-total` | Compile with the guest and require strict totality under the stated preconditions (`FLAG_TOTAL_PROVEN`). |
 | `bindgen` | Lower a verified `.bf` module to `js` (JS/Wasm), freestanding `c11`, `go` or `wgsl` host bindings. |
 | `app-build` and `app-serve` | Build a multi-module `!bf2p` / `.bfc` interactive application bundle and serve it locally. |
 | `inspect` and `compact` | Recover `.bf2.json`, editable `--source` (`type_pool`) or `--compact` `.bfc` wire. |

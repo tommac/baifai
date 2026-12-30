@@ -1,0 +1,3 @@
+| Iteration | Evidence | Recommendation and test | Status |
+|---|---|---|---|
+| Separate local assignment from optional contents | A typed function assigned `None` on one path and left the name unset on the other. An implicit unwrap of the joined value made both reads fail. A source function named `_given` could also capture the generated guard. | Give generated bindings and operations identities outside the source namespace. Require the same answers for arbitrary source renamings, including names used internally. Test an absent local, a bound empty optional, a nonempty optional and a shadowing loop binder. | Proposed (unsigned). The short compiler carries a separate assignment marker and uses reserved internal spellings. It still represents names as text. |

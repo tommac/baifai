@@ -1,0 +1,3 @@
+| Iteration | Evidence | Recommendation and test | Status |
+|---|---|---|---|
+| Keep locations separate from short diagnostic text | Written checks can fail on two lines in a single run. The short compiler supplies locations in prose and a VM step limit can have no source line. | Carry the span directly from the short syntax tree to each failing assertion. Change the wording and insert a multi-byte character before the test. Require the same source slice from the new byte span, a missing span on a resource error and the same refusal. | Proposed (unsigned). The command reports one-based lines from canonical prefixes. Original byte spans remain open. |

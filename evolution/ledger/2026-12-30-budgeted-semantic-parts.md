@@ -1,0 +1,3 @@
+| Iteration | Evidence | Recommendation and test | Status |
+|---|---|---|---|
+| Charge for the context the agent actually reads | Requesting a declaration used much less text than the full module. A Python control with a parts tool came close. A selected view can still omit a dependency of an edit. | Return the minimum dependency view plus expansion handles, with the closure digest and a reason for each edge. On 30 historical edits miss zero touched lines using at most half the original read volume. Refuse stale writes and require a further 20 percent cost reduction against both full parts and signatures before crediting contracts. | Proposed. Unsigned. |

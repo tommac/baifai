@@ -47,7 +47,7 @@ $ baifai check --strict-total m.bf --json --no-cache
 fn s(I I)->I ? (!= $1 193):(sadd $0 $1)
 fn f(Bytes)->I:(fold $0 0 @s)
 $ baifai check --strict-total m.bf --json --no-cache
-{"diagnostics":[{"alias":"f","code":"E_TOTAL_UNPROVEN","coord":{"block":0,"op":"call","reg":0,"region":"body"},"details":{"fix":"leave the element out of the precondition of @s, and check it in its body","obligation":"precondition"},"message":"the precondition of @s speaks of an element, so it can't be shown inside 'fold'","severity":"error"}],"success":false}
+{"diagnostics":[{"alias":"f","code":"E_TOTAL_UNPROVEN","coord":{"block":0,"op":"call","reg":0,"region":"body"},"details":{"fix":"use a step that checks each element before calling @s","obligation":"precondition"},"message":"the precondition of @s speaks of an element, so it can't be shown inside 'fold'","severity":"error"}],"success":false}
 = 1
 # a step function that may not accept its own result
 fn s(I I)->I ? (>= $0 0):(if (== (band (wmul $0 2654435761) 1048575) 77777) -1 0)
@@ -71,7 +71,7 @@ $ baifai check --strict-total m.bf --json --no-cache
 fn s(I I I)->I:(if (== (band (wmul (w+ $1 $2) 2654435761) 1048575) 77777) 8 5)
 fn f([I])->I ! (<= $ret 8):(foldi $0 0 @s)
 $ baifai check --strict-total m.bf --json --no-cache
-{"diagnostics":[{"alias":"f","code":"E_TOTAL_UNPROVEN",…"details":{"fix":"give @s the precondition (<= $0 8) and the postcondition (<= $ret 8)","obligation":"postcondition"},"message":"postcondition (<= $ret 8) may fail: $ret is MIN..MAX, @s has no postcondition",…"success":false}
+{"diagnostics":[{"alias":"f","code":"E_TOTAL_UNPROVEN",…"details":{"fix":"use a separate helper for @s with precondition (<= $0 8) and postcondition (<= $ret 8)","obligation":"postcondition"},"message":"postcondition (<= $ret 8) may fail: $ret is MIN..MAX, @s has no postcondition",…"success":false}
 = 1
 # and with it the fold is proven
 fn s(I I I)->I ? (<= $0 8) ! (<= $ret 8):(if (== (band (wmul (w+ $1 $2) 2654435761) 1048575) 77777) 8 5)
@@ -141,17 +141,25 @@ fn f(I I)->I ~ $0:(if (<= $0 0) 0 (if (== (band (wmul $1 2654435761) 1048575) 77
 $ baifai check --strict-total m.bf --json --no-cache
 {"diagnostics":[{"alias":"f","code":"E_TOTAL_UNPROVEN","coord":{"block":3,"op":"call_self","reg":5,"region":"body"},"details":{"fix":"call it only if the next measure is at least 0","obligation":"measure floor"},"message":"the next measure (- $0 2) may be negative: it is -1..MAX-2","severity":"error"}],"success":false}
 = 1
-# the prover has tried that the function is proven if this index is not below 0 either
+# a restricted probe is advice about the remaining inputs, never a replacement for true
 fn at(S I S)->B:(match (str_slice $0 $1 (sadd $1 1)) ((_) false) ((s) (== s $2)))
-fn run(S I I)->I ? <<true>> ~ (ssub $1 $2):(if (>= $2 $1) $2 (if (@at $0 $2 "#") (@run $0 $1 (sadd $2 1)) $2))
+fn run(S I I)->I ? true ~ (ssub $1 $2):(if (>= $2 $1) $2 (if (@at $0 $2 "#") (@run $0 $1 (sadd $2 1)) $2))
 $ baifai check --strict-total m.bf --json --no-cache
-{"diagnostics":[{"alias":"run","code":"E_TOTAL_UNPROVEN","coord":{"block":13,"op":"call_self","reg":12,"region":"body"},"details":{"fix":"proven with (>= $2 0) in the precondition","obligation":"measure descent"},"message":"the next measure (ssub $1 (sadd $2 1)) may not be smaller than this one","severity":"error"}],"success":false}
+{"diagnostics":[{"alias":"run","code":"E_TOTAL_UNPROVEN","coord":{"block":13,"op":"call_self","reg":12,"region":"body"},"details":{"fix":"check negative values of $2 separately under the same contract","obligation":"measure descent"},"message":"the next measure (ssub $1 (sadd $2 1)) may not be smaller than this one","severity":"error"}],"success":false}
 = 1
+# handling negative indexes separately preserves all allowed inputs
+fn at(S I S)->B:(match (str_slice $0 $1 (sadd $1 1)) ((_) false) ((s) (== s $2)))
+fn run_nonnegative(S I I)->I ? (>= $2 0) ~ (ssub $1 $2):(if (>= $2 $1) $2 (if (@at $0 $2 "#") (@run_nonnegative $0 $1 (sadd $2 1)) $2))
+fn run(S I I)->I ? true:(if (< $2 0) $2 (@run_nonnegative $0 $1 $2))
+test keeps_negative:(assert (== (@run "#" 1 -1) -1))
+$ baifai check --strict-total m.bf --json --no-cache
+{…"success":true}
+= 0
 # the same for a function that has no precondition yet
 fn at(S I S)->B:(match (str_slice $0 $1 (sadd $1 1)) ((_) false) ((s) (== s $2)))
 fn hashes(S I)->I ~ (ssub 7 $1):(if (>= $1 7) $1 (if (@at $0 $1 "#") (@hashes $0 (sadd $1 1)) $1))
 $ baifai check --strict-total m.bf --json --no-cache
-{"diagnostics":[{"alias":"hashes","code":"E_TOTAL_UNPROVEN","coord":{"block":13,"op":"call_self","reg":12,"region":"body"},"details":{"fix":"proven with (>= $1 0) in the precondition","obligation":"measure descent"},"message":"the next measure (ssub 7 (sadd $1 1)) may not be smaller than this one","severity":"error"}],"success":false}
+{"diagnostics":[{"alias":"hashes","code":"E_TOTAL_UNPROVEN","coord":{"block":13,"op":"call_self","reg":12,"region":"body"},"details":{"fix":"check negative values of $1 separately under the same contract","obligation":"measure descent"},"message":"the next measure (ssub 7 (sadd $1 1)) may not be smaller than this one","severity":"error"}],"success":false}
 = 1
 # a condition that only keeps every input away from the place is no fix
 fn f(I I)->I ~ $0:(if (> $0 -5) 0 (if (== (band (wmul $1 2654435761) 1048575) 77777) (@f (- $0 1) $1) 0))
@@ -173,7 +181,7 @@ $ baifai check --strict-total m.bf --json --no-cache
 # a trap
 fn f(I I)->I:(cfg (b0 () (%0 wmul $1 2654435761) (%1 band %0 1048575) (%2 == %1 77777) (br %2 (b1) (b2))) (b1 () (trap "no")) (b2 () (ret 0)))
 $ baifai check --strict-total m.bf --json --no-cache
-{"diagnostics":[{"alias":"f","code":"E_TOTAL_UNPROVEN","coord":{"block":1,"op":"trap","region":"body"},"details":{"fix":"return a value here, or exclude the case in the precondition","obligation":"trap"},"message":"trap \"no\" may be reached","severity":"error"}],"success":false}
+{"diagnostics":[{"alias":"f","code":"E_TOTAL_UNPROVEN","coord":{"block":1,"op":"trap","region":"body"},"details":{"fix":"handle this case under the existing contract","obligation":"trap"},"message":"trap \"no\" may be reached","severity":"error"}],"success":false}
 = 1
 # two functions that call each other
 fn f(I)->I ~ $0:(if (<= $0 0) 0 (@g (- $0 1)))

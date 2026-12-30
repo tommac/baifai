@@ -1,0 +1,5 @@
+# Keep the constraints that a proof can use
+
+| Observation | Proposal | Acceptance test | Status |
+|---|---|---|---|
+| With d1fa5b35db/180 the guest stopped at 60 seconds. Allocating parameters on first use alone also timed out. After full lowering, an unused option tag on every path was still getting a range check in the proof prelude. | Track the origin and last use of each generated scalar. Discard only independent facts with a known witness outside the live set. Return the counts and the reason for each retained fact in a bounded proof profile. | Replay the exact source under 60 seconds. The isolated f1 must produce the independent artifact. The full input must still fail with six diagnostics and no output. Reject division by zero after an unused answer and on either branch of a read answer. Retain all guard, induction, declared requirements and original budget tests. | Unsigned. The guest now omits only fresh unread result tag bounds in direct effect safety checks without a declared precondition, postcondition or measure. The 48 before and after checks agree. The profile and general projection remain proposals. |

@@ -35,10 +35,10 @@ def changed(old, diff):
 
 
 def versions(shard="1/1"):
-    """name: text, for each version that a check refused before the gate first accepted the task's file; of a shard only every so many-th run"""
+    """name: text, for each version that a check refused before the gate first accepted the task's file; stripe versions after replay so one long run can span shards"""
     (part, parts), out = map(int, shard.split("/")), {}
     if not 1 <= part <= parts: sys.exit(f"no such shard: {shard}")
-    for path in sorted(glob.glob(f"{RUNS}/*.json"))[part - 1::parts]:
+    for path in sorted(glob.glob(f"{RUNS}/*.json")):
         run = json.loads(pathlib.Path(path).read_text()); text, version, refused = "", 0, set()
         for call in run["calls"]:
             if "file" in call: text = changed(text, call["file"]); version += 1
@@ -46,7 +46,7 @@ def versions(shard="1/1"):
             if call["exit"] == "0":
                 if call["argv"][0] == "build-total" and any(a.endswith(run["task"].split(".")[1] + ".bfc") for a in call["argv"]): break
             elif version not in refused: refused.add(version); out[f"{pathlib.Path(path).stem}-{len(refused):02}"] = text
-    return out
+    return dict(list(out.items())[part - 1::parts])
 
 
 BUILT, LOCK = {}, threading.Lock()  # (command, text): its result, and how long it took

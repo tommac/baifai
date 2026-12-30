@@ -1,0 +1,3 @@
+| Iteration | Evidence | Recommendation and test | Status |
+|---|---|---|---|
+| Keep an edit within its named bindings | Replacing x in a joint assignment could drop y. Replacing an entire line could also remove an assertion next to x. The new text still parsed. | Give a declaration an explicit list of the bindings and statements it owns, including class members. Have the editor name the affected declarations before accepting a replacement. Require both names of a joint assignment, reject a lost assertion without a write and accept a complete replacement while leaving its caller unchanged. | Proposed (unsigned). The short command now compares binding counts and preserves grouped statements. It has no declaration ownership list. |

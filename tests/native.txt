@@ -479,7 +479,7 @@ fn tenth(I)->I:(@div $0 10)
 fn tenths([I])->[I]:(map $0 @tenth)
 test t:(assert (== (@tenths (list I 10 25)) (list I 1 2)))
 $ t m.bfc; t n.bfc; t o.bfc
-tenths#body/b0/%0: error[E_TOTAL_UNPROVEN]: the precondition of @div can't be shown inside 'map'; try: let @div check it in its body instead, or put a fixed value into a function of its own
+tenths#body/b0/%0: error[E_TOTAL_UNPROVEN]: the precondition of @div can't be shown inside 'map'; try: use a step that checks the precondition before calling @div, or put a fixed value into a function of its own
 ok (complete, total-proven): wrote 4 node(s) to x.bf; program b3093889808a
 ok (complete, total-proven): wrote 5 node(s) to x.bf; program c4da1abe5539
 === the step of a map has a precondition about its element
@@ -492,7 +492,7 @@ fn all()->[I]:(map (range 0 10) @half)
 fn half(I)->I:(if (>= $0 0) (/ $0 2) 0)
 fn all()->[I]:(map (range 0 10) @half)
 $ t m.bfc; t n.bfc
-all#body/b0/%1: error[E_TOTAL_UNPROVEN]: the precondition of @half can't be shown inside 'map'; try: let @half check it in its body instead
+all#body/b0/%1: error[E_TOTAL_UNPROVEN]: the precondition of @half can't be shown inside 'map'; try: use a step that checks the precondition before calling @half
 ok (complete, total-proven): wrote 4 node(s) to x.bf; program 1df0f5470533
 === the step of a fold has a precondition about its element
 --- m.bfc
@@ -504,7 +504,7 @@ fn sum(Bytes)->I:(fold $0 0 @add)
 fn add(I I)->I ? (>= $0 0) ! (>= $ret 0):(if (>= $1 0) (sadd $0 $1) $0)
 fn sum(Bytes)->I:(fold $0 0 @add)
 $ t m.bfc; t n.bfc
-sum#body/b0/%0: error[E_TOTAL_UNPROVEN]: the precondition of @add speaks of an element, so it can't be shown inside 'fold'; try: leave the element out of the precondition of @add, and check it in its body
+sum#body/b0/%0: error[E_TOTAL_UNPROVEN]: the precondition of @add speaks of an element, so it can't be shown inside 'fold'; try: use a step that checks each element before calling @add
 ok (complete, total-proven): wrote 3 node(s) to x.bf; program 2e6bcd1d9a17
 === an arm of a cata can't rely on the precondition of its function
 --- m.bfc
@@ -564,7 +564,7 @@ $ t m.bfc; t n.bfc
 evens#post/b0/%1: error[E_TOTAL_UNPROVEN]: postcondition (<= $ret (list_len $0)) may fail: $ret and (list_len $0) are 0..MAX, a length; try: bind the result with let first, test it, and return another value where the postcondition doesn't hold
 tail#post/b0/%2: error[E_TOTAL_UNPROVEN]: postcondition (>= (str_len $ret) (str_len $0)) may fail: (str_len $ret) is MIN..MAX, an untracked length; (str_len $0) is 0..MAX, a length; try: put (str_concat $0 $1) into a function of its own, test what it returns, and return another value where the postcondition doesn't hold
 ok (complete, total-proven): wrote 5 node(s) to x.bf; program b537916a8be1
-=== a promise that the prover can't follow, whatever the function returns
+=== the guarded integer result is proven while the constant text remains unproven
 --- m.bfc
 !bf2 m
 fn step(I)->I eff(io.out) ! (!= $ret 0):(do (emit "x") (if (== $0 0) 1 $0))
@@ -574,9 +574,20 @@ fn name(I)->S eff(io.out) ! (> (str_len $ret) 0):(do (emit $0) "none")
 fn step(I)->I eff(io.out):(do (emit "x") (if (== $0 0) 1 $0))
 fn name(I)->S eff(io.out):(do (emit $0) "none")
 $ t m.bfc; t n.bfc
-name#post/b0/%1: error[E_TOTAL_UNPROVEN_EFFECT_FN]: postcondition (> (str_len $ret) 0) may fail: (str_len $ret) is 0..MAX, a length; try: leave this out of the postcondition: the prover doesn't look into a constant text
-step#post/b0/%0: error[E_TOTAL_UNPROVEN_EFFECT_FN]: postcondition (!= $ret 0) may fail: $ret is MIN..MAX, from 1 or $0; try: leave this out of the postcondition, or promise a length or a limit instead
+name#post/b0/%1: error[E_TOTAL_UNPROVEN_EFFECT_FN]: postcondition (> (str_len $ret) 0) may fail: (str_len $ret) is 0..MAX, a length; try: keep the postcondition and test the constant text separately while its proof is open
 ok (complete, total-proven): wrote 2 node(s) to x.bf; program 9ecd1707f366
+=== the guard must exclude exactly the value forbidden by the result contract
+--- keep.bfc
+!bf2 m
+fn step(I)->I eff(io.out) ! (!= $ret 0):(do (emit "x") (if (== $0 0) 1 $0))
+--- lost.bfc
+!bf2 m
+fn step(I)->I eff(io.out) ! (!= $ret 0):(do (emit "x") (if (== $0 1) 1 $0))
+$ t keep.bfc; t lost.bfc
+ok (complete, total-proven): wrote 1 node(s) to x.bf; program eedf18bc3090
+step#post/b0/%0: error[E_TOTAL_UNPROVEN_EFFECT_FN]: postcondition (!= $ret 0) may fail: $ret is MIN..MAX, from 1 or $0; try: bind the result with let first, test it, and return another value where the postcondition doesn't hold
+the module of an earlier build is now x.bf.old
+[1]
 === what a fold promises has to come from its step
 --- m.bfc
 !bf2 m
@@ -587,7 +598,7 @@ fn top([I])->I ! (>= $ret 0):(fold $0 0 @big)
 fn big(I I)->I ? (>= $0 0) ! (>= $ret 0):(if (> $1 $0) $1 $0)
 fn top([I])->I ! (>= $ret 0):(fold $0 0 @big)
 $ t m.bfc; t n.bfc
-top#post/b0/%0: error[E_TOTAL_UNPROVEN]: postcondition (>= $ret 0) may fail: $ret is MIN..MAX, @big has no postcondition; try: give @big the precondition (>= $0 0) and the postcondition (>= $ret 0)
+top#post/b0/%0: error[E_TOTAL_UNPROVEN]: postcondition (>= $ret 0) may fail: $ret is MIN..MAX, @big has no postcondition; try: use a separate helper for @big with precondition (>= $0 0) and postcondition (>= $ret 0)
 ok (complete, total-proven): wrote 3 node(s) to x.bf; program edf9432036ce
 === a postcondition with a parameter that the step of the fold doesn't get
 --- m.bfc
@@ -600,9 +611,9 @@ fn go([I] I I)->I ? (& (& (>= $1 0) (<= $1 (list_len $0))) (== $2 $1)) ! (== $re
   (if (>= $1 (list_len $0)) $2 (@go $0 (+ $1 1) (sadd $2 1)))
 fn count([I])->I ! (== $ret (list_len $0)):(@go $0 0 0)
 $ t m.bfc; t n.bfc
-count#post/b0/%1: error[E_TOTAL_UNPROVEN]: postcondition (== $ret (list_len $0)) may fail: $ret is MIN..MAX, @st has no postcondition; (list_len $0) is 0..MAX, a length; try: write the fold as recursion (~) with this postcondition, or require more in the precondition, or return another value where the postcondition doesn't hold
+count#post/b0/%1: error[E_TOTAL_UNPROVEN]: postcondition (== $ret (list_len $0)) may fail: $ret is MIN..MAX, @st has no postcondition; (list_len $0) is 0..MAX, a length; try: write the fold as recursion (~) with this postcondition, or return another value where the postcondition doesn't hold
 ok (complete, total-proven): wrote 2 node(s) to x.bf; program 51002be7a5bb
-=== a condition that the prover doesn't recognize in a test before the call
+=== a direct guard and a named guard both establish the required divisor
 --- m.bfc
 !bf2 m
 fn per(I)->I ? (!= $0 0):(/ 100 $0)
@@ -613,9 +624,22 @@ fn per_ok(I)->B:(!= $0 0)
 fn per(I)->I ? (@per_ok $0):(/ 100 $0)
 fn f(I)->I eff(io.out):(do (emit $0) (if (@per_ok $0) (@per $0) 0))
 $ t m.bfc; t n.bfc
-f#body/b1/%2: error[E_TOTAL_UNPROVEN_EFFECT_FN]: precondition (!= $0 0) of @per may fail: $0 is MIN..MAX, no precondition; try: put the condition into a function per_ok(i)->b that gives (!= $0 0), use (@per_ok $0) as the precondition of @per, and make this call only if @per_ok holds for what it gets
+ok (complete, total-proven): wrote 2 node(s) to x.bf; program 02410bb93a9e
 ok (complete, total-proven): wrote 3 node(s) to x.bf; program fd408b1cecc6
-=== a value that the prover only knows again by its name
+=== a different exclusion or no guard still leaves the divisor unchecked
+--- wrong.bfc
+!bf2 m
+fn per(I)->I ? (!= $0 0):(/ 100 $0)
+fn f(I)->I eff(io.out):(do (emit $0) (if (!= $0 1) (@per $0) 0))
+--- notguarded.bfc
+!bf2 m
+fn per(I)->I ? (!= $0 0):(/ 100 $0)
+fn f(I)->I eff(io.out):(do (emit $0) (@per $0))
+$ t wrong.bfc; t notguarded.bfc
+f#body/b1/%2: error[E_TOTAL_UNPROVEN_EFFECT_FN]: precondition (!= $0 0) of @per may fail: $0 is MIN..MAX, no precondition; try: make this call only if that condition holds
+f#body/b0/%1: error[E_TOTAL_UNPROVEN_EFFECT_FN]: precondition (!= $0 0) of @per may fail: $0 is MIN..MAX, no precondition; try: make this call only if that condition holds
+[1]
+=== the same checked remainder on an input is known again, with or without a name
 --- m.bfc
 !bf2 m
 fn g(I)->I ? (>= $0 0):$0
@@ -625,8 +649,21 @@ fn f(I)->I ? (>= $0 0):(if (>= (% $0 7) 0) (@g (% $0 7)) 0)
 fn g(I)->I ? (>= $0 0):$0
 fn f(I)->I ? (>= $0 0):(let ((r (% $0 7))) (if (>= r 0) (@g r) 0))
 $ t m.bfc; t n.bfc
-f#body/b1/%3: error[E_TOTAL_UNPROVEN]: precondition (>= (% $0 7) 0) of @g may fail: (% $0 7) is MIN..MAX, an untracked remainder; try: bind (% $0 7) with let first, then test and pass the name
+ok (complete, total-proven): wrote 2 node(s) to x.bf; program 7d278df4240d
 ok (complete, total-proven): wrote 2 node(s) to x.bf; program 26d0e1518a91
+=== different divisors must stay distinct and region-local registers cannot stand for inputs
+--- wrong.bfc
+!bf2 m
+fn g(I)->I ? (>= $0 0):$0
+fn f(I)->I:(if (>= (% $0 7) 0) (@g (% $0 5)) 0)
+--- local.bfc
+!bf2 m
+fn g(I)->I ? (>= $0 0):$0
+fn f(I)->I ? (>= $0 0):(let ((n (+ 0 $0))) (if (>= (% n 7) 0) (@g (% n 7)) 0))
+$ t wrong.bfc; t local.bfc
+g#pre: error[E_COUNTEREXAMPLE]: f breaks the precondition of @g
+f#body/b1/%4: error[E_TOTAL_UNPROVEN]: precondition (>= (% (+ 0 $0) 7) 0) of @g may fail: (% (+ 0 $0) 7) is MIN..MAX, an untracked remainder; try: bind (% (+ 0 $0) 7) with let first, then test and pass the name
+[1]
 === a text that the prover only knows again as the result of a call
 --- m.bfc
 !bf2 m
@@ -649,7 +686,7 @@ fn f([I] [I])->I ! (>= $ret 0):(if (== $0 $1) 0 1)
 fn same([I] [I])->B:(== $0 $1)
 fn f([I] [I])->I ! (>= $ret 0):(if (@same $0 $1) 0 1)
 $ t m.bfc; t n.bfc
-f#body/b0/%0: error[E_TOTAL_UNPROVEN]: the prover does not cover == here; try: move this part into its own function without a contract
+f#body/b0/%0: error[E_TOTAL_UNPROVEN]: the prover does not cover == here; try: isolate this operation in a helper and keep the original contract
 ok (complete, total-proven): wrote 2 node(s) to x.bf; program 1797e0ff6ba4
 === a value without a name is called by its origin
 --- m.bfc
@@ -1016,8 +1053,8 @@ ok (complete, total-proven): wrote 2 node(s) to x.bf; program 64244c29a2c3
   %_ = emit $0
   ret (if (@per_ok $0) (@per $0) 0)
 $ t m.bfp; t n.bfp
-top#post/b0/%0: error[E_TOTAL_UNPROVEN]: postcondition (>= $ret 0) may fail: $ret is MIN..MAX, @big has no postcondition; try: give @big the precondition (>= $0 0) and the postcondition (>= $ret 0)
-f#body/b0/%1: error[E_TOTAL_UNPROVEN_EFFECT_FN]: precondition (!= $0 0) of @per may fail: $0 is MIN..MAX, no precondition; try: put the condition into a function per_ok(i)->b that gives (!= $0 0), use (@per_ok $0) as the precondition of @per, and make this call only if @per_ok holds for what it gets
+top#post/b0/%0: error[E_TOTAL_UNPROVEN]: postcondition (>= $ret 0) may fail: $ret is MIN..MAX, @big has no postcondition; try: use a separate helper for @big with precondition (>= $0 0) and postcondition (>= $ret 0)
+f#body/b0/%1: error[E_TOTAL_UNPROVEN_EFFECT_FN]: precondition (!= $0 0) of @per may fail: $0 is MIN..MAX, no precondition; try: make this call only if that condition holds
 ok (complete, total-proven): wrote 13 node(s) to x.bf; program e0cccb9248ab
 === a call that is tested and then written once more is not what fails
 --- m.bfc
@@ -1049,7 +1086,7 @@ fn spaces(S I)->I ~ (clamp (ssub (str_len $0) $1) 0 100000):(if (>= $1 (str_len 
 fn trim(S I)->S ~ (clamp $1 0 9223372036854775807):(if (<= $1 0) "" (if (== (str_slice $0 (- $1 1) $1) (some O<S> " ")) (@trim $0 (- $1 1)) (get_or (list S $0) 0 "")))
 fn spaces(S I)->I ~ (clamp (ssub (str_len $0) $1) 0 9223372036854775807) ? (>= $1 0):(if (>= $1 (str_len $0)) 0 (if (== (str_slice $0 $1 (+ $1 1)) (some O<S> " ")) (w+ 1 (@spaces $0 (+ $1 1))) 0))
 $ t m.bfc; t n.bfc
-spaces#body/b3/%8: error[E_TOTAL_UNPROVEN]: the next measure (clamp (ssub (str_len $0) (+ $1 1)) 0 100000) may not be smaller than this one; try: proven with (clamp (ssub (str_len $0) $1) 0 9223372036854775807) as the measure and (>= $1 0) in the precondition
+spaces#body/b3/%8: error[E_TOTAL_UNPROVEN]: the next measure (clamp (ssub (str_len $0) (+ $1 1)) 0 100000) may not be smaller than this one; try: use (clamp (ssub (str_len $0) $1) 0 9223372036854775807) as the measure and check negative values of $1 separately under the same contract
 trim#body/b3/%8: error[E_TOTAL_UNPROVEN]: the next measure (clamp (- $1 1) 0 100000) may not be smaller than this one; try: proven with (clamp $1 0 9223372036854775807) as the measure
 ok (complete, total-proven): wrote 2 node(s) to x.bf; program 77a051607b08
 === the same with a second fault, which comes first
@@ -1081,7 +1118,7 @@ $ t m.bfc; t n.bfc; t o.bfc
 half#body/b2/%3: error[E_TOTAL_UNPROVEN_EFFECT_FN]: the next measure (clamp (>> $0 1) 0 1000) may not be smaller than this one; try: call it only while the measure is above 0, with a smaller one
 half#body/b2/%4: error[E_TOTAL_UNPROVEN]: the next measure (clamp (>> $0 1) 0 1000) may not be smaller than this one; try: call it only while the measure is above 0, with a smaller one, or write it as a fold over a range, which needs no measure
 ok (complete, total-proven): wrote 4 node(s) to x.bf; program f4e245866ded
-=== a postcondition that no value meets for some inputs asks for more in the precondition
+=== a postcondition with impossible inputs prompts a feasibility check
 --- m.bfc
 !bf2 m
 fn next(I)->I eff(io.out) ! (> $ret $0):(do (emit $0) (sadd $0 1))
@@ -1091,7 +1128,7 @@ fn slot(I I)->I eff(io.out) ! (& (>= $ret 0) (< $ret $1)):(do (emit $0) (clamp $
 fn next(I)->I eff(io.out) ? (< $0 9223372036854775807) ! (> $ret $0):(do (emit $0) (sadd $0 1))
 fn slot(I I)->I eff(io.out) ? (> $1 0) ! (& (>= $ret 0) (< $ret $1)):(do (emit $0) (clamp $0 0 (ssub $1 1)))
 $ t m.bfc; t n.bfc
-next#post/b0/%0: error[E_TOTAL_UNPROVEN_EFFECT_FN]: postcondition (> $ret $0) may fail: $ret is MAX, from (sadd $0 1); $0 is MAX, no precondition; try: require more in the precondition: there may be no value that meets the postcondition
+next#post/b0/%0: error[E_TOTAL_UNPROVEN_EFFECT_FN]: postcondition (> $ret $0) may fail: $ret is MAX, from (sadd $0 1); $0 is MAX, no precondition; try: check whether every allowed input admits a result that meets the postcondition
 slot#post/b0/%0: error[E_TOTAL_UNPROVEN_EFFECT_FN]: postcondition (>= $ret 0) may fail: $ret is MIN..-1, from (clamp $0 0 (ssub $1 1)); try: return (clamp (clamp $0 0 (ssub $1 1)) 0 9223372036854775807)
 ok (complete, total-proven): wrote 2 node(s) to x.bf; program 5b6a5f233bff
 === where such a value is there for every input, the result only has to be tested
@@ -1104,5 +1141,5 @@ fn over(I I)->I eff(io.out) ? (< $1 100) ! (> $ret $1):(do (emit $0) (@hash $0))
 fn hash(I)->I:(wmul $0 2654435761)
 fn over(I I)->I eff(io.out) ? (< $1 100) ! (> $ret $1):(do (emit $0) (let ((h (@hash $0))) (if (> h $1) h 100)))
 $ t m.bfc; t n.bfc
-over#post/b0/%0: error[E_TOTAL_UNPROVEN_EFFECT_FN]: postcondition (> $ret $1) may fail: $ret is MIN..MAX, @hash has no postcondition; $1 is MIN..99, from the precondition; try: require more in the precondition, or return another value where the postcondition doesn't hold
+over#post/b0/%0: error[E_TOTAL_UNPROVEN_EFFECT_FN]: postcondition (> $ret $1) may fail: $ret is MIN..MAX, @hash has no postcondition; $1 is MIN..99, from the precondition; try: return another value where the postcondition doesn't hold
 ok (complete, total-proven): wrote 2 node(s) to x.bf; program 0aeae3cd0f42

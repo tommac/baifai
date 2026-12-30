@@ -1,0 +1,3 @@
+| Iteration | Evidence | Recommendation and test | Status |
+|---|---|---|---|
+| Keep the slow refusal across new seeds | The generated comparison chooses the source tree as its seed. Even an unrelated edit can make the slow example disappear. The 15 fixed checks pass on the revised core. | Let an agent request a replay receipt with the input, checker, policy and exact obligation IDs pinned together. A different policy, a dropped diagnostic or a substituted source must invalidate the receipt. Repeat after an unrelated tree change and require all six original errors. | Proposed (unsigned). The fixed replay now runs with guarantees in addition to the generated comparisons. Build and release decisions require the actual gate. |

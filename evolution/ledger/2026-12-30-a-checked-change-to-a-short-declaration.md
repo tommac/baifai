@@ -1,0 +1,3 @@
+| Iteration | Evidence | Recommendation and test | Status |
+|---|---|---|---|
+| Check the edited short program before writing it | The short command can reject stale text and bad syntax under a lock. A valid change to a function can still break a caller's example, as the square and twice session in tests/part.txt shows. | Let an agent require the file's existing examples to pass on a proposed replacement before the first write. Return the failing example or the exhausted step bound and leave the old file byte for byte intact. Test a stale header, a failing caller, a loop and an equivalent replacement. Preserve every example and report execution separately from proof. | Proposed (unsigned). The standalone command checks the source and runs examples in separate calls. |

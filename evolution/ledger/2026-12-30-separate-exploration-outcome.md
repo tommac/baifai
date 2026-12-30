@@ -1,0 +1,3 @@
+| Iteration | Evidence | Recommendation and test | Status |
+|---|---|---|---|
+| Retain the exact scope of a successful written check after exploration exhaustion | Three supported entries reached their exploration limits. Without exploration their guest assemblies each passed one stored assertion. All three opposite assertions failed without creating an output file. | Report lowering, written assertions and generated exploration separately with the same source and artifact identities. Leave the aggregate limit verdict intact. Replay the three positive and negative fixtures, require no proof or promotion through a partial result, and charge cumulative work across retries without increasing the limit. | Proposed. Unsigned. No policy change. |

@@ -696,9 +696,9 @@ fn tp_mangle_list(TPool [I] I [S] I)->[S] ~ (if (> $4 0) $4 0):
       (@tp_mangle_list $0 $1 (+ $2 1) (list_push $3 m) (- $4 1))))
 
 fn tp_mangle(TPool I I)->S ~ (if (> $2 0) $2 0):
-  (if (@spent $2) "u"
+  (if (@spent $2) "x"
     (case $1
-      (0 "u") (1 "u") (2 "b") (3 "i") (4 "y") (5 "s")
+      (0 "x") (1 "u") (2 "b") (3 "i") (4 "y") (5 "s")
       (_ (let ((nd (@tp_node $0 $1))
                (tg (.0 nd))
                (as (.1 nd)))
@@ -3234,9 +3234,9 @@ fn push_env_call_ops([Op] I I I)->[Op] ~ (if (> $2 $3) (ssub $2 $3) 0):
   (if (>= $3 $2) $0
     (@push_env_call_ops (list_push $0 (@op_param (+ $1 $3))) $1 $2 (+ $3 1)))
 
-; What `map`, `filter`, `fold` and `scan` hand to their function: an element of a list, or a byte. 0 for another type.
+; What `map`, `filter`, `fold` and `scan` hand to their function: an element of a list, or a byte. -1 for another type.
 fn seq_elem(TPool I)->I:
-  (if (== $1 4) 3 (if (== (@tp_tag $0 $1) 12) (get_or (@tp_args $0 $1) 0 1) 0))
+  (if (== $1 4) 3 (if (== (@tp_tag $0 $1) 12) (get_or (@tp_args $0 $1) 0 1) -1))
 
 fn seq_len_op(I)->S:(if (== $0 4) "bytes_len" "list_len")
 
@@ -5882,7 +5882,7 @@ fn lower_compound(RegState S [I] Span {S Op} I)->(+ S (* RegState Op)) ~ (if (> 
                   (rs1 (.0 rxs))
                   (xsty (@rs_op_ty rs1 (.1 rxs)))
                   (elty (@seq_elem (.0 (.0 rs1)) xsty)))
-              (if (== elty 0)
+              (if (== elty -1)
                 (err (@not_a_seq "scan" (@fa_span (.2 (.0 rs1)) (get_or $2 1 0))))
                 (let ((rin (@lower_expr rs1 (get_or $2 2 0) $4 f1)?)
                       (rs2 (.0 rin))
@@ -5906,7 +5906,7 @@ fn lower_compound(RegState S [I] Span {S Op} I)->(+ S (* RegState Op)) ~ (if (> 
                   (rs1 (.0 rxs))
                   (xsty (@rs_op_ty rs1 (.1 rxs)))
                   (elty (@seq_elem (.0 (.0 rs1)) xsty)))
-              (if (== elty 0)
+              (if (== elty -1)
                 (err (@not_a_seq $1 (@fa_span (.2 (.0 rs1)) (get_or $2 1 0))))
                 (let ((cc (@comb_step rs1 $1 $2 2 (list I elty) $3)?)
                       (rs2 (.0 cc))
@@ -5932,7 +5932,7 @@ fn lower_compound(RegState S [I] Span {S Op} I)->(+ S (* RegState Op)) ~ (if (> 
                   (rs1 (.0 rxs))
                   (xsty (@rs_op_ty rs1 (.1 rxs)))
                   (elty (@seq_elem (.0 (.0 rs1)) xsty)))
-              (if (== elty 0)
+              (if (== elty -1)
                 (err (@not_a_seq kind (@fa_span (.2 (.0 rs1)) (get_or $2 1 0))))
                 (let ((rin (@lower_expr rs1 (get_or $2 2 0) $4 f1)?)
                       (rs2 (.0 rin))
@@ -7409,10 +7409,29 @@ fn canon_blks_loop([RBlock] I {I I} [RBlock])->[RBlock] ~ (if (> (list_len $0) $
           (tm (@canon_term (.5 b) $2)))
       (@canon_blks_loop $0 (+ $1 1) $2 (list_push $3 (tup (.0 b) (.1 b) iv dc is tm)))))
 
+; Is every register that is read one that the map $2 has?
+fn all_known(B Op {I I})->B:(& $0 (| (!= (.0 $1) 6) (match (map_get $2 (.1 $1)) ((_) false) ((_) true))))
+fn all_known_to(B BrTgt {I I})->B:(fold (.1 $1) $0 @all_known $2)
+fn all_known_in(B RInst {I I})->B:(fold (.7 $1) $0 @all_known $2)
+fn all_known_block(B RBlock {I I})->B:
+  (let ((seen (fold (.4 $1) $0 @all_known_in $2))
+        (seen (if (.0 (.2 $1)) (@all_known seen (.1 (.2 $1)) $2) seen))
+        (seen (if (.0 (.3 $1)) (@all_known seen (.1 (.3 $1)) $2) seen))
+        (end (.5 $1)))
+    (case (.0 end)
+      (0 (@all_known seen (.1 end) $2))
+      (1 (@all_known_to seen (.2 end) $2))
+      (2 (@all_known_to (@all_known_to (@all_known seen (.1 end) $2) (.2 end) $2) (.3 end) $2))
+      (3 (fold (.4 end) (@all_known seen (.1 end) $2) @all_known_to $2))
+      (_ seen)))
+fn count_insts(I RBlock)->I:(w+ $0 (list_len (.4 $1)))
+; A region keeps its numbers if one register is defined twice or if one is read that nothing defines: a message then names what the source names.
 fn canon_optreg(OptReg)->OptReg:
-  (if (== (.0 $0) false) $0
+  (if (! (.0 $0)) $0
     (let ((rm (@build_reg_map_blks (.1 $0) 0 (map_new I I) 0)))
-      (tup true (@canon_blks_loop (.1 $0) 0 (.0 rm) (list RBlock)))))
+      (if (& (== (.1 rm) (fold (.1 $0) 0 @count_insts)) (fold (.1 $0) true @all_known_block (.0 rm)))
+        (tup true (@canon_blks_loop (.1 $0) 0 (.0 rm) (list RBlock)))
+        $0)))
 
 fn canon_node_regs(RNode)->RNode:
   (tup (.0 $0) (.1 $0) (.2 $0) (.3 $0) (.4 $0) (.5 $0) (.6 $0)
@@ -7813,6 +7832,13 @@ fn check_kind(R<S,U> FnTmpl {S FnTmpl})->R<S,U>:
       ((_) (err (@diag_at "E_DUPLICATE" (.9 $1)
         (@cat3 "function '" (.0 $1) "' stands here with types and elsewhere as a generic one")))))))
 
+; Functions and tests share one set of names.
+fn add_new((+ S {S B}) S Span)->(+ S {S B}):
+  (let ((seen $0?))
+    (if (get_or seen $1 false) (err (@diag_at "E_DUPLICATE" $2 (@cat3 "'" $1 "' is defined twice"))) (ok (map_put seen $1 true))))
+fn add_new_fn((+ S {S B}) FnTmpl)->(+ S {S B}):(@add_new $0 (.0 $1) (.9 $1))
+fn add_new_test((+ S {S B}) TestDecl)->(+ S {S B}):(@add_new $0 (.0 $1) (.4 $1))
+
 ; What an `alias` can't do.
 fn no_function()->S:"an alias names a function, as in 'alias h = @g': write 'type' for a type, and a function without parameters for a constant"
 ; An `alias` names one function of the module with its `@`, or an id. $2: the generic functions.
@@ -7843,6 +7869,7 @@ fn lower_compact_plain(S S Needs S)->(+ S (* S [S])):
       (let ((types (@check_declared (.1 pt) (.2 pt))?)
             (_ (fold (.7 pt) (ok (+ S U) ()) @check_target (.5 pt) (.0 types) (.1 types))?)
             (_ (@check_two_kinds (.4 pt) (.5 pt))?)
+            (_ (fold (.6 pt) (fold (.4 pt) (ok (+ S {S B}) (map_new S B)) @add_new_fn) @add_new_test)?)
             (pre_g (@load_prelude_bf_genes (.0 $2) 0 (.0 types) (map_new S RNode) (map_new S S))?)
               (tp1 (.0 pre_g))
               (p_nodes (.1 pre_g))

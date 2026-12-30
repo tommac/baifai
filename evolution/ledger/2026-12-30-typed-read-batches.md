@@ -1,0 +1,3 @@
+| Iteration | Evidence | Recommendation and test | Status |
+|---|---|---|---|
+| One answer shape for a batch of named reads | A point read and a batch of 200 reads in new processes had different winners. The fixture compared every JSON document in order. | Let an agent declare an ordered vector of document names and one expected output shape. Lower to a snapshot read. Check the same result on duplicates, absent names, concurrent changes and every batch size from 1 to 200. Measure the total request and reply tokens, process cost and memory against individual gets. | Proposed. Unsigned. No database change. |

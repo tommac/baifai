@@ -9,6 +9,7 @@ A block marked bfc or bfp has to pass the strict gate and its own tests. A block
 refused with that code. One marked "tested" has to pass its tests without a proof; when the gate learns to prove it,
 this check asks for the mark to go. All use the guest compiler named by BAIFAI_COMPILER, or target/baifai/rebuilt.bf.
 """
+import hashlib
 import json
 import os
 from pathlib import Path
@@ -105,9 +106,58 @@ def codes(result):
     return out - {None}
 
 
+def check_profiles():
+    """Build exactly what agents receive. The historical prompt must still fail as source."""
+    profiles = ("first", "int", "adt", "total", "core", "game", "bitstruct", "verify", "meta")
+    compiler = Path(os.environ.get("BAIFAI_COMPILER") or GUEST)
+    digest = hashlib.sha256(compiler.read_bytes()).hexdigest()
+    trial = json.loads((ROOT / "bench/first.json").read_text())["guide"] + "\n"
+    with tempfile.TemporaryDirectory() as folder:
+        for name in profiles:
+            args = ("schema", "--guide", name)
+            raw = subprocess.check_output([CLI, *args], cwd=ROOT)
+            source = subprocess.check_output([CLI, *args, "--source"], cwd=ROOT)
+            reply = baifai(*args, "--source")
+            ext = {"core": "bf2.json", "game": "bfp"}.get(name, "bfc")
+            if (not reply.get("success") or reply.get("profile") != name or reply.get("format") != ext
+                    or reply.get("source", "").encode() != source):
+                raise SystemExit(f"schema --guide {name} --source: inconsistent JSON or format")
+            if name == "first":
+                if raw != trial.encode() or source != b"fn f 2:(sadd $0 $1)\n; clamp\n":
+                    raise SystemExit("first: keep the frozen prompt and separate its hint only in source mode")
+                bad, out = Path(folder, "prompt.bfc"), Path(folder, "prompt.bf")
+                bad.write_bytes(raw)
+                refused = baifai("build-total", bad, out, "--no-cache")
+                if refused.get("success") or "E_COMPACT_SYNTAX" not in codes(refused) or out.exists():
+                    raise SystemExit("first: the trailing operator must still be refused as code")
+            elif source != raw:
+                raise SystemExit(f"schema --guide {name}: source differs from the complete program")
+            path, out = Path(folder, f"{name}.{ext}"), Path(folder, f"{name}.bf")
+            path.write_bytes(source)
+            built = baifai("build-total", path, out, "--no-cache")
+            scope = built.get("proof_scope", {})
+            if (not built.get("success") or not built.get("total_proven") or not built.get("nodes")
+                    or not built["guest"]["cross_checked"] or scope.get("compiler_sha256") != digest
+                    or scope.get("artifact_sha256") != hashlib.sha256(out.read_bytes()).hexdigest()):
+                raise SystemExit(f"schema --guide {name}: missing strict build evidence {built.get('diagnostics')}")
+    unknown = baifai("schema", "--guide", "none", "--source")
+    if "E_PROFILE" not in codes(unknown) or "source" in unknown:
+        raise SystemExit("schema --guide none --source must refuse an unknown profile")
+    for options in ([], ["--guide", "first", "--compact"]):
+        bad = subprocess.run([CLI, "schema", "--source", *options], cwd=ROOT, capture_output=True)
+        if bad.returncode != 2 or bad.stdout:
+            raise SystemExit(f"schema --source {options}: expected a usage error and no program")
+    print(f"schema --guide NAME --source: {len(profiles)} strict builds, 4 negative controls")
+
+
 def check():
     text = GUIDE.read_text()
     problems, shown, passed, unproven, refused, tests = [], set(), 0, 0, 0, 0
+    # The download contains GUIDE.md alone. The site also serves it outside the source tree.
+    prose = re.sub(r"^```[^\n]*\n.*?^```$", "", text, flags=re.M | re.S)
+    for target in re.findall(r"\]\(([^)\s]+\.md(?:#[^\s)]*)?)\)", prose):
+        if not target.startswith("https://"):
+            problems.append(f"the standalone guide needs an absolute link for {target}")
     with tempfile.TemporaryDirectory() as folder, ThreadPoolExecutor(4) as pool:
         first = {}
         for line, kind, code, source in blocks(text):
@@ -309,4 +359,13 @@ if __name__ == "__main__":
             command_too = beside.submit(check_command)
             check()
             command_too.result()
+        check_profiles()
         check_shorter()
+        from diagnostic_fields import exercise
+        with tempfile.TemporaryDirectory() as folder:
+            result = exercise(CLI, Path(os.environ.get("BAIFAI_COMPILER") or GUEST).resolve(), Path(folder))
+        print("E_RETURN record gaps:", result["unique"], "unique,", result["ambiguous"],
+              "ambiguous,", result["unrelated"], "unrelated")
+        import diagnostic_origin
+        with tempfile.TemporaryDirectory() as folder:
+            diagnostic_origin.exercise(CLI, Path(os.environ.get("BAIFAI_COMPILER") or GUEST).resolve(), Path(folder))

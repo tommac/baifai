@@ -167,8 +167,21 @@ CLI_BUILD = $(1) self-build $< $@ --compiler $(OUT)/rebuilt.bf --max-steps 90000
 .PHONY: zero
 zero: $(CLI)/baifai
 
-$(CLI)/baifai: $(CLI)/2/baifai
-	for f in $(CLI_PARTS:=.bf) driver.bf baifai; do cmp $(CLI)/1/$$f $(CLI)/2/$$f || exit 1; done
+# Each stage builds the very same short form, including its embedded modules. Link through
+# that stage's guest command, which understands selective imports of recursive functions.
+$(CLI)/1/short.bf $(CLI)/2/short.bf: $(CLI)/%/short.bf: target/short/short.bfc $(CLI)/%/baifai
+	$(call CLI_BUILD,$(@D)/baifai)
+$(CLI)/1/standalone.bfc $(CLI)/2/standalone.bfc: toolchain/standalone.bfc toolchain/short_lib.bfc
+	mkdir -p $(@D)
+	cp $< $@
+	{ printf '%s' 'fn short_library()->S:(match (bytes_to_str b"'; xxd -p toolchain/short_lib.bfc | tr -d '\n'; echo '") ((_) "") ((s) s))'; } >> $@
+$(CLI)/1/standalone.bf $(CLI)/2/standalone.bf: $(CLI)/%/standalone.bf: $(CLI)/%/standalone.bfc $(CLI)/%/driver.bf $(CLI)/%/short.bf $(CLI)/%/baifai
+	$(call CLI_BUILD,$(@D)/baifai)
+$(CLI)/1/standalone $(CLI)/2/standalone: $(CLI)/%/standalone: $(CLI)/%/standalone.bf $(CLI_BACKEND) $(CLI_RUNTIME)
+	$(CLI_BACKEND) $(CLI_MAY) $< $(CLI_RUNTIME) $@.new && chmod +x $@.new && mv $@.new $@
+
+$(CLI)/baifai: $(CLI)/2/standalone $(CLI)/1/standalone
+	for f in $(CLI_PARTS:=.bf) driver.bf baifai short.bf standalone.bf standalone; do cmp $(CLI)/1/$$f $(CLI)/2/$$f || exit 1; done
 	cp $< $@.new && mv $@.new $@
 	$@ --version
 
@@ -205,6 +218,24 @@ $(CLI)/2/driver.bf: $(CLI)/2/driver.bfc $(CLI_PARTS:%=$(CLI)/2/%.bf)
 
 $(CLI)/1/baifai $(CLI)/2/baifai: %/baifai: %/driver.bf $(CLI_BACKEND) $(CLI_RUNTIME)
 	$(CLI_BACKEND) $(CLI_MAY) $< $(CLI_RUNTIME) $@.new && chmod +x $@.new && mv $@.new $@
+
+.PHONY: guarantees guarantees-replay guarantees-faults guarantees-coverage guarantees-model guarantees-trial
+silent-check: guarantees guarantees-faults
+guarantees guarantees-replay: $(CLI)/baifai $(OUT)/rebuilt.bf
+	@$(PYTHON) -B tests/guarantees.py $(CLI)/baifai $(OUT)/rebuilt.bf $(if $(filter guarantees-replay,$@),--replay)
+	@$(PYTHON) -B tests/guarantee_continuity.py $(CLI)/baifai $(OUT)/rebuilt.bf
+	@$(PYTHON) -B tests/guarantee_guards.py $(CLI)/baifai $(OUT)/rebuilt.bf
+	@$(PYTHON) -B tests/guarantee_literal_branches.py $(CLI)/baifai $(OUT)/rebuilt.bf
+guarantees-faults: $(CLI)/baifai $(OUT)/rebuilt.bf
+	@$(PYTHON) -B tests/guarantee_faults.py $(CLI)/baifai $(OUT)/rebuilt.bf
+guarantees-coverage: $(CLI)/baifai $(OUT)/rebuilt.bf
+	@$(PYTHON) -B tests/guarantee_coverage.py $(CLI)/baifai $(OUT)/rebuilt.bf
+guarantees-trial: $(CLI)/baifai $(OUT)/rebuilt.bf
+	@$(PYTHON) -B tests/guarantee_trial.py $(CLI)/baifai $(OUT)/rebuilt.bf
+# This development model has a separate source pin from the released Prover.
+BAIFAI_MODEL ?= ../BAIFAIProver
+guarantees-model: $(CLI)/baifai $(OUT)/rebuilt.bf
+	@$(PYTHON) -B tests/guarantee_model.py $(CLI)/baifai $(OUT)/rebuilt.bf "$(BAIFAI_MODEL)"
 
 # What the command answers when something is wrong: the cases of tests/replies.txt, then random values and damaged files. The test program links the
 # parts of the command that make its replies. Then faults planted in a copy of the repository, which `evolve quarantine` has to find,
@@ -254,7 +285,7 @@ $(CLI)/2/grants: $(CLI)/2/grants.bf $(CLI_BACKEND) $(CLI_RUNTIME)
 cli-check: silent-check
 silent-check: $(CLI)/2/transcript $(CLI)/baifai $(CROSS) $(CLI_BACKEND) $(CLI_RUNTIME)
 	BAIFAI_COMPILER=$(abspath $(OUT)/rebuilt.bf) $< $(wildcard tests/silent*.txt) -- $(CROSS) $(abspath $(CLI)/baifai)
-	BAIFAI_COMPILER=$(abspath $(OUT)/rebuilt.bf) N=$(abspath $(CLI_BACKEND)) R=$(abspath $(CLI_RUNTIME)) $< tests/native.txt tests/part.txt $(if $(filter Darwin-arm64,$(HERE)),tests/native-mac.txt) -- $(abspath $(CLI)/baifai)
+	BAIFAI_COMPILER=$(abspath $(OUT)/rebuilt.bf) N=$(abspath $(CLI_BACKEND)) R=$(abspath $(CLI_RUNTIME)) FROZEN=$(abspath $(CROSS)) $< tests/newer.txt tests/native.txt tests/part.txt $(if $(filter Darwin-arm64,$(HERE)),tests/native-mac.txt) -- $(abspath $(CLI)/baifai)
 $(CLI)/2/transcript.bf: tests/transcript.bfc $(CLI)/2/baifai
 	$(call CLI_BUILD,$(CLI)/2/baifai)
 $(CLI)/2/transcript: $(CLI)/2/transcript.bf $(CLI_BACKEND) $(CLI_RUNTIME)
@@ -292,7 +323,7 @@ $(CLI_X86)/native_linux.bf: toolchain/native_linux.bfc $(CLI_RUNTIME) $(CLI)/bai
 	$(CLI)/baifai self-build $(@D)/native_linux.bfc $@ --compiler $(OUT)/rebuilt.bf --json
 $(CLI_X86)/native_x86: $(CLI_X86)/native_x86.bf $(CLI_BACKEND) $(CLI_RUNTIME)
 	$(CLI_BACKEND) --allow fs.read,files $< $(CLI_RUNTIME) $@.new && chmod +x $@.new && mv $@.new $@
-$(CLI_X86)/baifai: $(CLI)/2/driver.bf $(CLI_X86)/native_x86 $(CLI_X86)/native_linux.bf
+$(CLI_X86)/baifai: $(CLI)/2/standalone.bf $(CLI_X86)/native_x86 $(CLI_X86)/native_linux.bf
 	$(CLI_X86)/native_x86 $(CLI_MAY) $< $(CLI_X86)/native_linux.bf $@.new && chmod +x $@.new && mv $@.new $@
 # The backend as a program for Linux: the bytes that `make zero` makes there.
 $(CLI_X86)/native: $(CLI_X86)/native_x86.bf $(CLI_X86)/native_x86 $(CLI_X86)/native_linux.bf
@@ -516,8 +547,15 @@ $(SHORT)/short.bf $(SHORT)/short_lib.bf: $(SHORT)/%.bf: $(SHORT)/%.bfc $(OUT)/re
 	mv $@.new $@
 $(SHORT)/short: $(SHORT)/short.bf $(NATIVE)
 	$(call NATIVE_BUILD,$(MAY_short),$<)
-short-check: $(SHORT)/short $(SHORT)/short_lib.bf
-	NATIVE=$(DRIP)/native NATIVE_RT=$(DRIP)/native_rt.bf BAIFAI_COMPILER=$(OUT)/rebuilt.bf $(PYTHON) -B bench/complex/short/check.py
+short-check: $(SHORT)/short $(SHORT)/short_lib.bf $(filter target/cli/baifai,$(COMMAND))
+	BAIFAI=$(COMMAND) NATIVE=$(DRIP)/native NATIVE_RT=$(DRIP)/native_rt.bf BAIFAI_COMPILER=$(OUT)/rebuilt.bf $(PYTHON) -B bench/complex/short/check.py
+	$(PYTHON) -B tests/short_standalone.py $(COMMAND) $(SHORT)/short
+# Random programs and single calls whose answers Python itself gives. They speak of Python as 3.13 and 3.14 have it, and `python3` may be older.
+CPYTHON ?= $(or $(firstword $(shell command -v python3.14 python3.13 /opt/homebrew/bin/python3.14 /opt/homebrew/bin/python3.13)),python3)
+.PHONY: pythons-check
+pythons-check: $(SHORT)/short $(SHORT)/short_lib.bf $(filter target/cli/baifai,$(COMMAND))
+	$(CPYTHON) -B tests/pythons.py -n 200 --jobs 5
+	$(CPYTHON) -B tests/python_calls.py -n 8 --jobs 5
 # Compile one program in the short form, make up calls of its functions and print what they give, and what its `show` lines ask for, if it has any:
 # make short-run FILE=shop.b
 short-run: $(SHORT)/short $(SHORT)/short_lib.bf $(filter target/cli/baifai,$(COMMAND))

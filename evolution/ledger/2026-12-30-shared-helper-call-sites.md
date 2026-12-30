@@ -1,0 +1,3 @@
+| Iteration | Evidence | Recommendation and test | Status |
+|---|---|---|---|
+| Trace a shared generated step to each written call | Two distinct folds with different starting values shared one helper. One caller lost its own location when the checker explained a missing proof. | Expose a shared obligation identifier alongside each affected source location. Require two direct callers to identify the same obligation in either order of declaration, count an outer caller once and keep a counterexample for an invalid initial value. | Proposed (unsigned). The command now locates both calls. The obligation has no shared identifier. |

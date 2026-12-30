@@ -1,4 +1,4 @@
-BAIFAI's operating system work asks what system software looks like when AI agents write, verify and operate the machine directly. Across two generations, the project grew from an emulated 32-function cooperative embedded kernel into **[Adamant](/adamant/)**, a bare-metal ARM64 cloud operating system running live on AWS Graviton with zero C, zero Rust and no human shell.
+The embedded kernel ran in emulation. **[Adamant](/adamant/)** is an experimental ARM64 cloud OS tested on AWS Graviton t4g.nano. The figures below describe release 1.2.0. [Compare the 1.2.1 proof scope](/adamant/#verification-scope-lean-4-proofs-emulation-and-graviton-silicon).
 
 [Explore the full Adamant project page](/adamant/) · [Start an instance on AWS](/adamant/#start-an-instance-on-aws) · [Public GitHub (`tommac/adamant`)](https://github.com/tommac/adamant) · [Visit the live Graviton instance](https://adamant.baifai.dev/) · [Read the embedded kernel study](/story/#baifai-os)
 
@@ -11,14 +11,14 @@ BAIFAI's operating system work asks what system software looks like when AI agen
 
 ## Why an operating system has no shell
 
-In **[Adamant](/adamant/#an-operating-system-with-no-shell)**, port `22`, `sshd`, pseudo-terminals and `/bin/sh` do not exist. Humans interact with the web pages, APIs and database-backed services hosted by [Beacon](/webserver/), while authorized AI agents manage the server over Native TLS 1.3 (`:443`) using two machine-native transports:
+**[Adamant](/adamant/#an-operating-system-with-no-shell)** has no SSH service or shell. [Beacon](/webserver/) serves pages and APIs. Agents manage Adamant over TLS 1.3 on port `443`.
 
 - **Binary Agent Capsule Protocol (`POST /_acp`):** Fixed 64-byte `ADMNTACP` binary frames carrying 64-bit registers, opcodes, executive state vector `x21` and the active 256-bit SHA-256 Merkle storage root with zero text parsing ([frame specification](/adamant/#binary-agent-capsule-protocol-acp)).
 - **Synthetic namespace MCP portal (`POST /mcp`):** **25 typed tools** and 5 `adamant://*` resources, discovered through `/.well-known/adamant.json` and `/llms.txt`. Two tools and the resources are [open without a token](/adamant/#query-the-open-public-adamant-mcp-no-token-required) at `https://adamant.baifai.dev/mcp`. The design adapts ideas from Plan 9: a `/factotum` service that signs without returning private keys (`403`), per-agent seals that hide what lies outside them (`404`) and can all be revoked at once, drafts that belong to the agent that made them, and read-only `/dump/0..7/*` snapshots (`405`) ([full description](/adamant/#ideas-adapted-from-plan-9-and-9front)).
 
 ## What the proofs and checks cover
 
-Every operating system claim on baifai.dev separates formal proofs, software emulation and physical silicon:
+The 1.2.0 record separates policy proofs, emulation and physical tests.
 
 - **BAIFAI totality & Lean 4 translation proofs:** In Adamant OS 1.2.0, all `215` BAIFAI functions compile via the self-hosted BAIFAI guest compiler (`4542965b...`), pass `baifai build-total` and pass `230` `Lean 4` (`v4.37.1`) machine-code equivalence theorems against `Arm64.lean`. They are 40.6% of the executable bytes. Multi-round cryptographic loops (P-256, Ed25519, X25519, SHA-256, ChaCha20-Poly1305), TCP/IP, TLS and HTTP parsing, UEFI/MMU bring-up and the Nitro ENA/NVMe drivers (`hal/arm64/*.S`) are tested assembly outside the Lean theorem scope.
 - **Unicorn ARM64 software emulation:** Enforces the 4-level ARMv8 `W^X` page tables (guard pages unmapped) in software across TLS 1.3 P-256 handshakes, unauthenticated open MCP + `instance_id` redaction, handler faults, IPv6 NDP/ICMPv6, CIDR firewall drops, power cuts during commits and cold NVMe reboot persistence. The same tests run in a virtual machine on an Apple processor.

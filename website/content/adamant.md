@@ -2,7 +2,7 @@
 
 [Public GitHub (`tommac/adamant`)](https://github.com/tommac/adamant) · [`v1.2.0` Release (`BOOTAA64.EFI`)](https://github.com/tommac/adamant/releases/tag/v1.2.0) · [Design note: names and credentials](https://github.com/tommac/adamant/blob/main/docs/NAMES_AND_CREDENTIALS.md) · [Paper, published in certXiv (`certxiv:2612.00177v2`)](https://certxiv.org/abs/certxiv:2612.00177v2) · [Ask the Open MCP (`adamant.baifai.dev/mcp`)](#query-the-open-public-adamant-mcp-no-token-required) · [Start an AWS instance](#start-an-instance-on-aws) · [Live Graviton node (`adamant.baifai.dev`)](https://adamant.baifai.dev/) · [Live agent discovery](https://adamant.baifai.dev/.well-known/adamant.json) · [Architecture](https://github.com/tommac/adamant/blob/main/docs/ARCHITECTURE.md) · [Security model](https://github.com/tommac/adamant/blob/main/docs/SECURITY.md)
 
-This page describes release `v1.2.0`. The newest release, [`v1.2.1`](https://github.com/tommac/adamant/releases/tag/v1.2.1) of December 27, 2026, repairs it: the kernel asks the metadata service for the instance ID up to 40 times in about two minutes, where `v1.2.0` gave up after 0.6 seconds. `v1.2.1` runs both sites since December 28, 2026, and the launcher below pins it.
+This page describes `v1.2.0` (December 25, 2026). The launcher pins [`v1.2.1`](https://github.com/tommac/adamant/releases/tag/v1.2.1), which retries instance ID lookup for about two minutes. Both sites switched to 1.2.1 on December 28.
 
 **Security notice.** Stop every machine that runs `v1.0.0`, and do not expose `v1.0.1`. Both take the EC2 instance ID as their first root token, accept credentials over plain HTTP and keep the TLS private key readable on the disk. `v1.0.0` also tells its instance ID to anyone who asks. Newer releases do not read their volumes: export your data first, then issue a new certificate and revoke the old one. The [repository](https://github.com/tommac/adamant#start-an-adamant-instance-on-aws-graviton) has the details.
 
@@ -147,7 +147,7 @@ Release `v1.2.0` is one ARM64 UEFI application (`BOOTAA64.EFI`, `385,024` bytes)
 
 ## Verification scope: Lean 4 proofs, emulation and Graviton silicon
 
-Proofs, emulation and cloud hardware are separate kinds of evidence. The counts depend on the edition:
+In the [1.2.1 release image](https://github.com/tommac/adamant/tree/v1.2.1), Lean checked 74,512 of 182,936 executable bytes against BAIFAI source (40.7%). The remaining 108,424 bytes are assembly. Coverage applies to that image. A custom site image needs its own evidence.
 
 | Edition | BAIFAI functions proven total | Lean 4 theorems |
 |---|---|---|

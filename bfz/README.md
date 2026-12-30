@@ -15,9 +15,13 @@ target/bfz/bfz c notes.txt notes.bfz
 target/bfz/bfz d notes.bfz notes.txt
 ```
 
-Without a second name the result goes to standard output. A damaged file ends with exit status 1 and no output. A file can have up to 256 MiB and is held in memory as a whole. The format is bfz's own, not gzip's; the library file's head describes it.
+Without an output name the result goes to standard output. When the decoder reports a damaged file, the command exits with status 1 and emits no decoded data. bfz uses a custom single-file format described at the head of the library source.
 
-## Against gzip
+The command holds the whole file in memory. Keep **both the input and the encoded file below 256 MiB**. In the current native runtime, an ordinary file of exactly 268,435,456 bytes fills the buffer. The reader reaches its limit before checking for end of file. See `read`, `whole` and `slurp` in [the runtime](../toolchain/native_rt.bfc). Headers and block overhead can make an archive larger than the original. Allow space for the result and working memory. A source size below the limit alone cannot guarantee a round trip.
+
+## Recorded comparison with gzip
+
+These results describe the [recorded run](results.json) on the builds and machine below. Rerun after changing the runtime or the codec. Compare cold startup and sustained throughput separately.
 
 40 system files drawn by chance (seed 20261224977, ten from each size class) after the program was frozen. None had been used for tuning. An Apple M4 Pro with macOS 26.7.3 and its own gzip 479, `-6`; whole processes, fewest cycles of 30 rounds. Means are geometric.
 

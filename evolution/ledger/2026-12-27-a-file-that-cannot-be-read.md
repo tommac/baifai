@@ -1,0 +1,3 @@
+| Iteration | Evidence | Recommendation and test | Status |
+|---|---|---|---|
+| A file that can't be read | `check no.bf` says `failed reading 'no.bf'` in the BAIFAI command and `No such file or directory (os error 2)` in the Rust one. Each leaves out what the other says, so an agent with several files doesn't learn which one it is, or not why. | One sentence with both: `can't read 'no.bf': there is no such file`, and in the same way for a folder, a missing permission, a file that isn't a module, and one that is larger than the limit; if a file with a similar name lies there, the reply names it. Test: five such calls for each command that reads a file give the same words in both commands. | proposal unsigned; signed population unchanged |

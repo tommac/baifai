@@ -1,0 +1,3 @@
+| Iteration | Evidence | Recommendation and test | Status |
+|---|---|---|---|
+| Count keys without copying long histories | A bounded integer histogram remained substantially more expensive than the same operation in Go after the local map optimization. A separate branch-heavy workload regressed. | Specialize bounded integer keys when the compiler establishes ownership. Compare every answer, old version, shared branch and missing key against the persistent implementation. Reject any alias error or peak memory or time regression beyond the fixed budget. | Proposed. Unsigned. No backend change. |

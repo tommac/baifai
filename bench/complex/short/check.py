@@ -61,9 +61,10 @@ def own_tests():
             found = list(pool.map(lambda f: tests(f, way="free" if f.parent.name == "free" else "typed"), files))
             got = tests(Path(d, "guide.b"), [c for c, _ in want], way="typed").split("\n")
     count = [re.search(r"(\d+) of (\d+) tests pass$", r) for r in found]
-    bad = [f"{f.name}: {r}" for f, r, m in zip(files, found, count) if not m or m[1] != m[2]]
+    left = [len(re.findall(r"^line \d+: fails: .*: with types ", r, re.M)) for r in found]   # what a program with types leaves to the run without them, which `without_types` looks at
+    bad = [f"{f.name}: {r}" for f, r, m, n in zip(files, found, count, left) if not m or int(m[1]) + n != int(m[2])]
     if got != [w for _, w in want]: bad.append("the reference's program gives\n" + "\n".join(got))
-    print(f"{'guide and tests/':22} {sum(int(m[2]) for m in count if m)} tests, {len(bad)} programs with failures", *bad, sep="\n    " if bad else " ")
+    print(f"{'guide and tests/':22} {sum(int(m[2]) for m in count if m)} tests, {len(bad)} programs with failures, {sum(left)} tests left to the run without types", *bad, sep="\n    " if bad else " ")
     bad += by_parts(); two = control() + mixed() + strict_words() + heads(); bad += two
     print(f"{'p.py and mixed files':22} {len(two)} faults", *two, sep="\n    " if two else " ")
     return bad + in_order() + programs() + refused() + false_claims() + made_up(page, guide) + without_types()
@@ -301,9 +302,9 @@ def in_order():
 
 
 def programs():
-    """Whole programs of tests/programs.txt and, with CPython's answers, tests/classes.txt, tests/iterators.txt, tests/names.txt and tests/keys.txt with all that they print: `--- free` without types, `--- first` with a limit of steps, `--- typed` with types, `--- whole` as `b.py` runs them. Where that last part is missing, the types can't be found or the answers are the same."""
+    """Whole programs of tests/programs.txt and, with CPython's answers, tests/classes.txt, tests/iterators.txt, tests/names.txt, tests/keys.txt, tests/typed.txt (small programs that once got a wrong answer, most of them with types) and tests/as_cpython.txt (functions and expressions that random tries found) with all that they print: `--- free` without types, `--- first` with a limit of steps, `--- typed` with types, `--- whole` as `b.py` runs them. Where that last part is missing, the types can't be found or the answers are the same."""
     cases = []
-    for block in "".join((HERE / f"tests/{f}.txt").read_text() for f in ("programs", "classes", "iterators", "names", "keys")).split("### ")[1:]:
+    for block in "".join((HERE / f"tests/{f}.txt").read_text() for f in ("programs", "classes", "iterators", "names", "keys", "typed", "as_cpython")).split("### ")[1:]:
         name, rest = block.split("\n", 1); text, *parts = re.split(r"^--- (free|first|typed|whole)\n", rest, flags=re.M); want = dict(zip(parts[::2], parts[1::2]))
         cases += [(name, text, way, w) for way, w in want.items()] + ([(name, text, "typed", None)] if "free" in want and "typed" not in want else [])
     def one(case):
@@ -311,7 +312,9 @@ def programs():
         with tempfile.TemporaryDirectory() as d:
             f = Path(d, "p.b"); f.write_text(text); got = tests(f, way="" if way == "whole" else way).rstrip("\n")
             if want is None and re.match(r"line \d+: (?!fails)", got): return ""
-            want = next(w for n, _, way2, w in cases if n == name and way2 == "free") if want is None else want
+            if want is None:   # as without types, but for what a program with types leaves to the run without them
+                want = next(w for n, _, way2, w in cases if n == name and way2 == "free"); a, b = got.split("\n"), want.rstrip("\n").split("\n")
+                if len(a) == len(b): got, want = ("\n".join(x for x, y in zip(z, a) if not re.match(r"fails: .*: with types ", y)) for z in (a, b))
         return "" if got == want.rstrip("\n") else f"{name}, {way}: {got!r}\n      instead of {want!r}"
     with concurrent.futures.ThreadPoolExecutor(5) as pool: bad = [b for b in pool.map(one, cases) if b]
     print(f"{'whole programs':22} {len(cases) - len(bad)} of {len(cases)} runs print what they should", *bad, sep="\n    " if bad else " ")
@@ -339,4 +342,5 @@ if __name__ == "__main__":
         print(f"{name:22} {good} of {all_} answers equal Python's")
         for b in bad:
             print("   ", b)
-    sys.exit(bool(any(r[3] for r in results) or not sys.argv[1:] and own_tests()))
+    own = [] if sys.argv[1:] else own_tests()   # these run also where a benchmark program fails
+    sys.exit(bool(own or any(r[3] for r in results)))

@@ -1,6 +1,63 @@
 # BAIFAI, short form: reference
 
-[One page](SHORT.md) is enough to write it. This says what else a program may use, for those who read one. Blanks separate arguments, list items and the entries of maps. `f(` and `xs[` have no blank, and `f(a -b)` has two arguments, `f(a - b)` one.
+## Typed command
+
+The standalone executable includes the short compiler, its library and the guest assembler. Plain `baifai FILE.b` and `baifai run FILE.b` use the interpreter. The notes below on automatic switching describe the checkout tool `b`.
+
+| Command | Behavior |
+|---|---|
+| `baifai check FILE.b --json` | Infer types, assemble and cross-check the bytes, check completeness, run the written tests and explore calls. |
+| `baifai FILE.b --json`, `baifai [run] FILE.b --typed` | The same checks. Omit `--json` from a typed command for text. |
+| `baifai compile FILE.b NEW.bf --json` | Run through the written tests. Write the module only on success to an unused destination. Skip exploration. `baifai run NEW.bf` replays the assertions. |
+
+For example, save these lines in `square.b` and run `baifai check square.b --json`.
+
+    sq(x) = x*x
+    ? sq(2) == 4
+    show sq(3)
+
+One JSON object carries `mode` (`typed`), `success`, `status`, `source_sha256`, `artifact_sha256`, `output`, `generated`, `diagnostics`, `repairs` and `proof_scope`. Check the exit code and status. The text of `show` is program output. A digest is empty when unavailable. The artifact digest names the exact guest module even when it stays in memory.
+
+In `schema_version` 1, use these fields to locate the first unfinished stage. `not_run` means an earlier stage or usage error prevented execution. `unknown` means no trustworthy stage information survived, for example after a fatal tool error.
+
+| Field | Values |
+|---|---|
+| `lowering.status` | `complete` after type inference, assembly, byte cross-check and static checks, or `failed`, `limit`, `not_run`, `unknown`. |
+| `written.status` | `passed` when at least one assertion ran and all passed, `absent` when the written run finished with zero assertions, or `failed`, `limit`, `not_run`, `unknown`. The written run includes display expressions. |
+| `written.assertions` | Number of assertions emitted by the compiler, or `null` if unavailable. A stopped run may have executed fewer. Program output cannot alter this count. |
+| `exploration.status` | `complete` when all scheduled calls finished, `skipped` for a successful explicit compile, or `failed`, `limit`, `not_run`, `unknown`. |
+| `next_action` | Advisory only. Use `review_diagnostics` on failure. On success use `add_assertion` for zero assertions, otherwise `inspect_observations` for a check or `verify_artifact` for a compile. |
+
+- Exit 0 means `complete`. The program type checked and the written run finished with all supplied assertions passing. A file can have zero assertions. Generated calls are observations, including possible failures. No result or safety certificate is issued.
+- Exit 1 means `failed`. Use the `code`, `line`, `message` and `next_step` of each diagnostic. The line is one-based or `null` if unknown. An earlier compiler refusal can prevent the tests from running. Failed written assertions are reported together. The command never switches to untyped execution.
+- Exit 2 means `usage`, including a missing source or unavailable destination. Exit 3 means `limit`. An internal compiler failure exits 101. No failure authorizes a write or a proof.
+
+The VM allows no program I/O and checks contracts. The written run and exploration share a budget of 30 million steps with depth 1,000. The command checks the combined body and contract cost after each invocation. A limit during exploration leaves the written test report in `output` and fails the check. Even if `written.status` is `passed`, `exploration.status` of `limit` forces `success` false and exit 3. The artifact digest is empty. No partial result permits a write, proof or continuation.
+
+The generator uses the program's calls, words and numbers. Without examples it tries to construct inputs for eligible functions. A nullary function needs one call. Each parameterized function gets 100 rounds for 1–2 targets, 16 for 3–6, 4 for 7–15 and 1 for larger groups. A group may yield several lines or no new observation. The search is finite and does not infer an expected answer from a result.
+
+A typed map has a single value type. For `{"id":"a","rating":5}`, a refusal can say `int and text differ (map values at 'id' and 'rating' need one type)`. The extra detail requires the first value and the rejected value to be direct integer and text literals in either order. Their keys must be distinct text literals of 1–32 ASCII letters, digits, underscores or periods. The command keeps the refusal and never converts a map to a record. Use explicit records only when the required semantics allow them.
+
+When the required map values are tagged alternatives, declare one type for both tags. These tags are part of the data and affect equality.
+
+    one Value = Text s | Number n
+    row() = {"name":Text("Ada"), "score":Number(1)}
+    ? row()["name"] == Text("Ada")
+    ? row()["score"] == Number(1)
+
+On a rejected source, a missing closing parenthesis on a final simple call such as `show sq(2` can produce a repair. The candidate must itself compile and pass its written checks in memory. Each suggestion contains `source_sha256`, `candidate_sha256`, `change` with a zero-based byte offset and the full `candidate`. The original stays failed and unchanged. Check both digests and the intended requirement before using the candidate. The repair carries no authority to change a pinned requirement.
+
+## Complete views
+
+Use `baifai part FILE.b NAME ... --complete [--limit BYTES] [--source SHA256]` for the named dependency closure in one call. Without `--complete`, the concise view still lists callers and can defer deeper dependencies under `# and those`.
+
+The first line is `# baifai SHA256` for the original UTF-8 file. The second is `# complete names` for the editor's transitive named dependencies in source order, or `# complete file` for the entire file. Methods retain their class. Shared definitions appear once and cycles stop at visited names. A complete file can include tests and top-level actions. Inspect its scope before execution. Completeness covers the editor's local name graph only. A source can still be ill-formed, use an undefined name or behave differently under dynamic lookup. Check changes against the original file and external requirements.
+
+The optional limit counts UTF-8 bytes on standard output, including both headers. An oversized view returns exit 3, empty standard output and a diagnostic on standard error listing the omitted top-level bindings, the exact size needed and the original digest. To retry, keep the same names and replace the options following `--complete` with the arguments after `# retry`. A changed byte invalidates the source pin. A missing name or stale digest exits 1. Bad options or an unreadable file exit 2. To edit, send only the first header and changed declarations to `put`.
+
+## Program forms
+
+[One page](SHORT.md) is enough to write it. This says what else a program may use, for those who read one. Blanks separate arguments, list items and the entries of maps. `f(` and `xs[` have no blank, and `f(a -b)` has two arguments, `f(a - b)` one. In a function in Python's spelling (`def` and a colon) blanks mean what they mean in Python: `f(a -b)` has one argument, `xs [0]` and `f (x)` are what they are without the blank, and a backslash at the end of a line goes on with the next. A last line without `return` is the function's value, but a function whose first line ends with a colon, `def f(x):`, gives `none` there, as in Python; `def f(x) = x + 1`, and `def f(x)` without a colon, give the value.
 
 ```
 rec Item name price stock            # a record: Item("pen" 120 4), it.price
@@ -52,13 +109,17 @@ size(d) = 1 + sum(d.subs size(it))
 - **Types are found from the use of values**, so write none. **A file holds functions only, no calls and no tests**: `b` calls each function itself with values made from the program's own words and numbers, and prints the calls that show something new, failures too. That is the whole check. Where types can't be found, the program runs without them, as Python would, and calls nothing itself: end it with lines like `show f(2)`. With types, lists, map values and branches hold one type; `(a b)` is a tuple with parts `.0 .1`; everything may be `none`.
 - **Failures.** A failed `need`, `fail "text"`, a missing key or place or a division by zero fails the caller too, unless a `try` catches it. In a test, `? f(1) fails "text"` holds only if the failure says that text. `no key 'b'`, `no place 7`, `3 values for 2 names` and `a division by zero` hold with and without types; Python's words, such as `KeyError: 'b'`, only without.
 - **Changes** as in Python: `p.x = 1`, `m[k] += 1`, methods; where nothing stands at `k`, `m[k] += 1` starts at 0, `""` or `[]` in the short spelling, but fails in Python's unless `m` is a `defaultdict` or `Counter`, and `m[k].append(x)` fails in both; `xs += ys` adds the elements of a list, a text, a tuple; one number or record is one element. A function that changes a parameter changes it for the caller. So does a change through a second name: `b = a`, `x = xs[0]`, `for x in xs`.
+- In Python spelling without types, an empty `dict`, `Counter` or `defaultdict` answers `d.pop(k, fallback)` with `fallback` before hashing `k`. With no fallback it raises `KeyError(k)`. An `OrderedDict`, a nonempty dictionary and `d.get(k)` still hash the key, so a list key raises `TypeError`.
 - **List functions** take a list, set, map (its keys) or text, then an expression over `it`: `map(xs e)`, `keep(xs cond)`, `all any count(xs cond)`, `sum min max(xs e)`, `sort(xs key key)`, `dict(xs key value)`, `group(xs key)` lists by key. `.0` is `it.0`. Name the element where they nest, or take it apart: `map(xs x: keep(ys it > x))`, `sum(ps (a n): n)`.
 - **All else is as in Python**: functions and methods, those of `itertools` too, comprehensions, `re.` functions (`m[1]` is a group), `"{n:>8,}"`, slices, `a if c else b`, `x or y`. Maps keep the order of insertion, sets are in ascending order. A function takes a function by its name or as a `lambda`. Floats, classes, `try`, imports, functions in lists and maps and values of mixed types work too, without types.
 - **Classes** mean what they mean in Python, or are refused with their line: the order of base classes, `super()`, properties, `classmethod`, `staticmethod`, descriptors, `__slots__`, operators and other `__..__` methods, keys by a class's own `__hash__` and `__eq__`, `dataclass`, `namedtuple`, `Enum` and its kinds, `ABC`, `total_ordering`, `cached_property`, `raise .. from`. Refused so far: a class that comes from `dict`, `list`, `str`, `int` or another class of the language but failures and those of `enum` and `typing`; a metaclass other than `ABCMeta`; `__del__`, `__getattribute__`, `__class_getitem__`; `__dict__` and `__bases__` of a class; `InitVar`. Classes run without types only. A class that counts the calls of its `__eq__` may count more than in Python.
 - **`.5`** is a number behind a comma and wherever nothing binds `it`; elsewhere `.0` is `it.0`, so write `map(xs it * 0.5)`.
-- **Texts** show the values in their braces, with `f` or without. Without `f`, braces that hold no value stay as they are, as in Python: `"{"`, `"{}"`, `'{"a": 1}'`, `"a{2,3}"`, `"{{"`, and names that nothing binds. `r".."` holds none. `"a" "b"` are two values, but one text behind a single name, `x = "a" "b"`. A function in Python's spelling (`def` and a colon) is read as Python reads it: texts side by side are one, and only `f` makes a text show values. Each function and each method is read by its own spelling, so a file may hold both. A file without functions doesn't show its spelling, so what the two read differently is refused there.
+- **Texts** show the values in their braces, with `f` or without. Without `f`, braces that hold no value stay as they are, as in Python: `"{"`, `"{}"`, `'{"a": 1}'`, `"a{2,3}"`, `"{{"`, and names that nothing binds. `r".."` holds none. `"a" "b"` are two values, but one text behind a single name, `x = "a" "b"`. A function in Python's spelling (`def` and a colon) is read as Python reads it: texts side by side are one, only `f` makes a text show values, and without `return` it gives none, whatever its last line is. Each function and each method is read by its own spelling, so a file may hold both. A file without functions doesn't show its spelling, so what the two read differently is refused there.
 - **Functions in place**: `lambda x: x + 1`, `x->x + 1`, `(a b)->a + b`, `()->5`. `{k v for ..}` is `{k: v for ..}`.
 - **Names of your own** come first: a program that makes a function `need`, `fail`, `say`, `emit`, `show` or `print` calls that one, `need(c m)`. Only `not`, `yield` and `it` can't name a function.
+- **Using `match` as a name.** In a function, `match = value` binds an ordinary local. With no cases below, `return match`, `match[1]` and `match is None` read that binding. With indented cases, `match x` and `result = match x` choose a case. The typed compiler refuses `match x` without cases even when both names have values. Use a comma for a pair.
+- **Named arguments.** Parameter names in a function definition must be distinct. Repeat an explicit keyword in the same call and both modes report `duplicate named argument`. Names in a nested call are separate. For `f(a b=2) = 10*a + b`, `f(a=f(a=1) b=4)` gives 124. Giving the same parameter both a positional value and a named one, as in `f(1 a=3)`, fails. In Python spelling without types, `def f(a, /, **kw):` can receive both `a` at its position and `"a"` as a key of `kw`.
+- **Unpacking call arguments without types.** Each `**mapping` and each consecutive group of explicit keywords contributes names to the call. A repeated name across groups raises `TypeError` before the function runs. In `f(**{"x": 1}, x=g(), y=h(), **later())`, both `g()` and `h()` run before the conflict, and `later()` never runs. If a mapping supplies its own `keys()`, a repeated text key stops the lookup before its `__getitem__`. Ordinary dictionary construction still keeps the last value.
 - **A name that a function gives a value** belongs to that function from its first line to its last, as in Python, also where something of that name stands outside: `total = total(xs)`, `max = max(xs)` and `n = n + 1` fail there, and so does `n` behind `if c: n = 1` where `c` doesn't hold. Take another name, or say `global n`. Only `n += 1` in the short spelling changes the `n` outside.
 - **Modules** are there without types, imported or not, and answer as Python's do: `math`, `statistics`, `json`, `datetime`, `calendar`, `textwrap`, `fractions`, `decimal`, `re`, `random`, `itertools`, `functools`, `collections`, `heapq`, `bisect`, `operator`, `string`, `enum`, `contextlib`, `hashlib`, `difflib`, `fnmatch`, `colorsys`, `urllib.parse`, `os.path`, and of `io` its `StringIO`, which `print(.., file=f)` writes to. `mean(xs)`, `log(x)`, `date(2024 1 31)`, `Decimal("0.1")` need no name before them. `bytes` and `bytearray` are there without types, `b"\x00a"`, `t.encode()`, `n.to_bytes(4, "big")` and `h.digest()` included; patterns work on text only, so decode first.
 - **Characters beyond a to z** are letters, digits and blanks where Python has them so, in methods and in patterns (`\w \d \s \b`, `(?i)`). Patterns look around with `(?= (?! (?<= (?<!`, with groups inside only if they are `(?:..)`.

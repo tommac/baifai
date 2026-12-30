@@ -1,0 +1,3 @@
+| Iteration | Evidence | Recommendation and test | Status |
+|---|---|---|---|
+| A dynamic neighbor blocks an unrelated proof | The short interpreter reproduced all stored queries on a set of larger modules. The typed command refused each whole file. A standalone square with a written assertion passed. | Infer types on reachable groups per entry. Expose a checked entry only with complete assumptions at every boundary. Add an unused dynamic sibling, a reached dynamic dependency, a changed callee and an effect. Keep the first proof, reject the other three until justified. | Proposed. Unsigned. No claim on unchecked calls. |

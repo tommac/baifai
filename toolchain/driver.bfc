@@ -1097,7 +1097,7 @@ fn brief_details([JNode] I [S] I [S])->[S] ? (>= $3 0) ~ (ssub (list_len $2) $3)
 ; a diagnostic with little enough in it for a model that reads many
 fn brief_diag([JNode] I)->S:
   (let ((code (@j_str_or $0 $1 "code" "")) (df (@j_obj_field $0 $1 "details"))
-        (keep (@brief_details $0 df (list S "callers_blocked" "first_difference" "fix" "hole_count" "obligation" "place" "repair" "repairs" "suggested_tactics") 0 (list S)))
+        (keep (@brief_details $0 df (list S "callers_blocked" "first_difference" "fix" "hole_count" "obligation" "place" "record_gap" "repair" "repairs" "suggested_tactics") 0 (list S)))
         (told (>= (@j_obj_field $0 df "suggested_tactics") 0)) (fix (>= (@j_obj_field $0 df "fix") 0))
         (hint (& (| (== code "E_TOTAL_UNPROVEN") (== code "E_UNPROVEN")) (! (| told fix))))
         (all (if hint (list_push keep "\"suggested_tactics\":[\"tactic.tuple_scalarize\",\"strict-total\"]") keep))
@@ -1504,6 +1504,53 @@ fn rich_wire_failure_json(Bytes S S B)->S:
       (match (@why_refused_json bf $1)
         ((_) (match (@check_bf_named_json bf $1 false) ((report) report) ((_) (@guest_error $2))))
         ((report) report)))))
+; A single deleted component must leave both the prefix and suffix equal.
+; Each mismatch with the shifted sequence sets a lower bound on its position.
+; The first mismatch with the unshifted sequence sets the upper bound.
+fn gap_bounds((* I I) I [S] [S])->(* I I):
+  (let ((item (get_or $3 $1 "")))
+    (tup (if (!= item (get_or $2 (+ $1 1) "")) (+ $1 1) (.0 $0))
+         (if (& (< $1 (.1 $0)) (!= item (get_or $2 $1 ""))) $1 (.1 $0))))
+fn field_type_json(I [JNode])->S:(@jn_emit 10000000 $1 $0 false 0)
+fn field_gap(S S (* S [S]) (* I I))->S:
+  (let ((lo (.0 $3)) (hi (.1 $3)) (record (.0 $2)))
+    (if (> lo hi) $0
+      (let ((a (i64_to_str (+ lo 1))) (b (i64_to_str (+ hi 1)))
+            (field (get_or (.1 $2) lo ""))
+            (message (if (== lo hi) (@cat6 "missing " record "." field " at field " a)
+                       (@cat5 record " missing one field in positions " a ".." b)))
+            (gap (@cat6 "{\"record\":" (@json_quote record) ",\"first\":" a ",\"last\":"
+                   (str_concat b (if (== lo hi) (@cat3 ",\"name\":" (@json_quote field) "}") "}")))))
+        (@json_obj_set_raw (@json_obj_set_raw $0 "message" (@json_quote message))
+          "details" (@json_obj_set_raw $1 "record_gap" gap)))))
+fn record_diagnostic(I [JNode] {S (* S [S])})->S:
+  (let ((raw (@jn_emit 10000000 $1 $0 false 0)))
+    (if (!= (@j_str_or $1 $0 "code" "") "E_RETURN") raw
+      (match (map_get $2 (@j_str_or $1 $0 "alias" ""))
+        ((_) raw)
+        ((record)
+          (let ((details (@j_obj_field $1 $0 "details"))
+                (expected (@j_kids $1 (@j_obj_field $1 details "expected") "tuple"))
+                (found (@j_kids $1 (@j_obj_field $1 details "found") "tuple"))
+                (n (list_len found)))
+            (if (& (> n 0) (== (list_len expected) (+ n 1)) (== (list_len (.1 record)) (+ n 1)))
+              (@field_gap raw (@jn_emit 10000000 $1 details false 0) record
+                (fold (range 0 n) (tup 0 n) @gap_bounds (map expected @field_type_json $1) (map found @field_type_json $1)))
+              raw))))))
+; Only decorate an existing check failure using the same in-memory source.
+; Keep every diagnostic, coordinate, expected and found type, and witness.
+fn with_result_fields(Bytes S)->S:
+  (if (! (@str_contains $1 "\"E_RETURN\"")) $1
+    (match (bytes_to_str $0)
+      ((_) $1)
+      ((source)
+        (if (! (& (@str_contains source "!bf2p") (@str_contains source "!rec"))) $1
+          (match (@json_parse (str_to_bytes $1))
+            ((_) $1)
+            ((p)
+              (let ((ds (@j_kids (.0 p) (.1 p) "diagnostics")) (fields (@result_fields source)))
+                (if (| (== (list_len ds) 0) (== (map_len fields) 0)) $1
+                  (@json_obj_set_raw $1 "diagnostics" (@list_text (map ds @record_diagnostic (.0 p) fields)))))))))))
 
 ; A module to build on. The decoders behind `patch_to_wire_json` and the compact front end believe the ids, register numbers and groups that
 ; a file states.
@@ -1972,19 +2019,31 @@ fn build_guest_report_json(Bytes Bytes Bytes I I B B S)->S eff(net):
 
 fn cmd_schema([S] B B B)->CliOut eff(net):
   (let ((compact (@has_flag $0 0 "--compact"))
+        (source (@has_flag $0 0 "--source"))
         (guide (@flag_vals $0 0 "--guide" (list S))))
     (if (> (list_len guide) 0)
       (match (@schema_guide_json (get_or guide 0 "") $2)
         ((e) (@finish_err e "E_GUIDE_PROFILE" $1 $2 $3))
         ((gj)
-          (if $1
+          (if (& $1 (! source))
             (@finish_ok_json gj (list FileWrite) $2)
             (match (@json_parse (str_to_bytes gj))
-              ((_) (tup 0 (list FileWrite) (str_concat gj "\n") ""))
-              ((p) (tup 0 (list FileWrite) (str_concat (@j_str_or (.0 p) (.1 p) "guide" gj) "\n") ""))))))
-      (if compact
-        (let ((sj (@schema_compact_json))) (@finish_ok_json sj (list FileWrite) $2))
-        (let ((sj (@schema_full_json $2))) (@finish_ok_json sj (list FileWrite) $2)))))
+              ((e) (@finish_err e "E_SCHEMA_DRIFT" $1 $2 $3))
+              ((p) (@schema_source (get_or guide 0 "") (@j_str_or (.0 p) (.1 p) "guide" "") source $1 $2 $3))))))
+      (if source (@usage_error "--source needs --guide NAME" "schema")
+        (if compact
+          (let ((sj (@schema_compact_json))) (@finish_ok_json sj (list FileWrite) $2))
+          (let ((sj (@schema_full_json $2))) (@finish_ok_json sj (list FileWrite) $2))))))
+; The first trial used a declaration followed by an operator hint. Only the source rendering comments the hint.
+fn schema_source(S S B B B B)->CliOut:
+  (if (| (== $1 "") (& $2 (== $0 "first") (!= $1 "fn f 2:(sadd $0 $1) clamp")))
+    (@finish_err "unexpected guide text" "E_SCHEMA_DRIFT" $3 $4 $5)
+    (let ((body (if (& $2 (== $0 "first")) "fn f 2:(sadd $0 $1)\n; clamp" $1))
+          (out (str_concat body "\n"))
+          (ext (case $0 ("core" "bf2.json") ("game" "bfp") (_ "bfc"))))
+      (if $3
+        (@finish_ok_json (@cat7 "{\"format\":" (@json_quote ext) ",\"profile\":" (@json_quote $0) ",\"source\":" (@json_quote out) ",\"success\":true}") (list FileWrite) $4)
+        (tup 0 (list FileWrite) out ""))))
 
 ; the end of a reply in words: the parameters that nothing reads, the generic functions that nothing calls, the functions that stand for an imported
 ; one, the tests that the strict gate could not run, and the functions that `verify` could only test or didn't look at
@@ -2227,7 +2286,7 @@ fn cmd_assemble_core([S] B B B B)->CliOut eff(fs.read net):
                         (let ((wbytes (str_to_bytes (.0 lw))))
                           (match (@guest_compile_wire comp_bf wbytes 500000000)
                             ((ge)
-                              (@finish_err (match (@wrong_names wbytes (.1 lw)) ((_) (@rich_wire_failure_json wbytes out_p ge (.1 lw))) ((names) (@refused_source names out_p)))
+                              (@finish_err (match (@wrong_names wbytes (.1 lw)) ((_) (@with_result_fields raw_in (@rich_wire_failure_json wbytes out_p ge (.1 lw)))) ((names) (@refused_source names out_p)))
                                 "E_CHECK" $1 $2 $3))
                             ((gb)
                               (let ((raw_bf (.0 gb))
@@ -2289,7 +2348,7 @@ fn cmd_assemble_core([S] B B B B)->CliOut eff(fs.read net):
                                                               (let ((r_arr (@extract_json_field_raw vrep_s "reports" "[]")))
                                                                 (@json_obj_set_raw p4 "verification" r_arr))
                                                               p4)))
-                                                    (@finish_ok_json p5 writes $2))
+                                                    (@finish_ok_json (if strict (@json_obj_set_raw p5 "proof_scope" (@proof_scope fin_bf comp_bf "strict_total")) p5) writes $2))
                                                   (let ((st (if is_part "partial" "complete"))
                                                         (nd (if (>= (.1 jp) 0) (@j_int_or (.0 jp) (.1 jp) "nodes" 0) 0))
                                                         (pid (if (>= (.1 jp) 0) (@j_str_or (.0 jp) (.1 jp) "program_id" "000000000000") "000000000000"))
@@ -2710,14 +2769,15 @@ fn edit_module([S] B B B B B (+ S Bytes))->CliOut eff(fs.read net):
         (allow_part (@has_flag $0 0 "--allow-partial"))
         (do_ver (if $4 (@has_flag $0 0 "--verify") false))
         (req_prov (if $4 (@has_flag $0 0 "--require-proven") false))
-        (run_aff (if $4 (@has_flag $0 0 "--run-affected") false))
+        (policy (& req_prov (@policy_requested $0)))
+        (run_aff (& $4 (| policy (@has_flag $0 0 "--run-affected"))))
         (aio (if $4 (@has_flag $0 0 "--allow-io") false))
         (genes_dir (@flag_val $0 0 "--genes-dir" "genes"))
         (extra_genes (@flag_vals $0 0 "--gene" (list S))))
     (match (@read_sound mod_p)
       ((e) (@finish_err e "E_IO" $1 $2 $3))
       ((base_bf)
-        (match $6
+        (match (@pin_before_edit base_bf $0 $6)
           ((e) (@finish_err e "E_IO" $1 $2 $3))
           ((tx_b)
             (match (@patch_to_wire_json base_bf tx_b)
@@ -2736,6 +2796,9 @@ fn edit_module([S] B B B B B (+ S Bytes))->CliOut eff(fs.read net):
                                 (match (@check_bf_named_json patched_bf out_p false)
                                   ((ce) (@render_check_out ce $1 $2 $3))
                                   ((chk_j)
+                                    (match (if req_prov (@protected_goals base_bf patched_bf $0) (ok (+ S (* [S] S)) (tup (list S) "")))
+                                      ((e) (@finish_err e "E_CHANGED_GOAL" $1 $2 $3))
+                                      ((protected)
                                     (let ((jp (match (@json_parse (str_to_bytes chk_j)) ((_) (tup (list JNode) -1)) ((p) p)))
                                           (is_part (if (>= (.1 jp) 0) (== (@j_str_or (.0 jp) (.1 jp) "status" "complete") "partial") false)))
                                       (if (& is_part (== allow_part false))
@@ -2745,7 +2808,7 @@ fn edit_module([S] B B B B B (+ S Bytes))->CliOut eff(fs.read net):
                                                   (match (@resolve_active_genes genes_dir "." extra_genes)
                                                     ((ge) (err (+ S (* Bytes S)) ge))
                                                     ((rg)
-                                                      (match (@verify_module_bf patched_bf 1024 250000 (.3 rg))
+                                                      (match (@verify_module_bf patched_bf 1024 250000 (if policy (map_keys (@strict_total_tactics (.3 rg))) (.3 rg)))
                                                             ((ve) (err (+ S (* Bytes S)) ve))
                                                             ((vp)
                                                               (let ((vjp (match (@json_parse (str_to_bytes (.1 vp))) ((_) (tup (list JNode) -1)) ((p) p)))
@@ -2763,8 +2826,10 @@ fn edit_module([S] B B B B B (+ S Bytes))->CliOut eff(fs.read net):
                                               (let ((sjp (match (@json_parse (str_to_bytes sum_s)) ((_) (tup (list JNode) -1)) ((p) p)))
                                                     (aff (if (>= (.1 sjp) 0) (@j_obj_str_list (.0 sjp) (.1 sjp) "affected_tests") (list S)))
                                                     (tres
-                                                      (if (& run_aff (> (list_len aff) 0))
-                                                        (match (@run_bf_selected_json (.0 vok) aff aio allow_part false false 100000 1000)
+                                                      (if (& run_aff (| policy (> (list_len aff) 0)))
+                                                        (match (if policy (match (@run_bf_opts_json (.0 vok) "pinned" false false false false 100000 1000)
+                                                                     ((e) (err (+ S (* B S)) e)) ((r) (ok (+ S (* B S)) (tup (.0 r) (.1 r)))))
+                                                                   (@run_bf_selected_json (.0 vok) aff aio allow_part false false 100000 1000))
                                                               ((te) (err (+ S S) te))
                                                               ((trp)
                                                                 (if (.0 trp)
@@ -2780,10 +2845,10 @@ fn edit_module([S] B B B B B (+ S Bytes))->CliOut eff(fs.read net):
                                                     (let ((writes (list FileWrite (tup out_p (.0 vok))))
                                                           (p1 (@json_obj_set_raw chk_j "output" (@json_quote out_p)))
                                                           (proofs_j (@extract_json_field_raw (.1 vok) "reports" "[]"))
-                                                          (p2 (if do_ver (@with_names (@json_obj_set_raw p1 "verification" proofs_j) (.1 vok) "skipped") p1))
+                                                          (p2 (if (| do_ver req_prov) (@with_names (@json_obj_set_raw p1 "verification" proofs_j) (.1 vok) "skipped") p1))
                                                           (p3 (if run_aff (@json_obj_set_raw p2 "tests" t_arr) p2)))
                                                       (if $1
-                                                        (@finish_ok_json p3 writes $2)
+                                                        (@finish_ok_json (if req_prov (@json_obj_set_raw p3 "proof_scope" (@edit_scope (.0 vok) comp_bf base_bf protected $0)) p3) writes $2)
                                                         (let ((cp (match (@json_parse (str_to_bytes p3)) ((_) (tup (list JNode) -1)) ((p) p)))
                                                               (st (@j_str_or (.0 cp) (.1 cp) "status" "")) (nodes (i64_to_str (@j_int_or (.0 cp) (.1 cp) "nodes" 0)))
                                                               (proofs (match (@json_parse (str_to_bytes proofs_j)) ((_) (tup (list JNode) -1)) ((r) r)))
@@ -2795,9 +2860,9 @@ fn edit_module([S] B B B B B (+ S Bytes))->CliOut eff(fs.read net):
                                                             (if $4
                                                               (@cat6 (@cat5 "committed (" st "): " nodes " node(s)")
                                                                      (if (| do_ver req_prov) (@cat5 ", " (i64_to_str proven) " proven, " (i64_to_str (- (list_len seen) proven)) " bounded") "")
-                                                                     (if run_aff (@cat3 ", " (i64_to_str (list_len (@j_kids (.0 cp) (.1 cp) "tests"))) " affected test(s) passed") "")
+                                                                     (if run_aff (@cat3 ", " (i64_to_str (list_len (@j_kids (.0 cp) (.1 cp) "tests"))) (if policy " test(s) passed" " affected test(s) passed")) "")
                                                                      " -> " to "")
-                                                              (@cat5 "ok (" st "): patched " nodes (str_concat " node(s) -> " to))) "")))))))))))))))))))))))))))))
+                                                              (@cat5 "ok (" st "): patched " nodes (str_concat " node(s) -> " to))) "")))))))))))))))))))))))))))))))
 
 fn first_difference(I I Bytes Bytes)->I:(if (& (< $0 0) (!= (@bin.byte_u $2 $1) (@bin.byte_u $3 $1))) $1 $0)
 
@@ -2849,7 +2914,7 @@ fn cmd_self_build([S] B B B)->CliOut eff(fs.read net):
                         (if is_cmp
                           (match (@guest_compile_wire (match (@resolve_configured_compiler) ((_) comp_bf) ((c) c)) w0 ms)
                             ((re)
-                              (err (+ S (* Bytes Bytes)) (@rich_wire_failure_json w0 wire_p re true)))
+                              (err (+ S (* Bytes Bytes)) (@with_result_fields raw_src (@rich_wire_failure_json w0 wire_p re true))))
                             ((rb)
                               (let ((can_w (match (@inspect_source_json (.0 rb) false) ((_) w0) ((cs) (str_to_bytes cs)))))
                                 (ok (+ S (* Bytes Bytes)) (tup can_w (.0 rb))))))
@@ -4170,10 +4235,6 @@ fn rpc_checked(S)->S:(if (== (@extract_json_field_raw $0 "status" "") "") (@rpc_
 ; what the tests and the functions of a module promise, as promises_bf of cli_core.bfc gives it
 type Promises = (* S {S S} {S S} I {S Bytes})
 
-fn keeps_goals({S S} {S S} [S] I)->B ? (>= $3 0) ~ (ssub (list_len $2) $3):
-  (match (list_get $2 $3)
-    ((_) true)
-    ((name) (if (== (get_or $1 name "") (get_or $0 name "")) (@keeps_goals $0 $1 $2 (+ $3 1)) false)))
 
 type Judged = (* B B I I I I S)
 fn unfit(I S)->Judged:
@@ -4217,11 +4278,12 @@ fn judged(Bytes Promises Promises I (* B B B))->Judged eff(net):
         (tests (@extract_json_field_raw (.1 ran) "tests" "[]"))
         (passed (& (.0 ran) (!= tests "[]")))
         (steps (@sum_test_steps (.1 ran)))
+        (lost (@lost_goal (.1 $2) (.2 $1) (map_keys (.1 $2)) 0))
         (no (|> (list S)
               (@push_if (& (== complete false) (== (.1 $4) false)) "partial")
               (@push_if (== clean false) "refuted")
               (@push_if (& (.0 $4) (!= unproven 0)) "unproven")
-              (@push_if (== (@keeps_goals (.1 $2) (.2 $1) (map_keys (.1 $2)) 0) false) "changed_goal")
+              (@push_if (match lost ((_) false) ((_) true)) "changed_goal")
               (@push_if (== same_tests false) "changed_tests")
               (@push_if (& same_tests (== (.0 $2) "")) "no_tests")
               (@push_if (& same_tests (& (!= (.0 $2) "") (== passed false))) "failed_tests")))
@@ -4229,7 +4291,7 @@ fn judged(Bytes Promises Promises I (* B B B))->Judged eff(net):
     (tup fit complete (if (.2 $4) unproven 0) (sadd (.0 steps) (.1 steps)) nodes $3
       (@with_names (str_concat
         (str_concat
-          (@cat6 "{\"all_tests_passed\":" (@bool_json passed) ",\"candidate_index\":" (i64_to_str $3) ",\"complete\":" (@bool_json complete))
+          (@cat6 (match lost ((_) "{\"all_tests_passed\":") ((name) (@cat3 "{\"changed_goal_alias\":" (@json_quote name) ",\"all_tests_passed\":"))) (@bool_json passed) ",\"candidate_index\":" (i64_to_str $3) ",\"complete\":" (@bool_json complete))
           (@cat6 ",\"contract_steps\":" (i64_to_str (.1 steps)) ",\"eligible\":" (@bool_json fit) ",\"program_id\":" (@extract_json_field_raw check "program_id" "\"\"")))
         (str_concat
           (@cat6 ",\"proven_functions\":" (i64_to_str proven) ",\"rejected\":" (@j_encode_str_arr no) ",\"tests\":" tests)
@@ -4542,12 +4604,14 @@ fn serve_request(ServeSt S)->(* ServeSt [FileWrite] S) eff(fs.read net):
                           (let ((cf (if (>= pid 0) (@j_obj_field ar pid "candidates") -1)))
                             (if (| (< cf 0) (!= (.0 (@j_at ar cf)) 4))
                               (tup st_cur (list FileWrite) (@rpc_err id_j (@rpc_code "E_RPC" "eval_candidates requires a candidates array")))
+                              (match (@promises_bf bf (none (+ U {S Bytes})))
+                              ((e) (tup st_cur (list FileWrite) (@rpc_err id_j (@rpc_found e "E_CHECK"))))
+                              ((base)
                               (let ((carr (.4 (@j_at ar cf)))
                                     (req_p (if (>= pid 0) (@j_bool_or ar pid "require_proven" false) false))
                                     (ap (if (>= pid 0) (@j_bool_or ar pid "allow_partial" false) false))
                                     (proofs (| req_p (@j_bool_or ar pid "verify" true)))
                                     (base_pid (match (@compute_bf_program_id bf) ((_) "") ((s) s)))
-                                    (base (match (@promises_bf bf (none (+ U {S Bytes}))) ((_) (tup "" (map_new S S) (map_new S S) 0 (map_new S Bytes))) ((q) q)))
                                     (scored (@eval_candidates_loop comp_bf bf base ar carr 0 (tup req_p ap proofs) (list Judged)))
                                     (top (get_or scored 0 (tup false false 0 0 0 -1 "{}")))
                                     (has_best (& (> (list_len scored) 0) (.0 top)))
@@ -4559,7 +4623,7 @@ fn serve_request(ServeSt S)->(* ServeSt [FileWrite] S) eff(fs.read net):
                                     (rj (@cat6 "{\"base_program_id\":" (@json_quote base_pid)
                                                ",\"best_candidate_index\":" (if has_best (i64_to_str best_ix) "null")
                                                ",\"best_transaction\":" (@cat4 best_tx ",\"rankings\":" ranks_s "}"))))
-                                (tup st_cur (list FileWrite) (@rpc_ok id_j (@json_reformat rj false)))))))
+                                (tup st_cur (list FileWrite) (@rpc_ok id_j (@json_reformat rj false)))))))))
                         ("save"
                           (if (== (@text_field ar pid "path") false)
                             (tup st_cur (list FileWrite) (@rpc_err id_j (@rpc_code "E_RPC" "save requires 'path'")))
@@ -4704,7 +4768,7 @@ fn commands(S)->[S]:
 fn usage(S)->S:
   (let ((cache " [--cache FILE] [--no-cache]") (genes " [--gene NAME]... [--genes-dir DIR]") (pop "[--population FILE]"))
     (case $0
-      ("schema" "[--guide NAME] [--compact]")
+      ("schema" "[--guide NAME] [--source] [--compact]")
       ("sync" (str_concat pop " [--genes-dir DIR] [--channel adaptive|stable] [--seed N] [--state-dir DIR] [--trusted-pubkey HEX] [--allow-unsigned] [--verify-binary FILE] [--dry-run-attestation]"))
       ("assemble" (@cat3 "<WIRE> <OUTPUT> [--allow-partial] [--verify] [--strict-total] [--guard EFFECT=ID]... [--link FILE]... [--verify-dirty]" genes cache))
       ("build-total" (@cat3 "<WIRE> <OUTPUT> [--guard EFFECT=ID]... [--link FILE]... [--verify-dirty]" genes cache))
@@ -4723,7 +4787,7 @@ fn usage(S)->S:
       ("put" "<FILE> [TEXT]... [--drop NAME]...")
       ("guide" "[WHAT]...")
       ("patch" (str_concat "<MODULE> <TRANSACTION> <OUTPUT> [--allow-partial]" cache))
-      ("commit" (@cat3 "<MODULE> <TRANSACTION> <OUTPUT> [--verify] [--require-proven] [--run-affected] [--allow-io] [--allow-partial]" genes cache))
+      ("commit" (@cat3 "<MODULE> <TRANSACTION> <OUTPUT> [--verify] [--require-proven] [--require-base SHA256] [--require-policy SHA256] [--edit-entry NAME] [--run-affected] [--allow-io] [--allow-partial]" genes cache))
       ("bootstrap" "[--stage1 FILE] [--seed FILE] [--wire FILE] [--corpus-dir DIR] [--output-stage2 FILE] [--max-steps N]")
       ("self-build" "<WIRE> <OUTPUT> [--compiler FILE] [--allow-partial] [--cross-check] [--max-steps N]")
       ("app-build" "<ENTRY> <OUT_DIR> [--link FILE]... [--fast] [--page-host FILE]")
@@ -4758,7 +4822,7 @@ fn usage_lines([S] I S S)->S ? (>= $1 0) ~ (ssub (list_len $0) $1):
         (@usage_lines $0 (+ $1 1) $2 (@cat3 $3 "  " (if (== (list_len inner) 0) (@usage_line name) (@cat3 "baifai " name " COMMAND\n")))))))
 
 ; the version of this program, not of the language
-fn VERSION()->S:"2.2.0"
+fn VERSION()->S:"2.3.0"
 
 ; what the help says about options that old scripts still pass; $0: the usage text
 fn idle_options(S)->S:
@@ -4769,6 +4833,11 @@ fn idle_options(S)->S:
 ; what else there is to say about a command
 fn more_help(S)->S:
   (case $0
+    ("schema" "
+Use --guide NAME --source for a compilable example. Add --json for profile, format and source.
+  .bfc: first int adt total bitstruct verify meta    .bfp: game    .bf2.json: core
+Without --source, first returns the frozen benchmark prompt with a trailing hint.
+")
     ("part" "
 Shows pieces of .bfc files with what they use and who uses them. Without WHAT it lists all names. A WHAT is
   a name (@f, Type) or a module (x.bf): the declaration, in short what it uses, and where it is used, also in the files beside it
@@ -4915,7 +4984,15 @@ fn incomplete(S Takes Given)->S:
           (if (& (get_or seen "--guard" false) (& (!= $0 "build-total") (! (get_or seen "--strict-total" false)))) "--guard needs --strict-total"
             (if (!= $0 "commit") ""
               (if (& (get_or seen "--gene" false) (! (| (get_or seen "--verify" false) (get_or seen "--require-proven" false)))) "--gene needs --verify or --require-proven"
-                (if (& (get_or seen "--allow-io" false) (! (get_or seen "--run-affected" false))) "--allow-io needs --run-affected" "")))))))))))
+                (if (& (get_or seen "--allow-io" false) (! (get_or seen "--run-affected" false))) "--allow-io needs --run-affected" (@policy_options seen))))))))))))
+fn policy_options({S B})->S:
+  (let ((base (get_or $0 "--require-base" false))
+        (id (get_or $0 "--require-policy" false))
+        (entry (get_or $0 "--edit-entry" false)))
+    (if (! (| entry (| base id))) ""
+      (if (| (! entry) (== base id)) "provide --edit-entry and exactly one of --require-base or --require-policy"
+        (if (! (get_or $0 "--require-proven" false)) "--edit-entry needs --require-proven"
+          (if (| (get_or $0 "--allow-io" false) (get_or $0 "--allow-partial" false)) "an operator policy requires pure, complete code" "")))))
 
 ; An option that the program knows and cannot act on is refused, because its user counts on what it does.
 fn unavailable({S B})->S:
@@ -5277,6 +5354,63 @@ test driver_json_and_codec_self_test:(do
   (assert (== (@path_with_ext "foo/bar.bf" "bfp") "foo/bar.bfp"))
   (assert (== (@hex_encode (str_to_bytes "AB")) "4142"))
   (assert (== (@json_reformat "{\"b\":2,\"a\":38.91136933184391}" false) "{\"a\":38.91136933184391,\"b\":2}")))
+; Compare with the caller's base, even when the replacement is independently provable.
+fn lost_goal({S S} {S S} [S] I)->O<S> ? (>= $3 0) ~ (ssub (list_len $2) $3):
+  (match (list_get $2 $3)
+    ((_) none)
+    ((name) (if (== (map_get $1 name) (map_get $0 name)) (@lost_goal $0 $1 $2 (+ $3 1)) (some name))))
+; The caller first pins a whole input, then can pin the requirements across
+; implementations. Delimit variable-length strings by quoting each separately.
+fn policy_goal_record(S S {S S})->S:
+  (@cat5 $0 (@json_quote $1) " " (@json_quote (get_or $2 $1 "")) "\n")
+fn policy_id(S S {S S})->S:
+  (@sha256_hex (str_to_bytes (@cat6 "baifai/pure-edit/v1\nall-tests/100000/1000\n"
+    (@json_quote $0) "\n" (fold (map_keys $2) "" @policy_goal_record $2) "\n" (@json_quote $1))))
+fn policy_requested([S])->B:
+  (> (list_len (@flag_vals $0 0 "--edit-entry" (list S))) 0)
+fn check_policy(Bytes Bytes [S] {S S} {S S})->(+ S S):
+  (let ((name (@flag_val $2 0 "--edit-entry" ""))
+        (old (@policy_tests_bf $0 name)?)
+        (id (@policy_id name old $3))
+        (first (> (list_len (@flag_vals $2 0 "--require-base" (list S))) 0)))
+    (if (& (! first) (!= id (@flag_val $2 0 "--require-policy" "")))
+      (err "E_POLICY_MISMATCH: the base requirements differ from the operator policy")
+      (let ((new (@policy_tests_bf $1 name)?))
+        (if (!= old new) (err "E_CHANGED_TESTS: keep the original tests, their names and all calls except the selected entry")
+          (if (!= id (@policy_id name new $4)) (err "E_POLICY_MISMATCH: the set of protected requirements changed")
+            (ok id))))))
+fn protected_goals(Bytes Bytes [S])->(+ S (* [S] S)):
+  (let ((base (@promises_bf $0 (none (+ U {S Bytes})))?)
+        (pinned (@policy_requested $2))
+        (next (@promises_bf $1 (if pinned (none (+ U {S Bytes})) (some (+ U {S Bytes}) (.4 base))))?)
+        (names (map_keys (.1 base))))
+    (match (@lost_goal (.1 base) (.2 next) names 0)
+      ((_) (let ((policy (if pinned (@check_policy $0 $1 $2 (.1 base) (.1 next)) (ok (+ S S) ""))?))
+             (ok (tup names policy))))
+      ((alias) (err (@json_obj_set_raw
+        (@mk_diag_json "E_CHANGED_GOAL" "keep the base alias, signature, effects, precondition, postcondition and the functions called by the contract")
+        "alias" (@json_quote alias))))))
+fn pin_before_edit(Bytes [S] (+ S Bytes))->(+ S Bytes):
+  (if (& (> (list_len (@flag_vals $1 0 "--require-base" (list S))) 0)
+         (!= (@flag_val $1 0 "--require-base" "") (@sha256_hex $0)))
+    (err "E_BASE_MISMATCH: the base bytes differ from the operator digest")
+    $2)
+; These fields describe a fresh decision. The digest covers the bytes that will be written, including any certificates.
+fn proof_scope(Bytes Bytes S)->S:
+  (@cat6 "{\"artifact_sha256\":" (@json_quote (@sha256_hex $0)) ",\"compiler_sha256\":" (@json_quote (@sha256_hex $1))
+         (str_concat ",\"gate\":" (@json_quote $2)) ",\"vm_refinement\":\"unproven\",\"native_refinement\":\"unproven\"}")
+fn edit_scope(Bytes Bytes Bytes (* [S] S) [S])->S:
+  (let ((r (@json_obj_set_raw (@json_obj_set_raw (@proof_scope $0 $1 "require_proven") "base_sha256" (@json_quote (@sha256_hex $2)))
+                     "protected_aliases" (@j_encode_str_arr (.0 $3)))))
+    (if (== (.1 $3) "") r
+      (let ((pin (if (> (list_len (@flag_vals $4 0 "--require-base" (list S))) 0) "base" "policy"))
+            (p (@json_obj_set_raw r "policy_sha256" (@json_quote (.1 $3))))
+            (q (@json_obj_set_raw p "edit_entry" (@json_quote (@flag_val $4 0 "--edit-entry" ""))))
+            (s (@json_obj_set_raw q "pin" (@json_quote pin))))
+        (@json_obj_set_raw s "policy" "{\"version\":1,\"effects\":[],\"tests\":\"all\",\"max_steps\":100000,\"max_depth\":1000}"))))
+; The plain command as a dependency of a program with an entry point of its own.
+fn guest_command([S])->CliOut eff(fs.read net rand):(@cli_main $0)
+fn guest_crash([S] S)->CliOut eff(fs.read):(@cli_crash $0 $1)
 
 ; The rest of the program. The start programs, which have to build this file as well, drop without a word all that follows a line starting with !use or !bf2
 ; up to the next line starting with !, and cut a "?" off its expression. So these lines come last, this file has no !bf2 line, and it says (try X) for X?.
@@ -5298,13 +5432,13 @@ test driver_json_and_codec_self_test:(do
 !use "why.bf" *
 !use "assembler.bf" (@asm.assemble)
 !use "compiler.bf" (@selfhost.compile_wire_to_bf @selfhost.run_bf_tests @selfhost.check_bf @selfhost.roundtrip_bf @wire.parse_document @hash.integrate_wire_doc @bf.encode_module)
-!use "bf2p.bf" (@expand_bf2p @extract_use_directives @module_of_source @needs_bf2p @parse_use_directives @source_beside)
+!use "bf2p.bf" (@expand_bf2p @extract_use_directives @module_of_source @needs_bf2p @parse_use_directives @result_fields @source_beside)
 !use "bindgen_app.bf" (@check_no_effects @compute_bf_program_id @effects_of_functions @emit_app_bundle @emit_bindgen_files @has_an_effect @made_names @pure_tests)
-!use "cli_core.bf" (@field_fault @inspect_source_json @inspect_wire_json @keep_proofs @patch_to_wire_json @promises_bf @schema_compact_json @schema_full_json @schema_guide_json @share_proofs @wire_name_errors @written_errors @read_declared @number_kind @plain_json @plain_module @no_json)
+!use "cli_core.bf" (@field_fault @inspect_source_json @inspect_wire_json @keep_proofs @patch_to_wire_json @promises_bf @policy_tests_bf @schema_compact_json @schema_full_json @schema_guide_json @share_proofs @wire_name_errors @written_errors @read_declared @number_kind @plain_json @plain_module @no_json)
 !use "compact.bf" (@count_wire_tokens @decompile_bf_to_compact @diag_trailing_paren @lex_compact @lower_bfc @lower_bfc_to_wire @lower_compact_plain @lower_or_closer @lower_source @span_json @spent @wire_types_fit)
 !use "ed25519.bf" (@ed25519_public_key @ed25519_verify @pubkey_fingerprint @sha256_hex @sign_domain_message @verify_domain_signature)
 !use "evolve.bf" (@assess_report @assess_trials @benchmark_compare @build_receipt @check_gene_combination @cluster_friction @compute_canonical_sha256 @compute_gene_identity @compute_receipt_digest @evolve_status @finalize_sign_manifest @manifest_sig_jobs @meta_backlog @meta_promote @meta_record @meta_verify @prepare_sign_manifest @propose_gene @quarantine_audit @receipt_sig_key @recombine_population @replay_receipt @scope_arguments @score_epoch @study_pins @sync_select @validate_gene_capsule @verify_manifest @verify_manifest_sigs)
 !use "part.bf" (@part_command @part_folder @part_modules @part_put @part_source @part_swap)
-!use "verifier.bf" (@emit_smt2_json_bf @has_functions_bf @plant_faults_bf @proven_here_bf @verify_guarded_bf @verify_module_bf @verify_strict_total_bf @verify_total_proof_gate_bf)
+!use "verifier.bf" (@emit_smt2_json_bf @has_functions_bf @plant_faults_bf @proven_here_bf @verify_guarded_bf @strict_total_tactics @verify_module_bf @verify_strict_total_bf @verify_total_proof_gate_bf)
 !use "vm_host.bf" (@call_export_json @check_bf_named_json @check_unfinished_json @why_refused_json @eval_export @expand_type_pool_json @graph_bf_json @holes_bf_json @query_bf_json @refused_bf_json @run_bf_opts_json @run_bf_selected_json @self_build_json @trace_bf_opts_json @unread_names)
 !use "why.bf" (@why_unproven_bf)

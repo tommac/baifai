@@ -373,4 +373,4 @@ bits(n)
 ? 2 ** -1 fails "a negative power is no whole number"
 ? 1 << -1 fails "a shift by a negative number"
 ? int("12" 2) fails "not a number: '12'"
-? tuple("ab") == ["a" "b"]
+? tuple("ab") == ("a" "b")

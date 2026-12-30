@@ -1,0 +1,3 @@
+| Iteration | Evidence | Recommendation and test | Status |
+|---|---|---|---|
+| Find the byte literal behind a local name | A list of valid integers can contain a number outside the byte range. When a local name hid the list from the test generator, the compiler refused the conversion but gave only the number and the use site. | Include the originating literal's location and the binding that led to it in structured diagnostics. Bind a list containing 256, pass it through two names and convert it to bytes. Check that the refusal identifies the original 256 and the conversion, and that the same list used as integers still assembles. | Proposed (unsigned). The generator now tracks local names used for byte conversions. The diagnostic is unchanged. |

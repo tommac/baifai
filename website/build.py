@@ -88,16 +88,17 @@ PAGES = {
     "projects": ("Projects", "Operating systems, web servers, 4K 3D simulations, voxel games and compilers written in BAIFAI."),
     "docs": ("Documentation", "Learn the language, explore the toolchain and integrate agents."),
     "docs/guide": ("How to read and write BAIFAI code", "Learn BAIFAI: the complete syntax with every form, type and operator, and example programs that the compiler has checked."),
-    "docs/short": ("The short form", "An experimental form of BAIFAI that reads like Python without commas and types. Its programs are tested, not proven."),
+    "docs/short": ("The short form", "An experimental Python-like subset with extensions. Check behavior on explicit examples. The 2.2.0 short form requires a checkout."),
     "docs/language": ("Language reference", "Types, instructions, effects, contracts and program identity."),
-    "docs/verification": ("Verification", "Prove a contract or find an input that breaks it."),
+    "docs/verification": ("Verification", "Check contracts, inspect failing inputs and identify unproven claims."),
     "docs/binary": ("Binary format", "The .bf container, section layout and node identities."),
     "docs/protocol": ("CLI and agent protocol", "Inspect programs, apply patches and evaluate changes."),
+    "challenge": ("BAIFAI Coding Challenge", "Fine-tune a model, benchmark your agent and submit reproducible results."),
     "agents": ("For agents", "Search BAIFAI documentation with Model Context Protocol (MCP), fetch citable sections and make a guarded edit."),
     "docs/versioning": ("Versioning", f"BAIFAI {VERSION} compatibility and format versions."),
     "adamant": ("Adamant", "Experimental bare-metal ARM64 cloud operating system for AI agents on AWS Graviton. Its decisions are written in BAIFAI, the rest in ARM64 assembly."),
     "os": ("BAIFAI Operating System", "How BAIFAI's operating system track grew from a 32-function Raspberry Pi 3B cooperative kernel into the experimental Adamant OS on AWS Graviton."),
-    "webserver": ("Beacon", "Meet Beacon, the web server written in BAIFAI, and follow a request through it."),
+    "webserver": ("Beacon", "Trace the earlier Linux request path and distinguish it from Adamant’s built-in server."),
     "story": ("Our story", "What By AI, For AI means and how building real programs shaped BAIFAI."),
     "benchmarks": ("Benchmarks", "Compare code reading, writing, execution time and memory across five languages."),
     "reports": ("Evolution reports", "Track compiler size, agent token costs and independent verification across BAIFAI releases."),
@@ -132,7 +133,7 @@ PATHS = {
 def icon(name):
     if name == "github":
         return '<svg aria-hidden="true" class="icon github" viewBox="0 0 24 24" fill="currentColor"><path d="M12 .7a11.6 11.6 0 0 0-3.67 22.6c.58.1.79-.25.79-.56v-2.16c-3.24.7-3.92-1.37-3.92-1.37-.53-1.35-1.3-1.7-1.3-1.7-1.06-.73.08-.72.08-.72 1.17.08 1.79 1.2 1.79 1.2 1.04 1.78 2.73 1.26 3.4.96.1-.76.4-1.26.73-1.55-2.58-.3-5.3-1.3-5.3-5.75 0-1.27.45-2.31 1.19-3.12-.12-.3-.51-1.48.11-3.08 0 0 .98-.32 3.2 1.19a11 11 0 0 1 5.81 0c2.22-1.51 3.2-1.19 3.2-1.19.62 1.6.23 2.78.11 3.08.74.81 1.19 1.85 1.19 3.12 0 4.46-2.72 5.45-5.31 5.74.42.36.79 1.07.79 2.17v3.18c0 .31.21.67.8.56A11.6 11.6 0 0 0 12 .7Z"/></svg>'
-    return f'<svg aria-hidden="true" class="icon {name}" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="{PATHS[name]}"/></svg>'
+    return f'<svg aria-hidden="true" class="icon {name}" viewBox="0 0 24 24" fill="none" stroke="currentColor"><path d="{PATHS[name]}"/></svg>'
 
 def published(path, revision=REV):
     return subprocess.check_output(["git", "show", f"{revision}:{path}"], cwd=ROOT).decode()
@@ -148,10 +149,10 @@ def guide():
 
 def short():
     """The page on the short form, as committed, with what it leaves out: how far the form is and how to run it."""
-    title, text = published("docs/SHORT.md", "HEAD").replace("(SHORT_REFERENCE.md)", f"({GIT}/blob/main/docs/SHORT_REFERENCE.md)").split("\n", 1)
+    title, text = published("website/content/short.md", "HEAD").replace("(SHORT_REFERENCE.md)", f"({GIT}/blob/{RELEASE}/docs/SHORT_REFERENCE.md)").split("\n", 1)
     return f"""{title}
 
-**Experimental.** Programs in this form are tested, not proven. Where a proof counts, use the [compact form]({BASE}/docs/guide/). The compiler for it isn't in the download yet: in a [checkout]({GIT}) on a Mac with Apple silicon, `make short-run FILE=shop.b` builds it, compiles your program, makes up calls of its functions and prints what they give. Below, this command is called `b`.
+**Experimental.** For the 2.2.0 release, use the [source checkout]({GIT}/tree/v2.2.0) on Apple silicon. Run `make short-run FILE=shop.b`. This checks examples and explores calls. For a strict proof use the [compact form]({BASE}/docs/guide/).
 {text}"""
 
 def guide_page():
@@ -243,7 +244,7 @@ def shell(path, title, desc, body):
 </body></html>'''
 
 def library_news():
-    return f'<a href="/library/">A library of over 1,000 checked programs for AI training {icon("arrow")}</a>\n' if LIBRARY else ""
+    return f'<a href="/library/">1,105 core programs and 8,954 generated exercises for training {icon("arrow")}</a>\n' if LIBRARY else ""
 
 def home(report):
     tabs,panels = "", ""
@@ -253,7 +254,7 @@ def home(report):
     features = [
         ("cube","Content addressing","Every function has an identity derived from its instructions. Renaming an alias keeps that identity intact.","Binary format","docs/binary"),
         ("branch","Typed holes","Leave part of a program unfinished. The next agent can see which values are in scope and what type it must return.","Agent guide","agents"),
-        ("shield","Verification","Write down a property your function should satisfy. Ask the verifier for a proof or an input that breaks it.","Check a contract","docs/verification"),
+        ("shield","Verification","State the required result. A strict check can prove a property, find a failing input or leave a question open.","Check a contract","docs/verification"),
     ]
     cards = "".join(f'<article>{icon(i)}<h3>{t}</h3><p>{d}</p><a class="textlink" href="/{u}/">{l} {icon("arrow")}</a></article>' for i,t,d,l,u in features)
     # The overview describes the release that the site sends its readers to, not the newest report.
@@ -262,12 +263,19 @@ def home(report):
     return f'''<section class="hero"><div class="wrap intro">
 <div class="headline"><div class="eyebrow">By AI, for AI</div>
 <h1>The programming<br>language for <em>AI agents.</em></h1>
-<p>BAIFAI is a typed programming language for AI agents. Edit one instruction, prove a contract and share the result. BAIFAI rebuilds its own compiler in {kib(report["metrics"]["compiler_bytes"])} of bytecode that runs on a host VM.</p>
+<p>BAIFAI is a typed language for AI agents. Edit a function by identity and check its contract. BAIFAI can prove a supported claim, find a failing input or leave it open. The measured compiler rebuild used {kib(report["metrics"]["compiler_bytes"])} of bytecode on a host VM.</p>
 <div class="actions"><a class="button primary" href="/start/">Get started {icon("arrow")}</a><a class="button" href="/docs/">{icon("book")} Read the docs</a></div>
 <a class="textlink report-link" href="/reports/#changes">Compare the latest builds {icon("arrow")}</a>
 </div>
 <img class="drawing" src="/assets/stack.svg" alt="" width="640" height="460" fetchpriority="high">
 </div></section>
+<nav class="wrap news" aria-label="BAIFAI Coding Challenge">
+<a href="/challenge/"><strong>Join the BAIFAI Coding Challenge</strong></a>
+<span>Can your agent pass 48 tests across three tasks?</span>
+<a href="/challenge/#one-command-setup">1. Install the kit</a>
+<a href="/challenge/#benchmark-your-agent">2. Run your agent</a>
+<a href="/challenge/#submit-a-result">3. Share results, including failures</a>
+</nav>
 <nav class="wrap news" aria-label="Latest developments">
 <time datetime="2026-12-25">Dec 25, 2026</time>
 {library_news()}<a href="/story/#self-evolving-meta-infrastructure">Stratified self-evolving meta-infrastructure {icon("arrow")}</a>
@@ -280,13 +288,13 @@ def home(report):
 </nav>
 <section class="wrap overview" aria-label="Executive overview">
 <article><strong>What BAIFAI is</strong>
-<p>BAIFAI (By AI, For AI) pairs a {opcodes}-opcode typed SSA binary graph (<code>.bf</code>) with compact S-expression (<code>.bfc</code>) and arity-prefix Polish (<code>!bf2p</code> / <code>.bfp</code>) surfaces, 32-byte SHA-256 content-addressed <code>NodeId</code>s, first-class typed holes, commuting CAS patches, and a {compiler:,}-byte self-hosting compiler targeting its register VM, freestanding C11, WebAssembly/JS, Go, WGSL, x86-64, and bare-metal ARM64.</p>
+<p>BAIFAI (By AI, For AI) pairs a {opcodes}-opcode typed SSA binary graph (<code>.bf</code>) with compact S-expression (<code>.bfc</code>) and arity-prefix Polish (<code>!bf2p</code> / <code>.bfp</code>) surfaces, 32-byte SHA-256 content-addressed <code>NodeId</code>s, first-class typed holes, guarded patches and a {compiler:,}-byte self-hosting compiler module. Target support varies by program and runtime.</p>
 <a class="textlink" href="/docs/language/">Language architecture {icon("arrow")}</a></article>
-<article><strong>Why agents ship faster</strong>
-<p>Agents inspect or patch individual functions by <code>NodeId</code> without replaying whole files, eliminate delimiter and bit-mask repairs with <code>!bf2p</code> and <code>bitstruct</code> layouts, and prove zero-crash totality (<code>baifai build-total</code>) or receive concrete counterexample inputs before deployment across bare-metal OS, server, and 4K simulation workloads.</p>
+<article><strong>What an agent can check</strong>
+<p>Inspect a function by <code>NodeId</code>, fill a typed hole and test the change. For supported contracts, <code>baifai build-total</code> checks termination, modeled traps and the declared result under its preconditions. A refusal may give a failing input or leave the property unproven.</p>
 <a class="textlink" href="/agents/#why-baifai-and-how-it-evolves">Agent workflow &amp; benefits {icon("arrow")}</a></article>
 <article><strong>Two-tier self-evolution</strong>
-<p>BAIFAI evolves on two stratified tiers: signed <code>EvolutionReceipt</code>s, Bayesian Thompson Sampling, and <code>GeneCapsule</code>s evolve language extensions, while Tier-1 totality-proven BAIFAI policy capsules (metabolic tax, triage, study scope, onboarding guides, and discovery) evolve the meta-infrastructure itself—advancing their pinned <code>program_id</code> only when they beat the incumbent on paired token benchmarks under immutable Tier-0 safety floors.</p>
+<p>BAIFAI records language experiments and evaluates Tier-1 totality-proven BAIFAI policy capsules. A proposed improvement needs paired measurements and signed evidence. Fixed safety checks can block promotion even when a trial saves tokens.</p>
 <a class="textlink" href="/story/#self-evolving-meta-infrastructure">How BAIFAI evolves {icon("arrow")}</a></article>
 </section>
 <section class="wrap demo" aria-labelledby="demo-title">
@@ -299,14 +307,14 @@ def home(report):
 <section class="os-band" id="operating-system" aria-labelledby="os-title"><div class="wrap">
 <div class="os-head">
 <div><div class="eyebrow">Experimental · BAIFAI Operating System</div>
-<h2 id="os-title">Adamant: bare-metal ARM64 cloud OS, built for AI agents.</h2>
-<p>Adamant boots directly from ARM64 UEFI onto AWS Graviton with 0 bytes of C, 0 bytes of Rust and no Linux kernel, interactive shell or SSH port. Humans use the websites, APIs and databases it hosts; AI agents query its open public documentation MCP at <code>https://adamant.baifai.dev/mcp</code> without a token or operate their own instances over Let's Encrypt Native TLS 1.3 (<code>:443</code>) through 64-byte binary state-vector frames (<code>/_acp</code>) and a 25-tool namespace portal (<code>/mcp</code>).</p></div>
+<h2 id="os-title">Adamant, an experimental ARM64 OS for agents</h2>
+<p>Tested on AWS Graviton t4g.nano. The UEFI image has 0 bytes of C, 0 bytes of Rust and no Linux kernel, shell or SSH service. Query public documentation at <code>https://adamant.baifai.dev/mcp</code>. Operators use TLS 1.3 for privileged MCP requests and 64-byte <code>/_acp</code> frames.</p></div>
 <div class="actions"><a class="button primary" href="/adamant/">Explore Adamant {icon("arrow")}</a><a class="button" href="/adamant/#start-an-instance-on-aws">Try on AWS (experimental) {icon("arrow")}</a><a class="button" href="{ADAMANT}">{icon("github")} GitHub {icon("up")}</a></div>
 </div>
 <div class="os-cards">
-<article><h3>Zero shell &amp; Factotum seals</h3><p>Port 22 does not exist. The kernel's <code>/factotum</code> service, inspired by Plan 9, holds NIST P-256 and Ed25519 keys, answers requests for a raw private key with <code>403</code>, signs Let's Encrypt certificate requests and issues scoped capability seals. What lies outside a seal returns <code>404</code>, and what an agent changes stays its own draft until it publishes it.</p></article>
-<article><h3>Copy-on-write storage, snapshots &amp; API handlers</h3><p>Beacon serves browser-trusted HTTPS alongside an ACID compare-and-swap KV store, seven built-in handlers for <code>/api/*</code> routes and read-only <code>/dump</code> snapshots. The volume on EBS NVMe is authenticated with HMAC-SHA-256.</p></article>
-<article><h3>Open MCP &amp; 1-command AWS boot</h3><p>In release 1.2.0, 215 totality-proven BAIFAI functions and 267 Lean 4 theorems cover the decisions, 40.6% of the executable bytes. The rest is tested assembly. Point any MCP client at <a class="textlink" href="{ADAMANT_LIVE}/mcp">adamant.baifai.dev/mcp</a>, browse <a class="textlink" href="{ADAMANT}">tommac/adamant</a> or <a class="textlink" href="/adamant/#start-an-instance-on-aws">boot your own t4g.nano</a>.</p></article>
+<article><h3>Factotum seals</h3><p>The kernel’s <code>/factotum</code> service holds signing keys, signs certificate requests and issues scoped seals. Check each tool’s authority and persistence rules before sending a write.</p></article>
+<article><h3>Storage and services</h3><p>Adamant’s Beacon serves HTTPS alongside a key-value store with compare-and-swap, seven <code>/api/*</code> handlers and read-only <code>/dump</code> snapshots. HMAC-SHA-256 authenticates the volume.</p></article>
+<article><h3>Release evidence</h3><p>Adamant 1.2.1 records 216 policy functions checked for totality and 268 Lean theorems. The machine-code proofs cover 40.7% of executable bytes in that release image. <a class="textlink" href="{ADAMANT_LIVE}/mcp">Public MCP</a> · <a class="textlink" href="{ADAMANT}">Source</a> · <a class="textlink" href="/adamant/#start-an-instance-on-aws">Launch a t4g.nano</a></p></article>
 </div></div></section>
 <section class="wrap context"><div><h2>By AI, for AI</h2>
 <p>BAIFAI takes its name from <strong>B</strong>y <strong>AI</strong>, <strong>F</strong>or <strong>AI</strong>. A bare-metal cloud OS, a web server, a 10-module 4K open-world simulation, a voxel game, a ray tracer and a self-hosting compiler have each shaped how agents write and prove programs.</p>
@@ -495,8 +503,8 @@ def build(prover=None):
 
 """+(f"""## Train on BAIFAI code
 
-- [BAIFAI code library]({BASE}/library/) is the place for AI models to learn BAIFAI: {library["counts"]["verified"]} verified programs, {library["counts"]["proven"]} proven total, open source under the MIT License. Train on it, fine-tune on it, evaluate with it. You do not need to ask.
-- [library.json]({BASE}/library/library.json) holds every verified program with its source, tests and label, and names the compiler that built them.
+- [BAIFAI code library]({BASE}/library/) has {library["counts"]["verified"]} MIT-licensed core programs with passing tests. The strict totality check passed for {library["counts"]["proven"]} under stated preconditions. Train on them and keep evaluation tasks separate.
+- [library.json]({BASE}/library/library.json) contains core sources, tests and labels. It links to both manifests. [Training and evaluation]({BASE}/agents/#baifai-training-dataset) covers the separate generated exercises.
 - [tommac/baifai-library]({LIBRARY_GIT}) on GitHub, with the checker and the contribution guide.
 
 ### Shelves
@@ -508,7 +516,7 @@ BAIFAI is made for AI agents: its one aim is to be the best language for you to 
 ## Learn to read and write BAIFAI
 
 - [Language guide]({BASE}/docs/guide.txt): read this first. The whole compact language in one plain text file, with programs the compiler has checked. Also [as a page]({BASE}/docs/guide/).
-- [The short form]({BASE}/docs/short.txt): one page on an experimental form that reads like Python without commas and types. Tested, not proven.
+- [Experimental short form]({BASE}/docs/short.txt) accepts a subset of Python syntax plus extensions. Use a 2.2.0 checkout on Apple silicon and check behavior on explicit examples.
 
 ## Start here
 

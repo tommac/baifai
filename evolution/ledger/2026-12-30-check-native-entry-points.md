@@ -1,0 +1,3 @@
+| Iteration | Evidence | Recommendation and test | Status |
+|---|---|---|---|
+| Require the native command's external entry points at link time | Selective imports can leave a working main function while losing the handler for a refused write and the server's entry points. A linked command can then report a different failure on a symbolic link. | Let the caller declare a set of required entry names and signatures for the native backend. Omit cli_crash or serve_line in turn and require a diagnostic naming the missing function before any image is written. Restore both and replay the refused write and a server request. | Proposed (unsigned). An explicit import list and command tests cover this particular application. |

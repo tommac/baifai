@@ -1,0 +1,3 @@
+| Iteration | Evidence | Recommendation and test | Status |
+|---|---|---|---|
+| Iterate a parser check with its declared effects | Gathering declarations needs a step that calls the short parser. The parser admits divergence, so using that step in fold is refused and the gathering loop has to call itself. | Offer a traversal whose effects are exactly those of the step, with no certificate of termination when the step admits divergence. Compare its result on an empty list and on class members with the recursive traversal. Refuse it in a pure caller and keep the present pure fold unchanged. | Proposed (unsigned). The short editor still walks these declarations recursively. |

@@ -1,0 +1,3 @@
+| Iteration | Evidence | Recommendation and test | Status |
+|---|---|---|---|
+| Batching the transfer of word pairs | Grouping four moves by hand adds another case for the last one to three pairs. It also ties the edit to the selected transfer width and leaves two implementations of the same shift. | Lower a bounded move into blocks only when the target can show that all source pairs survive until their last read. Compare with a single-pair walk in both directions, including lengths zero to five and 29 to 32. Keep the simpler lowering unless the larger one reduces the cost of the full workload. | Proposed (unsigned). The four-pair experiment was set aside. |

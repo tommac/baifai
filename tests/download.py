@@ -23,6 +23,8 @@ import sys
 import tarfile
 import tempfile
 
+import short_standalone
+
 FILES = {"baifai/" + name for name in
          ("GUIDE.md", "LICENSE", "LICENSES.txt", "README.md", "baifai/compiler.bf", "bin/baifai", "hello.bfc")}
 WITH_BACKEND = "Darwin-arm64"  # a build from source starts on this system
@@ -100,6 +102,7 @@ def use(archive, folder, replay):
     (folder / "links").mkdir()
     (folder / "links/baifai").symlink_to("../baifai/bin/baifai")
     env["PATH"] = f"{folder}/links:{env['PATH']}"
+    short_standalone.check(folder / "baifai/bin/baifai")
     for name, code in (("crash", "E_DIV_ZERO"), ("wrong", "E_TEST_ASSERT")):
         reply = run(f"baifai build-total {name}.bfc {name}.bf --json", ok=False)
         need(code in reply and not (folder / f"{name}.bf").exists(), f"{name}.bfc was not refused with {code}:\n{reply}")

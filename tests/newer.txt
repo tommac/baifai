@@ -1,0 +1,79 @@
+Intentional differences. Repeat each case with the BAIFAI command and the last Rust command ($FROZEN, v2.2.0) on the same source.
+- two functions, or two tests, with one name: 2.2.0 finds them too, but says `f: error[E_DUPLICATE]: duplicate bind alias 'f' in batch` without the line.
+- a test with the name of a function, and a measure beside it: 2.2.0 says something about the measure and nothing about the name.
+- a new value in upd that stops the program: 2.2.0 works out the values in the order of the record's fields, not as written, so other output comes first and another error ends the program.
+
+=== two functions with one name
+--- m.bfc
+!bf2 m
+fn f(I)->I:$0
+fn f(I)->I:(sadd $0 1)
+$ "$FROZEN" assemble m.bfc old.bf
+f: error[E_DUPLICATE]: duplicate bind alias 'f' in batch
+[1]
+$ a m.bfc
+error[E_DUPLICATE]: line 3, col 1: 'f' is defined twice
+[1]
+$ test ! -e old.bf && test ! -e x.bf
+=== two tests with one name
+--- m.bfc
+!bf2 m
+test t:(assert true)
+test t:(assert false)
+$ "$FROZEN" assemble m.bfc old.bf
+t: error[E_DUPLICATE]: duplicate bind alias 't' in batch
+[1]
+$ a m.bfc
+error[E_DUPLICATE]: line 3, col 1: 't' is defined twice
+[1]
+$ test ! -e old.bf && test ! -e x.bf
+=== a test with the name of a function, and a measure beside it
+--- m.bfc
+!bf2 m
+fn f(I)->I ~ $0:$0
+test f:(assert (== (@f 1) 1))
+$ "$FROZEN" assemble m.bfc old.bf
+error[E_COMPACT_SYNTAX]: line 2, col 14: 'f' doesn't call itself, so nothing compares its measure '~'
+[1]
+$ a m.bfc
+error[E_DUPLICATE]: line 3, col 1: 'f' is defined twice
+[1]
+$ test ! -e old.bf && test ! -e x.bf
+=== a new value in upd that stops the program
+--- m.bfp
+!bf2p m
+!rec P(x:I y:I)
+!fn f(P I)->P eff(io.out)
+  ret (upd $0 y (/ 1 $1) x (do (emit "too late") 1))
+!test t eff(io.out)
+  req == (@f (mk P 0 0) 0) (mk P 0 0)
+--- n.bfp
+!bf2p m
+!rec P(x:I y:I)
+!fn f(P I)->P
+  ret (upd $0 y (/ 1 $1) x (+ 9223372036854775807 1))
+!test t
+  req == (@f (mk P 0 0) 0) (mk P 0 0)
+$ for f in m n; do "$FROZEN" assemble "$f.bfp" old.bf && "$FROZEN" run old.bf --allow-io 2>errors; result=$?; cat errors; echo "exit $result"; done
+ok (complete): wrote 9 node(s) to old.bf; program 1744325505f2; never read: f.$0
+too late
+FAIL t (5 steps)
+0/1 test(s) passed
+f#body/b0/%2: error[E_DIV_ZERO]: integer division by zero in 'div'
+exit 1
+ok (complete): wrote 9 node(s) to old.bf; program ff332b0cd4ae; never read: f.$0
+FAIL t (3 steps)
+0/1 test(s) passed
+f#body/b0/%0: error[E_OVERFLOW]: signed 64-bit integer overflow in 'add'
+exit 1
+$ for f in m n; do a "$f.bfp" && "$B" run x.bf --allow-io 2>errors; result=$?; cat errors; echo "exit $result"; done
+ok (complete): wrote 9 node(s) to x.bf; program 8c0f99f14d34; never read: f.$0
+FAIL t (3 steps)
+0/1 test(s) passed
+f#body/b0/%0: error[E_DIV_ZERO]: integer division by zero in 'div'
+exit 1
+ok (complete): wrote 9 node(s) to x.bf; program 010297d9f9a3; never read: f.$0
+FAIL t (3 steps)
+0/1 test(s) passed
+f#body/b0/%0: error[E_DIV_ZERO]: integer division by zero in 'div'
+exit 1

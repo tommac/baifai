@@ -2,8 +2,8 @@ The programs that tests/slips.py changes. Together they use nearly every form th
 --- cfg1.bfc
 fn sum(I)->I:
   (cfg (b0 () (jmp (b1 $0 0)))
-       (b1 (I I) loop inv=true dec=^0 (%0 > ^0 0) (br %0 (b2 ^0 ^1) (b3 ^1)))
-       (b2 (I I) (%1 w- ^0 1) (%2 w+ ^1 ^0) (jmp (b1 %1 %2)))
+       (b1 (I I) loop inv=true dec=^0 (%6 > ^0 0) (br %6 (b2 ^0 ^1) (b3 ^1)))
+       (b2 (I I) (%0 w- ^0 1) (%9 w+ ^1 ^0) (jmp (b1 %0 %9)))
        (b3 (I) (ret ^0)))
 fn m((+ I I))->I:
   (cfg (b0 () (match $0 (b1) (b2)))
@@ -423,3 +423,72 @@ test b eff (io.out) mocks((clock 5)):(do (@say "hi") (assert (@both 1 1)))
   req == %b 12
   req == (@total (list I 1 2 3)) 6
   req == (.flat (@Fee.get 1)) 5
+--- n1.bfc
+!bf2 named
+adt Out = Good(I) | Bad(I)
+adt Res = Fail(I) | Done(I)
+adt Look = Nothing | Value(I)
+adt Hit = Yes(I) | No
+adt Tree = Leaf(S) | Fork(S Tree)
+adt Pair [A B] = Both(A B) | One(B)
+fn half(I)->R<I,I>:(if (== (band $0 1) 0) (ok (>> $0 1)) (err $0))
+fn keep(I)->Res:(let ((h (@half $0)?)) (Done h))
+fn more(I)->Res:(let ((h (@keep $0)?)) (Done (sadd h 1)))
+fn turn(I)->Out:(match (@keep $0) ((Done x) (Good x)) ((Fail x) (Bad x)))
+fn back(Out)->Res:(match $0 ((Bad y) (err y)) ((Good x) (ok x)))
+fn look([I] I)->Look:(let ((v (list_get $0 $1)?)) (some (sadd v 1)))
+fn hit(Look)->Hit:(match $0 (Nothing No) ((Value v) (Yes v)))
+fn size(Tree)->I:(cata $0 0 ((Leaf t) (str_len t)) ((Fork t rest) (sadd rest (str_len t))))
+fn swap(Pair<I,S>)->Pair<S,I>:(match $0 ((Both a b) (Both [S I] b a)) ((One b) (Both [S I] b 0)))
+test named:(do
+  (assert (== (@keep 6) (Done 3)))
+  (assert (== (@more 5) (Fail 5)))
+  (assert (== (@turn 5) (Bad 5)))
+  (assert (== (@back (@turn 6)) (ok Res 3)))
+  (assert (== (@look (list I 7) 0) (Value 8)))
+  (assert (== (@hit (@look (list I 7) 1)) No))
+  (assert (== (@size (Fork "ab" (Leaf "c"))) 3))
+  (assert (== (@swap (One [I S] "z")) (Both [S I] "z" 0))))
+--- n2.bfp
+!bf2p places
+!rec P(x:I y:I z:I)
+!rec Q(y:I x:I)
+!rec W(q:Q p:P n:I)
+!adt Move = Stay | To(P) | By(I I)
+!fn id ['0] ('0)->'0
+  ret $0
+
+!fn say(S I)->I eff(io.out)
+  (do (emit $0) $1)
+
+!fn read(P Q)->I
+  %v = $0
+  %a = %v.z
+  %v = @id $1
+  %b = (getf Q x %v)
+  %v = $1
+  %c = %v.y
+  ret sadd %a sadd %b %c
+
+!fn set(P)->P eff(io.out)
+  ret (upd $0 y (@say "y" 2) x (@say "x" 1) z (@say "z" 3))
+
+!fn deep(W I)->W
+  %q = $0.q
+  %p = (.p $0)
+  %q = (upd %q x $1 y %p.x)
+  ret (upd $0 n (.y %q) p (upd %p z $0.n x $1) q %q)
+
+!fn go(P Move)->P
+  ret (match $1
+    (Stay $0)
+    ((To p) p)
+    ((By x y) (upd $0 y (sadd $0.y y) x (sadd $0.x x))))
+
+!test places eff(io.out)
+  %p = @set (mk P 0 0 0)
+  req == %p (mk P 1 2 3)
+  req == (@read %p (mk Q 30 40)) 73
+  %w = @deep (mk W (mk Q 5 6) %p 9) 8
+  req == %w (mk W (mk Q 1 8) (mk P 8 2 9) 1)
+  req == (@go %p (By 10 20)) (mk P 11 22 3)

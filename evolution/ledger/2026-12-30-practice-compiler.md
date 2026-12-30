@@ -1,0 +1,5 @@
+# Tie a practice answer to its package
+
+| Observation | Proposal | Acceptance test | Status |
+|---|---|---|---|
+| With the verified 2.2.0 Mac archive and public kit, an inherited compiler path pointing to a missing file gives zero of three reference tasks. Clearing the setting restores three of three and 48 tests. The starter also proves all three contracts but solves none. | Let a BAIFAI invocation require the compiler identity from its external package policy and return both the actual compiler and source identities for every phase, including failure. | In fresh shells test matching, missing and mismatched compiler selections, including a change between proving and running. Preserve the 48 positive checks. A missing or different required identity refuses qualification even if every assertion would pass. No fallback from an explicit operator pin. Measure the full reply and first successful retry. | Unsigned. Setup selects the compiler included with the checked practice package. No language, scoring code or external edit policy changed. |

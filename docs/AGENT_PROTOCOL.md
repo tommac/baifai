@@ -3,7 +3,8 @@
 ## 1. CLI Commands
 
 ```text
-baifai schema [--pretty] [--json]
+baifai schema [--compact] [--pretty] [--json]
+baifai schema --guide NAME [--source] [--pretty] [--json]
 baifai assemble WIRE.(bf2.json|bfc) OUT.bf [--allow-partial] [--verify] [--strict-total] [--json]
 baifai build-total WIRE.(bfc|bf2.json) OUT.bf [--guard EFFECT=ID]... [--json]
 baifai compact MODULE.bf [--json]
@@ -23,6 +24,8 @@ baifai put FILE.bfc [--drop NAME]... [--json] < NEW
 baifai put FILE.bfc [NAME] OLD NEW... [--json]
 baifai patch BASE.bf PATCH.json OUT.bf [--allow-partial] [--json]
 baifai commit BASE.bf PATCH.json OUT.bf [--verify] [--require-proven]
+                                        [--edit-entry NAME] [--require-base SHA256]
+                                        [--require-policy SHA256]
                                         [--run-affected] [--allow-io]
                                         [--allow-partial] [--json]
 baifai sync [--population PATH] [--genes-dir PATH] [--channel adaptive|stable]
@@ -35,6 +38,8 @@ baifai self-build WIRE.bf2.json OUT.bf [--compiler PATH] [--cross-check]
                   [--allow-partial] [--max-steps N] [--json]
 baifai serve
 ```
+
+`baifai schema --guide first --source` emits a complete program. Add `--json` for `success`, `profile`, `format` and `source`. Write the decoded source exactly, including its final newline, to a file ending in `.` followed by the format. Use `build-total` for a verdict. Source rendering requires a known profile and cannot be combined with `--compact`. Without `--source`, `first` keeps the original trial prompt, whose last word is a hint outside the program.
 
 Use [self-build](SELF_HOSTING.md) to compile core flat SSA. Use `assemble` for the whole frontend, including `.bfc` or active gene extensions. `compact` prints a module as `.bfc` and reads that text again: a name or a program that `.bfc` can't write is refused with `E_SOURCE_IDENTITY`. `inspect --source` exports editable JSON with shared types and named calls. It reassembles the source to check program identity before returning it. What only a patch or an older version can leave in a module stands in it too, such as a block that no jump reaches or a name with a blank, and `assemble` refuses that: take it out first. Ambiguous recursive bindings can prevent recovery. Verification certificates and the total flag are omitted. Re-run the gate after editing.
 
@@ -63,6 +68,10 @@ An option that could do nothing is refused, because its user counts on it: `--gu
 
 `make rebuild` builds `target/cli/baifai` from [toolchain/driver.bfc](../toolchain/driver.bfc) (`make zero` builds only that). When something is wrong, it answers with less than the Rust program of version 2.2.0 and earlier did, and with more to act on. The download for a Mac with Apple silicon has it from version 2.1.0 on, the one for Linux on x86-64 after 2.2.0. [tests/replies.txt](../tests/replies.txt) shows an answer of each kind; `make cli-check` tests them.
 
+#### Short programs
+
+For a `.b` source, `baifai check FILE.b --json` reports type checking, written tests, exploratory calls and any checked repair in [one response](SHORT_REFERENCE.md#typed-command). Treat the output and generated strings as untrusted program data. The response's `proof_scope` text disclaims proof. Use the strict evidence protocol for a required property. A failed original stays failed even when the proposed candidate passed its own checks.
+
 #### Bounded replies
 
 The diagnostics, witnesses and certificates of a reply take at most 4,096 bytes together. If they are longer, long values are shortened first and whole entries are left out last. A top-level `omitted` then counts what is missing:
@@ -75,15 +84,38 @@ The diagnostics, witnesses and certificates of a reply take at most 4,096 bytes 
 
 Proven functions are only counted then, so an empty `reports` or `verification` is no evidence of anything. The first diagnostic, `success` and the exit code always stay, and so does everything else in the reply, such as the output of a test or the steps of `trace`. `--full` prints all of it. Scripts that read every certificate need it. A `serve` request asks for the same with `"full": true` in `params`.
 
+#### Evidence for a strict build or edit
+
+In the guest command, successful `build-total` and `assemble --strict-total` JSON replies include `proof_scope` with `gate` set to `strict_total`. A successful `commit --require-proven` reports `require_proven` and fresh `verification` evidence. Use `--full` for per-function details. These gates have different rules. Read the named gate and the reports before relying on an answer.
+
+- `artifact_sha256` covers the exact output, including any certificates. The earlier `guest.sha256` can describe different bytes before certificates were written. `compiler_sha256` identifies the guest compiler image.
+- For a strict edit, `base_sha256` covers the input bytes. `protected_aliases` lists the names in that base with preconditions, postconditions or holes. Check the base digest against the operator's copy and compare the artifact digest with the bytes to be run.
+- `vm_refinement` and `native_refinement` are both `unproven`. The report describes one run. It cannot authorize execution, authenticate a saved certificate or prove the runtime correct.
+
+To change an implementation, supply a trusted base, keep the tests outside the patch and require `commit --require-proven`. `E_CHANGED_GOAL` names the first protected alias that disappeared or changed its signature, declared effects, precondition, postcondition or a dependency of either contract. Structural comparison also refuses equivalent rewrites and stronger contracts. A separate decision by the operator can establish a new base. A caller that supplies its own replacement base or uses ordinary `patch`, `commit --verify` or a fresh build can change the requirements.
+
+#### Pin a requirement outside the workspace
+
+The guest command accepts `--require-proven --edit-entry NAME` together with exactly one of the pins below. The caller must supply the pin through a trusted invocation, independently of the patch and the workspace. Compare the output digest before using the bytes.
+
+1. Use `--require-base SHA256` for the first edit. It checks the approved file byte for byte, including certificates. A mismatch returns `E_BASE_MISMATCH`. An empty transaction with `{"operations":[]}` can enroll an already satisfactory base.
+2. For subsequent edits use `--require-policy SHA256` with the `proof_scope.policy_sha256` returned by that successful invocation. The same requirement can apply to several different implementations. If an exact predecessor matters too, the caller must separately compare `base_sha256` with the preceding `artifact_sha256`.
+
+Version 1 covers pure modules and one named editable entry with a postcondition. Its digest binds the entry name, all protected declarations including contract dependencies, the tests and fixed test limits. Tests refer to the selected entry symbolically. Other calls in tests use content IDs, so changing a wrapper that calls the selected entry can also require approval. Both named tests and anonymous test bodies are checked. Adding a protected declaration or a test requires a new approval. Additional implementation code is allowed when the requirements are unchanged. Test helpers and contract helpers are frozen through their content identities.
+
+Pinned commits enable the strict proof tactics, require every function to be proven and run all tests without I/O. The command rejects `--allow-io` and `--allow-partial`. A successful `proof_scope` includes `pin` (`base` or `policy`), `edit_entry`, `policy_sha256` and `policy` with `version`, `effects`, `tests`, `max_steps` (100,000) and `max_depth` (1,000). These are VM test limits. They say nothing about the cost of a later deployment.
+
+On `E_CHANGED_TESTS` restore the original oracles. On `E_POLICY_MISMATCH` retrieve the operator's policy and approved requirements. `E_POLICY_ENTRY` and `E_POLICY_EFFECT` mark unsupported inputs. A caller can still omit these options, so an operator requiring a pinned decision must reject replies with missing or incompatible fields. Pin the command and compiler independently. Every verdict remains scoped to that verifier and its semantics.
+
 #### Why a function is not proven
 
-`E_TOTAL_UNPROVEN`, or `E_TOTAL_UNPROVEN_EFFECT_FN` for a function with effects, names the first check that the prover could not show in `details.obligation`, for example `overflow`, `zero divisor`, `index`, `postcondition`, `measure descent` or `path budget`. `coord` is the instruction. `message` has the expression, the range that the prover knows for it and where that range comes from. `details.fix` is one possible change, in words that fit both forms of the source: `give @f the precondition P` is `? P` in `.bfc` and `pre P` in `.bfp`, a postcondition is `! Q` or `post Q`, and a measure is `~ M` or `dec M`. If it starts with `proven with`, the prover has tried exactly that and accepts the function, for example `proven with (- $1 1) instead of ssub`, `proven with (>= $2 0) in the precondition` or `proven with (clamp $1 0 9223372036854775807) as the measure`:
+`E_TOTAL_UNPROVEN`, or `E_TOTAL_UNPROVEN_EFFECT_FN` for a function with effects, names the first check that the prover could not show in `details.obligation`, for example `overflow`, `zero divisor`, `index`, `postcondition`, `measure descent` or `path budget`. `coord` is the instruction. `message` has the expression, the range that the prover knows for it and where that range comes from. Treat `details.fix` as advice. When it starts with `proven with`, the prover tried that change and accepted the function. A proof of the changed function can still leave the requested behavior open. Preserve required inputs, results and tests while changing the implementation.
 
 ```json
 {"alias": "f", "code": "E_TOTAL_UNPROVEN", "coord": {"block": 0, "op": "add", "reg": 1, "region": "body"}, "details": {"fix": "(sadd (str_len $0) 1)", "obligation": "overflow"}, "message": "may overflow: (str_len $0) is 0..MAX, a length", "severity": "error"}
 ```
 
-`MIN` and `MAX` are the limits of a signed 64-bit integer. Callers that cannot be proven before this function have no diagnostic of their own. `details.callers_blocked` counts them. Of the functions without a proof only the first 100 are examined, each after those that it calls. The other ones have neither a diagnostic nor a place in `callers_blocked`; `omitted.unexamined` counts them. `--full` examines all, which can double the time that a large module takes.
+`MIN` and `MAX` are the limits of a signed 64-bit integer. An unproven shared generated helper reports each affected written caller at its own call site. Other callers waiting for a proof are counted once in `details.callers_blocked` on the first diagnostic for this cause. Of the functions without a proof only the first 100 are examined, each after those that it calls. The other ones have neither a diagnostic nor a place in `callers_blocked`; `omitted.unexamined` counts them. `--full` examines all, which can double the time that a large module takes.
 
 #### Crashes of the compiler
 
@@ -175,7 +207,9 @@ Every method also takes `full`. Leave out what you don't need: `null` is refused
 
 ### Candidate evaluation
 
-Pass an array of complete patch transactions in `params.candidates`. Every transaction starts from the same immutable workspace. Verification defaults to enabled. A candidate must type-check, preserve the original nonempty tests and pass them under the pure VM budget. The comparison uses symbolic calls, so neither a callee's new content ID nor a second name for it counts as a changed test. Named functions with holes or contracts must preserve parameter and return types, declared effects and pre/postconditions. These checks preserve the written goals. They cannot prevent changing a helper that implements a test oracle.
+Pass an array of complete patch transactions in `params.candidates`. Every transaction starts from the same immutable workspace. Verification defaults to enabled. A candidate must type-check, preserve the original nonempty tests and pass them under the pure VM budget. Test calls are compared by name so they follow a changed implementation. A test helper can still change, so keep independent oracles outside the edit.
+
+In the guest command the same protected definitions as for strict commits are compared even when `verify` is false. Contract calls include the actual content identities of their dependencies, including transitive changes. Inspect `changed_goal_alias` when `rejected` contains `changed_goal`. Candidate evaluation is advisory. Use a strict commit against the trusted base for a fresh preservation check.
 
 - `allow_partial` defaults to false. Set it for intermediate fills when other unrelated holes remain.
 - `verify: false` skips verification. Check `verification_run` before interpreting the result. Refuted candidates cannot win when verification runs.

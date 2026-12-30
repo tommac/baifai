@@ -1,0 +1,3 @@
+| Iteration | Evidence | Recommendation and test | Status |
+|---|---|---|---|
+| Separate challenge submission identity from published benchmark identity | The live challenge requests the 2.2.0 release commit f703ab5. Its Source footer links to b3e93dd from the report, whose tree lacks the challenge. The two references answer different questions. | Expose release, tool, benchmark, task-set and page revisions as distinct typed references in discovery and result schemas. Freeze the external task-set identity before evaluation. Deny mismatched submission revisions even when a second valid report digest is present. | Unsigned proposal. Page wording updated. Schema validation pending. |
