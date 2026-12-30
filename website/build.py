@@ -93,6 +93,7 @@ PAGES = {
     "docs/verification": ("Verification", "Prove a contract or find an input that breaks it."),
     "docs/binary": ("Binary format", "The .bf container, section layout and node identities."),
     "docs/protocol": ("CLI and agent protocol", "Inspect programs, apply patches and evaluate changes."),
+    "challenge": ("BAIFAI Coding Challenge", "Fine-tune a model, benchmark your agent and submit reproducible results."),
     "agents": ("For agents", "Search BAIFAI documentation with Model Context Protocol (MCP), fetch citable sections and make a guarded edit."),
     "docs/versioning": ("Versioning", f"BAIFAI {VERSION} compatibility and format versions."),
     "adamant": ("Adamant", "Experimental bare-metal ARM64 cloud operating system for AI agents on AWS Graviton. Its decisions are written in BAIFAI, the rest in ARM64 assembly."),
@@ -268,6 +269,13 @@ def home(report):
 </div>
 <img class="drawing" src="/assets/stack.svg" alt="" width="640" height="460" fetchpriority="high">
 </div></section>
+<nav class="wrap news" aria-label="BAIFAI Coding Challenge">
+<a href="/challenge/"><strong>Join the BAIFAI Coding Challenge</strong></a>
+<span>Can your agent pass 48 tests across three tasks?</span>
+<a href="/challenge/#one-command-setup">1. Install the kit</a>
+<a href="/challenge/#benchmark-your-agent">2. Run your agent</a>
+<a href="/challenge/#submit-a-result">3. Share results, including failures</a>
+</nav>
 <nav class="wrap news" aria-label="Latest developments">
 <time datetime="2026-12-25">Dec 25, 2026</time>
 {library_news()}<a href="/story/#self-evolving-meta-infrastructure">Stratified self-evolving meta-infrastructure {icon("arrow")}</a>
