@@ -194,6 +194,12 @@ def anumber(r):
     return s + repr(r.uniform(1, 10) * 10.0 ** (r.randint(-306, 307) if r.random() < 0.5 else r.randint(-20, 40)))
 
 
+def greedy(e):
+    """Would Python take gigabytes for this call before it notices anything? `bytes(73332442936)` does, and the system then ends the process. Numbers past 2**63 fail at once."""
+    if not re.search(r"(?<![\d.])\d{9,19}(?![\d.e])", e): return False
+    return bool(re.search(r"\b(bytes|bytearray|imul|mul|repeat|format)\b|just|center|zfill|expandtabs|^f'", e) or "*" in e and re.search(r"['\[{]|\(\)", e))
+
+
 def values(seed, n):
     p.WORDS = False   # what a failure says to odd values, Python words anew with every version: the kind of the failure counts
     r = random.Random(f"values/{seed}/{n}"); world = {}; exec(IMPORTS + HELP, world); v = lambda: r.choice(VALUES) if (k := r.random()) < 0.75 else r.choice(NUMBERS) if k < 0.9 else anumber(r); items = []
@@ -207,7 +213,7 @@ def values(seed, n):
             f = r.choice(FORMS); inside = f.startswith("f'"); take = [x for x in VALUES if not set(x) & set("'{}:!")] if inside else None
             e = re.sub("@", lambda _: "(" + (r.choice(take) if inside else v()) + ")", f)
         else: q = r.choice("sssslltdeeifbqcg"); of, ms = METHODS[q]; e = f"{q}_{r.choice(ms.split())}({', '.join([r.choice(of.split(' | '))] + [v() for _ in range(r.choice((0, 1, 1, 1, 2, 3)))])})"
-        if NEVER.search(e): continue
+        if NEVER.search(e) or greedy(e): continue
         if LAZY.match(e): e = f"list(itertools.islice({e}, 9))"
         if x := item(len(items), e, world): items.append(x)
     return len(items), [b for b in judged("free", IMPORTS + HELP, items) if sort(*b[2:]) != "another failure" or not cured(b[0].name, world, b[3])]
