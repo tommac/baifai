@@ -18,6 +18,8 @@ VALID = [
     "include_level.cpp",
     "base_file.c",
     "base_file.cpp",
+    "has_include.c",
+    "has_include.cpp",
     "logical.c",
     "macro.c",
     "line_splicing.c",
@@ -117,7 +119,7 @@ VALID = [
     "conditional.c",
     "conditional_include.c",
 ]
-INVALID = ["syntax.c", "unknown.c", "namespace.c", "extra-brace.c", "suffix.c", "too_big.c", "numeric_suffix_variations.c", "numeric_radix_overflow.c", "twice.c", "twice_local.c", "private.cpp", "function_macro_arity.c", "function_macro_named_variadic_duplicate.c", "function_macro_named_variadic_trailing.c", "function_macro_named_variadic_unterminated.c", "function_macro_va_opt_object.c", "function_macro_va_opt_nested.c", "function_macro_va_opt_unterminated.c", "function_macro_va_opt_missing_open.c", "function_macro_hash.c", "function_macro_paste_start.c", "function_macro_paste_end.c", "function_macro_paste_result.c", "macro_include_empty.c", "macro_include_name.c", "macro_include_missing.c", "line_directive_missing.c", "line_directive_number.c", "line_directive_filename.c", "line_directive_escape.c", "line_marker_number.c", "line_marker_return.c", "conditional_unterminated.c", "conditional_duplicate_else.c", "conditional_divzero.c", "conditional_unmatched.c", "conditional_malformed.c"]
+INVALID = ["syntax.c", "unknown.c", "namespace.c", "extra-brace.c", "suffix.c", "too_big.c", "numeric_suffix_variations.c", "numeric_radix_overflow.c", "twice.c", "twice_local.c", "private.cpp", "function_macro_arity.c", "function_macro_named_variadic_duplicate.c", "function_macro_named_variadic_trailing.c", "function_macro_named_variadic_unterminated.c", "function_macro_va_opt_object.c", "function_macro_va_opt_nested.c", "function_macro_va_opt_unterminated.c", "function_macro_va_opt_missing_open.c", "function_macro_hash.c", "function_macro_paste_start.c", "function_macro_paste_end.c", "function_macro_paste_result.c", "macro_include_empty.c", "macro_include_name.c", "macro_include_missing.c", "line_directive_missing.c", "line_directive_number.c", "line_directive_filename.c", "line_directive_escape.c", "line_marker_number.c", "line_marker_return.c", "conditional_unterminated.c", "conditional_duplicate_else.c", "conditional_divzero.c", "conditional_unmatched.c", "conditional_malformed.c", "has_include_missing_close.c", "has_include_bad_operand.c", "has_include_empty.c", "has_include_extra.c", "has_include_bare.c", "has_include_outside.c"]
 # Apple Clang accepts extra tokens after #else as an extension; cc.py retains the strict diagnostic.
 
 
@@ -185,7 +187,7 @@ def main():
         oracle_exe = args.out / (stem + "-oracle")
         candidate_exe = args.out / (stem + "-candidate")
         assembly = args.out / (stem + ".s")
-        include_options = ["-I", source.parent] if name == "macro_include.c" else []
+        include_options = ["-I", source.parent] if name in {"macro_include.c", "has_include.c", "has_include.cpp"} else []
         # Apple Clang 21 defaults to C++14; the pinned target defaults to GNU C++17.
         oracle_options = [*include_options, *(["-std=gnu++17"] if name == "predefined_macros.cpp" else [])]
         oracle_build = execute([args.oracle, *oracle_options, source, "-o", oracle_exe])
@@ -339,6 +341,18 @@ def main():
         '#define QUOTED "value.h"\n'
         '#define ANGLED <choice.h>\n'
         '#include QUOTED\n#include ANGLED\n')
+    (dep_dir / "has-include.c").write_text(
+        '#define HEADER "value.h"\n'
+        '#define HAS(x) __has_include(x)\n'
+        '#if !__has_include("value.h") || !__has_include(HEADER) || !HAS("value.h")\n'
+        '#error existing header probe failed\n#endif\n'
+        '#if __has_include("absent.h")\n#error missing header probe succeeded\n#endif\n')
+    (dep_dir / "has-include-skipped.c").write_text(
+        '#if 0\n#if __has_include("value.h")\n#endif\n#endif\n'
+        '#if 1\n#elif __has_include("value.h")\n#endif\n')
+    (dep_dir / "has-include-system.c").write_text(
+        '#if !__has_include(<choice.h>)\n#error system header probe failed\n#endif\n')
+    (dep_dir / "has-include-system-parent.c").write_text('#include <probe-parent.h>\n')
     (dep_dir / "comments.c").write_text(
         '/* #include "bad.h" */\n'
         '/* lead */ # /* mid */ include /* gap */ "value.h" // "bad2.h"\n'
@@ -355,6 +369,8 @@ def main():
         (dep_dir / directory).mkdir(exist_ok=True)
         for header in ("choice.h", "quoted.h"):
             (dep_dir / directory / header).write_text("")
+    (dep_dir / "system" / "probe-parent.h").write_text(
+        '#if !__has_include("quoted.h")\n#error relative system header probe failed\n#endif\n')
     (dep_dir / "system" / "parent.h").write_text('#include "absent-child.h"\n')
     (dep_dir / "a b#$c.c").write_text("int special(void) { return 0; }\n")
     (dep_dir / "a b#$c.h").write_text("")
@@ -393,6 +409,14 @@ def main():
         ("standard-c", ["-M", "standard.c"], None),
         ("standard-c++", ["-M", "standard.cpp"], None),
         ("macro-include", ["-M", "-I", "user", "macro-include.c"], None),
+        ("has-include", ["-M", "-I", "../../../tests/cc", "../../../tests/cc/has_include.c"], None),
+        ("has-include-MM", ["-MM", "-I", "../../../tests/cc", "../../../tests/cc/has_include.c"], None),
+        ("has-include-skipped", ["-M", "has-include-skipped.c"], None),
+        ("has-include-generated", ["-M", "has-include.c"], None),
+        ("has-include-system-M", ["-M", "-isystem", "system", "has-include-system.c"], None),
+        ("has-include-system-MM", ["-MM", "-isystem", "system", "has-include-system.c"], None),
+        ("has-include-system-parent-M", ["-M", "-isystem", "system", "has-include-system-parent.c"], None),
+        ("has-include-system-parent-MM", ["-MM", "-isystem", "system", "has-include-system-parent.c"], None),
         ("multiple", ["-M", "plain.c", "main.c"], None),
         ("MF", ["-M", "-MF", "{kind}.d", "main.c"], "{kind}.d"),
         ("MF-joined", ["-M", "-MF{kind}.d", "main.c"], "{kind}.d"),

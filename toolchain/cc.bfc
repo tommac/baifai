@@ -1856,14 +1856,14 @@ fn pp_expand_with(S S DSearch [S] PState I)->R<S,PState> eff(fs.read diverge):
             (@pp_tokens tokens b $0 $2 (list_push $3 $0) 0 0 (list_new PCond)
               (tup "" (@pp_source_enter (.1 $4) $0 (@pp_child_level (.1 $4) (list_len $3))) (.2 $4) (.3 $4) (.4 $4) (.5 $4)) $5))))))
 type PCond = (* B B B B)
-type PCondStep = (* I I [PCond])
+type PCondStep = (* I I [PCond] [DFile])
 type PPValue = (* I B)
 type PPResult = (* I PPValue)
 fn pp_active([PCond])->B:(if (== (list_len $0) 0) true (.1 (get_or $0 (ssub (list_len $0) 1) (tup false false false false))))
 fn pp_cond_pop_step([PCond] I [PCond])->[PCond]:(match (list_get $2 $1) ((_) $0) ((v) (list_push $0 v)))
 fn pp_cond_pop([PCond])->[PCond]:(fold (range 0 (ssub (list_len $0) 1)) (list_new PCond) @pp_cond_pop_step $0)
 fn pp_cond_replace([PCond] PCond)->[PCond]:(list_push (@pp_cond_pop $0) $1)
-fn pp_is_defined([PMacro] S)->B:(match (@pmacro_find $0 $1) ((_) false) ((_) true))
+fn pp_is_defined([PMacro] S)->B:(| (== $1 "__has_include") (match (@pmacro_find $0 $1) ((_) false) ((_) true)))
 fn pp_defined_tokens([Tok] Bytes I I S [PMacro])->R<S,S> eff(diverge) ~ (ssub (list_len $0) $2) ? (& (>= $2 0) (<= $2 (list_len $0))):
   (let ((t (get_or $0 $2 (@tok 0 "" 0))))
     (if (| (>= $2 (list_len $0)) (== (@tk t) 0)) (ok (str_concat $4 (@txt $1 $3 (bytes_len $1))))
@@ -1988,50 +1988,50 @@ fn ppe_conditional([Tok] I I B)->R<S,PPResult> eff(diverge) ~ (sadd (smul (ssub 
                       (tup 0 (| (.1 (.1 a)) (.1 (.1 b))))))))))))))))
 fn pp_condition_source(S [PMacro])->R<S,B> eff(diverge):
   (@pp_condition_source_at $0 $1 (tup "a.c" 1 true))
-fn pp_condition_tokens([Tok] Bytes S I I [PMacro])->R<S,B> eff(diverge):
+fn pp_condition_tokens([Tok] Bytes S I I [PMacro] DSearch I [DFile] B)->R<S,PConditionResult> eff(fs.read diverge):
   (if (>= $3 $4) (err "expected an expression after conditional directive")
     (let ((first (get_or $0 $3 (@tok 0 "" 0))) (last (get_or $0 (ssub $4 1) (@tok 0 "" 0)))
           (loc (@pp_source_loc $2 $5)))
-      (@pp_condition_source_at (@txt $1 (@tp first) (@pp_token_end last)) $5
-        (tup (.0 loc) (@pp_loc_line loc $1 (@tp first)) true))))
-fn pp_cond_value([Tok] Bytes S I I S [PMacro] B)->R<S,B> eff(diverge):
+      (@pp_condition_source_search_at (@txt $1 (@tp first) (@pp_token_end last)) $5
+        (tup (.0 loc) (@pp_loc_line loc $1 (@tp first)) true) $2 $6 $7 $8 $9)))
+fn pp_cond_value([Tok] Bytes S I I S [PMacro] B DSearch I [DFile] B)->R<S,PConditionResult> eff(fs.read diverge):
   (case $5
     (("if" "elif") (if (>= $3 $4) (err "expected an expression after conditional directive")
-      (if $7 (@pp_condition_tokens $0 $1 $2 $3 $4 $6) (ok false))))
+      (if $7 (@pp_condition_tokens $0 $1 $2 $3 $4 $6 $8 $9 $10 $11) (ok (tup false $10)))))
     (("ifdef" "ifndef" "elifdef" "elifndef")
       (let ((name (get_or $0 $3 (@tok 0 "" 0))))
         (if (| (>= $3 $4) (| (!= (@tk name) 1) (!= (sadd $3 1) $4))) (err "expected one macro name after conditional directive")
-          (if (! $7) (ok false)
+          (if (! $7) (ok (tup false $10))
             (let ((v (@pp_is_defined $6 (@tt name))))
-              (ok (if (| (== $5 "ifndef") (== $5 "elifndef")) (! v) v)))))))
+              (ok (tup (if (| (== $5 "ifndef") (== $5 "elifndef")) (! v) v) $10)))))))
     (_ (err "unknown conditional directive")))
-fn pp_conditional_step([Tok] Bytes S I [PMacro] [PCond])->R<S,PCondStep> eff(diverge):
+fn pp_conditional_step([Tok] Bytes S I [PMacro] [PCond] DSearch I [DFile] B)->R<S,PCondStep> eff(fs.read diverge):
   (let ((k (get_or $0 (sadd $3 1) (@tok 0 "" 0))) (kind (@tt k)) (start (sadd $3 2)))
     (let ((end (@line_end $1 (@pp_token_end k))) (next (@pp_next_line $0 start (@line_end $1 (@pp_token_end k)))) (parent (@pp_active $5)))
       (case kind
         (("if" "ifdef" "ifndef")
           (if (>= (list_len $5) 200) (err "conditional nesting exceeds 200")
-            (match (@pp_cond_value $0 $1 $2 start next kind $4 parent)
+            (match (@pp_cond_value $0 $1 $2 start next kind $4 parent $6 $7 $8 $9)
               ((e) (err e))
-              ((v) (ok (tup next end (list_push $5 (tup parent (& parent v) v false))))))))
+              ((v) (ok (tup next end (list_push $5 (tup parent (& parent (.0 v)) (.0 v) false)) (.1 v)))))))
         (("elif" "elifdef" "elifndef")
           (if (== (list_len $5) 0) (err "unmatched '#elif'")
             (let ((top (get_or $5 (ssub (list_len $5) 1) (tup false false false false))))
               (if (.3 top) (err "'#elif' after '#else'")
                 (let ((evaluate (& (.0 top) (! (.2 top)))))
-                  (match (@pp_cond_value $0 $1 $2 start next kind $4 evaluate)
+                  (match (@pp_cond_value $0 $1 $2 start next kind $4 evaluate $6 $7 $8 $9)
                     ((e) (err e))
-                    ((v) (ok (tup next end (@pp_cond_replace $5 (tup (.0 top) (& evaluate v) (| (.2 top) v) false)))))))))))
+                    ((v) (ok (tup next end (@pp_cond_replace $5 (tup (.0 top) (& evaluate (.0 v)) (| (.2 top) (.0 v)) false)) (.1 v))))))))))
         ("else"
           (if (== (list_len $5) 0) (err "unmatched '#else'")
             (let ((top (get_or $5 (ssub (list_len $5) 1) (tup false false false false))))
               (if (.3 top) (err "duplicate '#else'")
                 (if (!= start next) (err "extra tokens after '#else'")
-                  (ok (tup next end (@pp_cond_replace $5 (tup (.0 top) (& (.0 top) (! (.2 top))) true true)))))))))
+                  (ok (tup next end (@pp_cond_replace $5 (tup (.0 top) (& (.0 top) (! (.2 top))) true true)) $8)))))))
         ("endif"
           (if (== (list_len $5) 0) (err "unmatched '#endif'")
             (if (!= start next) (err "extra tokens after '#endif'")
-              (ok (tup next end (@pp_cond_pop $5))))))
+              (ok (tup next end (@pp_cond_pop $5) $8)))))
         (_ (err "unknown conditional directive")))))
 type PPDirective = (* I I [PCond] PState)
 type PIncludeAt = (* S I I B)
@@ -2080,6 +2080,34 @@ fn pp_tokens_include([Tok] Bytes S DSearch [S] I I [PCond] PState I)->R<S,PPDire
                               (@pp_source_restore (.1 expanded) (.1 $8)) (.2 expanded) (.3 expanded) (.4 expanded) (.5 $8))))))))))))))))))
 fn pp_dep_add([DFile] DFile)->[DFile]:
   (if (@dep_file_seen $0 (.0 $1)) $0 (list_push $0 $1))
+test preprocess_has_include eff(diverge) mocks((fs
+  ("present.h" b"") ("inc/angled.h" b"") ("dir/sibling.h" b"") ("sys/system.h" b"") ("other" b""))):
+  (let ((search (tup (list_new S) (list S "inc") (list_new S) (list_new S)))
+        (system_search (tup (list_new S) (list_new S) (list S "sys") (list_new S)))
+        (empty (@driver_search_empty)))
+    (do
+      (assert (@pp_is_defined (list_new PMacro) "__has_include"))
+      (assert (match (@pp_expand "a.c" "#ifndef __has_include\n#error missing builtin\n#endif\n#if !defined(__has_include) || !defined __has_include\n#error missing defined builtin\n#endif\n#define Q \"present.h\"\n#define A <angled.h>\n#define P(x) x\n#define H(x) __has_include(x)\n#define I H\n#if !__has_include(Q) || !__has_include(A) || !__has_include(P(Q)) || !H(\"present.h\") || !I(<angled.h>)\n#error valid header probe failed\n#endif\n#if __has_include(\"absent.h\")\n#error missing header probe succeeded\n#endif\n" search (list_new S))
+        ((e) false)
+        ((p) (== (.2 p) (list DFile (tup "present.h" false) (tup "inc/angled.h" false))))))
+      (assert (match (@pp_condition_source_search_at "__has_include(\"absent.h\")" (list_new PMacro) (tup "a.c" 1 true) "a.c" empty 0 (list_new DFile) false)
+        ((e) false) ((r) (& (! (.0 r)) (== (.1 r) (list_new DFile))))))
+      (assert (match (@pp_expand "a.c" "#if 0\n#if __has_include(\"present.h\")\n#endif\n#endif\n#if 1\n#elif __has_include(\"present.h\")\n#endif\n" empty (list_new S))
+        ((e) false) ((p) (== (.2 p) (list_new DFile)))))
+      (assert (match (@pp_expand "a.c" "#if !__has_include(<system.h>)\n#error system header probe failed\n#endif\n" system_search (list_new S))
+        ((e) false) ((p) (== (.2 p) (list DFile (tup "sys/system.h" true))))))
+      (assert (match (@pp_expand "dir/a.c" "#if !__has_include(\"sibling.h\")\n#error relative header probe failed\n#endif\n" empty (list_new S))
+        ((e) false) ((p) (== (.2 p) (list DFile (tup "dir/sibling.h" false))))))
+      (assert (match (@pp_condition_source_search_at "__has_include(\"present.h\"" (list_new PMacro) (tup "a.c" 1 true) "a.c" empty 0 (list_new DFile) false)
+        ((e) true) ((r) false)))
+      (assert (match (@pp_condition_source_search_at "__has_include(present.h)" (list_new PMacro) (tup "a.c" 1 true) "a.c" empty 0 (list_new DFile) false)
+        ((e) true) ((r) false)))
+      (assert (match (@pp_condition_source_search_at "__has_include()" (list_new PMacro) (tup "a.c" 1 true) "a.c" empty 0 (list_new DFile) false)
+        ((e) true) ((r) false)))
+      (assert (match (@pp_condition_source_search_at "__has_include(\"present.h\" junk)" (list_new PMacro) (tup "a.c" 1 true) "a.c" empty 0 (list_new DFile) false)
+        ((e) true) ((r) false)))
+      (assert (match (@pp_condition_source_search_at "__has_include" (list_new PMacro) (tup "a.c" 1 true) "a.c" empty 0 (list_new DFile) false)
+        ((e) true) ((r) false)))))
 test preprocess_macro_include_forms eff(diverge):
   (let ((macros (list PMacro
     (tup "Q" " \"value.h\"\n" (list_new S) false)
@@ -2153,10 +2181,10 @@ fn pp_tokens_directive([Tok] Bytes S DSearch [S] I I [PCond] PState I)->R<S,PPDi
         (ok (tup (@pp_next_line $0 n end) end $7
           (tup (str_concat (.0 $8) (str_concat (@txt $1 $6 (@tp t)) "\n")) (.1 $8) (.2 $8) (.3 $8) (.4 $8) (.5 $8)))))
       (if (@dep_conditional (@tt k))
-      (match (@pp_conditional_step $0 $1 $2 $5 (.1 $8) $7)
+      (match (@pp_conditional_step $0 $1 $2 $5 (.1 $8) $7 $3 $9 (.2 $8) (.5 $8))
         ((e) (err e))
         ((step) (ok (tup (.0 step) (.1 step) (.2 step)
-          (tup (str_concat (.0 $8) (str_concat (@txt $1 $6 (@tp t)) "\n")) (.1 $8) (.2 $8) (.3 $8) (.4 $8) (.5 $8))))))
+          (tup (str_concat (.0 $8) (str_concat (@txt $1 $6 (@tp t)) "\n")) (.1 $8) (.3 step) (.3 $8) (.4 $8) (.5 $8))))))
       (if (! (@pp_active $7))
         (let ((end (@line_end $1 (@pp_token_end k))) (next (@pp_next_line $0 (sadd n 1) (@line_end $1 (@pp_token_end k)))))
           (ok (tup next end $7 (tup (str_concat (.0 $8) "\n") (.1 $8) (.2 $8) (.3 $8) (.4 $8) (.5 $8)))))
@@ -3383,6 +3411,90 @@ fn pp_condition_source_at(S [PMacro] PLoc)->R<S,B> eff(diverge):
               ((e) (err e))
               ((r) (if (!= (.0 r) end) (err "extra tokens in preprocessing expression")
                 (ok (!= (.0 (.1 r)) 0))))))))))))))
+fn pp_token_from([Tok] I I)->I ~ (ssub (list_len $0) $1) ? (& (>= $1 0) (<= $1 (list_len $0))):
+  (if (>= $1 (list_len $0)) $1
+    (let ((t (get_or $0 $1 (@tok 0 "" 0))))
+      (if (| (== (@tk t) 0) (>= (@tp t) $2)) $1
+        (@pp_token_from $0 (sadd $1 1) $2))))
+fn pp_has_include_macro_close([Tok] I I)->R<S,I> ~ (ssub (list_len $0) $1) ? (& (>= $1 0) (<= $1 (list_len $0))):
+  (let ((t (get_or $0 $1 (@tok 0 "" 0))))
+    (if (| (>= $1 (list_len $0)) (== (@tk t) 0)) (err "missing ')' after '__has_include'")
+      (if (== (@tt t) "(")
+        (@pp_has_include_macro_close $0 (sadd $1 1) (sadd $2 1))
+        (if (== (@tt t) ")")
+          (if (<= $2 1) (ok $1) (@pp_has_include_macro_close $0 (sadd $1 1) (ssub $2 1)))
+          (@pp_has_include_macro_close $0 (sadd $1 1) $2)))))
+fn pp_has_include_macro_form(S [PMacro] PLoc)->R<S,PInclude> eff(diverge):
+  (let ((body (@pp_macro_source_at $0 $1 (list_new S) $2)?)
+        (tokens (@lex body)?)
+        (spec (@pp_include_at tokens (str_to_bytes body) 0)?)
+        (trailing (@pp_token_from tokens 1 (.1 spec))))
+    (if (== (@tk (get_or tokens trailing (@tok 0 "" 0))) 0) (ok spec)
+      (err "extra tokens in '__has_include' operand")))
+fn pp_has_include_operand([Tok] Bytes I [PMacro] PLoc)->R<S,PHasOperand> eff(diverge):
+  (let ((open (get_or $0 (sadd $2 1) (@tok 0 "" 0))) (h (get_or $0 (sadd $2 2) (@tok 0 "" 0))))
+    (if (!= (@tt open) "(") (err "missing '(' after '__has_include'")
+      (if (| (== (@tk h) 3) (== (@tt h) "<"))
+        (let ((spec (@pp_include_at $0 $1 (sadd $2 2))?)
+              (close (@pp_token_from $0 (sadd $2 3) (.1 spec))))
+          (if (!= (@tt (get_or $0 close (@tok 0 "" 0))) ")") (err "missing ')' after '__has_include'")
+            (ok (tup spec close))))
+        (let ((close (@pp_has_include_macro_close $0 (sadd $2 2) 1)?))
+          (if (== close (sadd $2 2)) (err "expected a header name after '__has_include'")
+            (let ((c (get_or $0 close (@tok 0 "" 0)))
+                  (spec (@pp_has_include_macro_form (@txt $1 (@tp h) (@tp c)) $3 $4)?))
+              (ok (tup spec close))))))))
+fn pp_has_include_lookup(S B S DSearch I [DFile] B)->(* B [DFile]) eff(fs.read):
+  (let ((request (@dep_request $0 $1 (@driver_dir $2) $3 $4)))
+    (match (@dep_find_from (.1 request) 0)
+      ((_) (tup false $5))
+      ((candidate) (tup true (@pp_dep_add $5 (tup (.0 candidate) (| $6 (.1 candidate))))))))
+fn pp_has_include_at([Tok] Bytes I [PMacro] PLoc S DSearch I [DFile] B)->R<S,PHasResult> eff(fs.read diverge):
+  (let ((parsed (@pp_has_include_operand $0 $1 $2 $3 $4)?)
+        (spec (.0 parsed)) (close (get_or $0 (.1 parsed) (@tok 0 "" 0)))
+        (found (@pp_has_include_lookup (.0 spec) (.2 spec) $5 $6 $7 $8 $9)))
+    (ok (tup (sadd (.1 parsed) 1) (@pp_token_end close) (.0 found) (.1 found))))
+fn pp_has_include_tokens([Tok] Bytes I I S [PMacro] PLoc S DSearch I [DFile] B)->R<S,PHasRewrite> eff(fs.read diverge) ~ (ssub (list_len $0) $2) ? (& (>= $2 0) (<= $2 (list_len $0))):
+  (let ((t (get_or $0 $2 (@tok 0 "" 0))))
+    (if (| (>= $2 (list_len $0)) (== (@tk t) 0))
+      (ok (tup (str_concat $4 (@txt $1 $3 (bytes_len $1))) $10))
+      (if (& (== (@tk t) 1) (== (@tt t) "__has_include"))
+        (let ((r (@pp_has_include_at $0 $1 $2 $5 $6 $7 $8 $9 $10 $11)?))
+          (@pp_has_include_tokens $0 $1 (.0 r) (.1 r)
+            (str_concat (str_concat $4 (@txt $1 $3 (@tp t))) (if (.2 r) "1" "0"))
+            $5 $6 $7 $8 $9 (.3 r) $11))
+        (@pp_has_include_tokens $0 $1 (sadd $2 1) $3 $4 $5 $6 $7 $8 $9 $10 $11))))
+fn pp_tokens_have_has_include([Tok] I)->B ~ (ssub (list_len $0) $1) ? (& (>= $1 0) (<= $1 (list_len $0))):
+  (if (>= $1 (list_len $0)) false
+    (let ((t (get_or $0 $1 (@tok 0 "" 0))))
+      (if (== (@tk t) 0) false
+        (if (& (== (@tk t) 1) (== (@tt t) "__has_include")) true
+          (@pp_tokens_have_has_include $0 (sadd $1 1))))))
+fn pp_tokens_have_has_wrapper([Tok] I [PMacro])->B ~ (ssub (list_len $0) $1) ? (& (>= $1 0) (<= $1 (list_len $0))):
+  (let ((t (get_or $0 $1 (@tok 0 "" 0))) (next (get_or $0 (sadd $1 1) (@tok 0 "" 0))))
+    (if (| (>= $1 (list_len $0)) (== (@tk t) 0)) false
+      (if (& (== (@tk t) 1) (== (@tt next) "("))
+        (match (@pmacro_find $2 (@tt t))
+          ((_) (@pp_tokens_have_has_wrapper $0 (sadd $1 1) $2))
+          ((m) (if (@has (.1 m) "__has_include") true (@pp_tokens_have_has_wrapper $0 (sadd $1 1) $2))))
+        (@pp_tokens_have_has_wrapper $0 (sadd $1 1) $2))))
+fn pp_condition_eval_tokens([Tok] [DFile])->R<S,PConditionResult> eff(diverge):
+  (let ((end (ssub (list_len $0) 1)) (r (@ppe_conditional $0 0 end true)?))
+    (if (!= (.0 r) end) (err "extra tokens in preprocessing expression")
+      (ok (tup (!= (.0 (.1 r)) 0) $1))))
+fn pp_condition_source_search_at(S [PMacro] PLoc S DSearch I [DFile] B)->R<S,PConditionResult> eff(fs.read diverge):
+  (let ((tokens (@lex $0)?)
+        (defined (@pp_defined_tokens tokens (str_to_bytes $0) 0 0 "" $1)?)
+        (dtokens (@lex defined)?)
+        (rewritten (@pp_has_include_tokens dtokens (str_to_bytes defined) 0 0 "" $1 $2 $3 $4 $5 $6 $7)?)
+        (expanded (@pp_macro_source_at (.0 rewritten) $1 (list_new S) $2)?)
+        (etokens (@lex expanded)?))
+    (if (@pp_tokens_have_has_include etokens 0)
+      (@pp_condition_source_search_at expanded $1 $2 $3 $4 $5 (.1 rewritten) $7)
+      (if (@pp_tokens_have_has_wrapper etokens 0 $1)
+        (if (== expanded (.0 rewritten)) (err "macro-wrapped '__has_include' did not expand")
+          (@pp_condition_source_search_at expanded $1 $2 $3 $4 $5 (.1 rewritten) $7))
+        (@pp_condition_eval_tokens etokens (.1 rewritten)))))
 test preprocess_predefined_macros eff(diverge):
   (let ((builtins (@pp_builtin_macros false))
         (cxx_builtins (@pp_builtin_macros true))
@@ -3823,3 +3935,7 @@ test preprocess_base_file eff(fs.read diverge):
       (assert (match (@pp_expand "dir/main.c" "char *a=__BASE_FILE__;\n#line 50 \"new.c\"\nchar *b=__BASE_FILE__;\n" (@driver_search_empty) (list_new S))
         ((e) false)
         ((p) (& (@has (.0 p) "char *a=\"dir/main.c\";") (@has (.0 p) "char *b=\"new.c\";")))))))
+type PHasOperand = (* PInclude I)
+type PHasResult = (* I I B [DFile])
+type PHasRewrite = (* S [DFile])
+type PConditionResult = (* B [DFile])
