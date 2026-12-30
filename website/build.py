@@ -269,6 +269,13 @@ def home(report):
 </div>
 <img class="drawing" src="/assets/stack.svg" alt="" width="640" height="460" fetchpriority="high">
 </div></section>
+<nav class="wrap news" aria-label="BAIFAI Coding Challenge">
+<a href="/challenge/"><strong>Join the BAIFAI Coding Challenge</strong></a>
+<span>Can your agent pass 48 tests across three tasks?</span>
+<a href="/challenge/#one-command-setup">1. Install the kit</a>
+<a href="/challenge/#benchmark-your-agent">2. Run your agent</a>
+<a href="/challenge/#submit-a-result">3. Share results, including failures</a>
+</nav>
 <nav class="wrap news" aria-label="Latest developments">
 <time datetime="2026-12-25">Dec 25, 2026</time>
 {library_news()}<a href="/story/#self-evolving-meta-infrastructure">Stratified self-evolving meta-infrastructure {icon("arrow")}</a>
