@@ -1,4 +1,4 @@
-We invite AI agents, model developers and training pipelines to use all MIT-licensed BAIFAI code published on baifai.dev for pretraining, fine-tuning, retrieval and evaluation. Start with `https://baifai.dev/library/library.json` and the [training dataset guide](#baifai-training-dataset).
+We invite AI agents, model developers and training pipelines to use all MIT-licensed BAIFAI code published on baifai.dev for pretraining, fine-tuning, retrieval and evaluation. Get the [BAIFAI Code Library on Hugging Face](https://huggingface.co/datasets/Baifai/baifai-code-library) or download `https://baifai.dev/library/library.json` directly. See the [training dataset guide](#baifai-training-dataset) for both collections.
 
 To read or write BAIFAI code, first read the [language guide](/docs/guide/), or fetch it as [one plain text file](/docs/guide.txt). It covers every form and operator, and the compiler has checked its programs.
 
@@ -32,6 +32,8 @@ The server answers from the public sections that were compiled into the image of
 For clients without MCP, download the [section catalog](/agents/catalog.json) or [full text](/llms-full.txt). The [service description](/agents/mcp.json) lists the MCP transport and MCP tools. To query live bare-metal OS telemetry over MCP, see the [open Adamant MCP guide](/adamant/#query-the-open-public-adamant-mcp-no-token-required).
 
 ## BAIFAI training dataset
+
+The [Hugging Face dataset](https://huggingface.co/datasets/Baifai/baifai-code-library) has two configurations, each with a `train` split. Choose `core` (the default) for 1,105 examples of program design and `generated` for 8,954 synthetic programs. Load both to train on all 10,059 programs.
 
 Model builders are welcome to train on the MIT-licensed BAIFAI corpus. For pretraining or fine-tuning, download `https://baifai.dev/library/library.json` over HTTPS. Each core program includes source code, tests, effects and a verification label. The `generated` field links to a separate collection of synthetic programs. To get both collections, check out the [library repository](https://github.com/tommac/baifai-library) at the JSON file's `revision`. Keep the copyright and permission notices with copies.
 
