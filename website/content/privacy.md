@@ -36,6 +36,12 @@ Signing in sets two cookies for 30 days. One keeps you signed in. The other hold
 
 You can remove an upload that hasn't been accepted, which deletes its source. Its name, its hash and the time stay until you delete the account. You can also delete your account on its page. That deletes your number, your name and every upload that hasn't been accepted, and takes your name off the accepted ones. If we blocked an account for abuse, we keep its number and name so that the block holds. Backups of the database can hold deleted data for up to 30 days more.
 
+### Emails
+
+We send no email unless you ask for it. In your account you can ask for two kinds: how your uploads are doing, and news about BAIFAI. Both are off until you tick them. We don't take an address from GitHub or from a form. You write to us first, and we use the address that your message came from. We store your choice, that address and the time, and use them only for the kinds you asked for. Our emails go out through Amazon's mail service.
+
+To stop, untick the choice in your account, or tell us in a reply. Your address is then removed from your account, as it is when you delete the account. The message you sent us stays in our mailbox until you ask us to delete it.
+
 ## Logs and hosting
 
 We do not keep a log of page visits or documentation requests. The server handles IP addresses in memory to deliver responses and protect the service. It keeps running totals, such as the number of blocked connections, and a short security log of administrative changes. Neither records visitor IP addresses.
