@@ -14,6 +14,8 @@ VALID = [
     "control.c",
     "memory.c",
     "global.c",
+    "include_level.c",
+    "include_level.cpp",
     "logical.c",
     "macro.c",
     "line_splicing.c",
