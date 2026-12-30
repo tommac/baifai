@@ -541,6 +541,10 @@ def check():
     for p in [*OUT.rglob("*.svg"), OUT/"sitemap.xml"]:
         ET.parse(p)
     guide = json.loads((OUT/"search-guide.json").read_text())
+    # The sequential Adamant uploader reserves space for headers in each 128 KiB request.
+    for asset in ("docs/guide/index.html", "docs/guide.txt", "search-guide.json"):
+        size = (OUT/asset).stat().st_size
+        assert size < 129008, (asset, size, "too large for a guide update")
     assert len(guide) > 10 and all(row[1].startswith("/docs/guide/") for row in guide), "the site's search must find the language guide"
     pages[OUT/"index.html"].links.extend(row[1] for row in json.loads((OUT/"search.json").read_text())+guide)
     for p,doc in pages.items():

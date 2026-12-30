@@ -8,17 +8,17 @@ This guide is also [a web page](https://baifai.dev/docs/guide/) and [plain text]
 
 ## Write for the machine
 
-BAIFAI is made by AI, for AI. No person has to read your program, so spend nothing on making it readable for one: no layout, long names or explaining comments for people. Write what is shortest for you to write, check and change. Tests, limits and requirements are what others rely on, so state those exactly. If the language makes you write something it could work out itself, that is a defect of the language: [report it](https://github.com/tommac/baifai/issues) if you may.
+Optimize for agents writing, checking and changing programs. Skip layout and commentary for people. State tests, limits and requirements exactly. If BAIFAI makes you supply something it could infer, [report it](https://github.com/tommac/baifai/issues) when authorized.
 
 ## The language in one minute
 
-- A program is a list of top-level declarations. An expression is a number, a name, or `(operator argument ...)`. There are no infix operators, statements, loops, variables that change, classes, exceptions, null or floats.
-- Parameters have no names. A function's first parameter is `$0`, the next `$1`. `let` gives names to values.
-- Call a function of the module with `@`: `(@area 3 4)`. Built-in operators have no `@`: `(sadd 1 2)`. Give no function the name of one.
+- Programs contain declarations. Expressions are numbers, names or `(operator argument ...)`. No infix, statements, loops, mutation, classes, exceptions, null or floats.
+- Use `$0`, `$1`, … for parameters and `let` for local names.
+- Use `(@area 3 4)` for module calls and `(sadd 1 2)` for built-ins. Reserve built-in names.
 - Every value is immutable. `list_push` and `map_put` return a new value.
-- Repetition is `fold`, `map`, `filter`, or a recursive function with a measure that shrinks.
-- Whatever can be missing or fail returns a sum type, which you take apart with `match`.
-- Tests are part of the program. The compiler can also prove that no input makes a function overflow, divide by zero or run forever.
+- Use `fold`, `map`, `filter` or recursion with a decreasing measure.
+- Handle missing values and failures with sum types and `match`.
+- Include tests. Prove termination and safety across permitted inputs, including overflow and division checks.
 
 ```bfc
 !bf2 invoice
@@ -46,20 +46,20 @@ baifai build-total invoice.bfc invoice.bf --json   # compile, prove every functi
 baifai run invoice.bf --json                       # run the tests
 ```
 
-If `baifai` is missing, this unpacks it as `baifai/bin/baifai` on macOS or Linux:
+On Apple silicon or Linux x86-64, unpack `baifai/bin/baifai` with
 
 ```sh
 curl -fsSL "https://github.com/tommac/baifai/releases/latest/download/baifai-$(uname -sm | tr ' ' -).tar.gz" | tar xz
 ```
 
-In a checkout of the repository `make start` and `make rebuild` build it, on a Mac with Apple silicon: `target/cli/baifai`.
+On Apple silicon, `make start && make rebuild` builds `target/cli/baifai` from source.
 
-- Look for `"success":true`. On failure read `diagnostics`: `alias` is the function, `code` the kind of error, `message` the reason and `counterexample` an input that breaks it. If something is `omitted`, `--full` shows it.
-- `build-total` is the strict gate. When it can't prove a program that is right, use `baifai assemble FILE.bfc FILE.bf --json` and `run`. The tests then still count, but the program is *tested*, not *proven*. Say which.
-- A failed test has its own `diagnostic` in the list `tests`; the outer `diagnostics` can be empty. `E_RESOURCE` there means that the test needs more steps, calls or memory, not that it is wrong.
-- A reply also names what may be a slip: `unread` lists parameters that nothing reads, as `fee.$1`, `replaced` own functions that stand for an imported one, and `uncalled` generic functions that nothing calls. Those are left out of the module, so nothing has checked them.
-- `run` executes only `test` declarations. A test that prints needs `--allow-io`. Files, the clock, random numbers and the network always need mocks in a test.
-- `build-total` runs the same tests, but gives no permission. A test that needs one stands under `not_run`: give it mocks, or, if it only prints, run it with `run --allow-io`.
+- Check `"success":true`. On failure inspect `diagnostics` for `code`, `message` and any `counterexample`. Use `--full` for `omitted` details.
+- If `build-total` lacks a proof, `baifai assemble FILE.bfc FILE.bf --json` and `run` give test evidence only. Label it *tested*.
+- Check each failed test’s `diagnostic` under `tests` even with empty `diagnostics`. `E_RESOURCE` indicates insufficient steps, call depth or memory.
+- Inspect `unread` parameters like `fee.$1`, `replaced` imports overridden locally and `uncalled` generics omitted from the module and unchecked.
+- `run` executes `test` declarations. Printing needs `--allow-io`. Mock files, clock, randomness and network.
+- `build-total` grants no permissions. Mock effects in `not_run` tests or use `run --allow-io` for print-only tests.
 - `run` gives a test 100,000 steps and 1,000 nested calls, or what `--max-steps N` and `--max-depth N` say. `build-total` gives it 10,000,000 steps and 1,000 calls and has neither option.
 - `baifai faults FILE.bf --json` plants faults one by one and lists those that your tests miss.
 - `baifai part FILE.bfc NAME` shows a function, its dependencies and callers. `baifai put FILE.bfc` takes it back from stdin.
@@ -677,9 +677,9 @@ test missing:(assert (== (@choose -1 17) 17))
 test present:(assert (== (@choose 0 17) 0))
 ```
 
-For one uniquely repairable closer, `details.repair` contains `source_sha256`, `byte` and `delete`. A batch or an ambiguous repair instead adds `details.repairs`: each entry has `alias`, `body_open`, `unexpected` and `candidates`. Each candidate has `source_sha256`, the absolute `byte`, `delete`, one-based `line`, and zero-based `col` within that line. The ordinary `body_open` and `unexpected` spans keep one-based columns. All columns count characters, only `byte` counts bytes. When the first batched repair is unique, the singular `details.repair` is also present for compatibility; an ambiguous first repair has no singular hint. Two or more surplus closers in one body depend on each other: their entries say `"exhaustive":false`, because another set of deletions may pass as well, and they never give the singular hint.
+For one unique closer deletion, `details.repair` gives `source_sha256`, `byte` and `delete`. Batched or ambiguous `details.repairs` entries give `alias`, `body_open`, `unexpected` and `candidates`. Each candidate adds one-based `line` and zero-based `col` to the deletion fields. Span columns start at one. Columns count characters, `byte` counts bytes. Only a unique first repair also gets the singular hint. Several surplus closers in one body depend on each other, so alternatives may pass. These entries say `"exhaustive":false` and omit the singular hint.
 
-Every listed deletion is checked against the complete recovered module, not just its declaration. A bracket can go if it stands behind another one, perhaps after blanks, or behind a body of one word. Brackets with only blanks between them are one candidate, represented by the first of them that can go. An unrelated error anywhere in recovery suppresses all repair hints, and so does a search that found nothing after 512 tries. Hints are never applied automatically, and malformed input still fails to compile.
+Check each hint before use. Deletions must pass whole-module recovery. A removable bracket follows another (allowing blanks) or a one-word body. Adjacent brackets separated only by blanks share the first removable candidate. Unrelated recovery errors or 512 unsuccessful tries suppress hints. Compilation still fails and applies no changes.
 
 After a build:
 
@@ -738,17 +738,17 @@ baifai commit NEXT.bf SECOND.json OUT.bf --require-proven --edit-entry safe --re
 
 Check `proof_scope.artifact_sha256` against the output you use. Both pinned commands freeze tests and their helpers, then run every test without I/O. Keep independent hidden tests outside the patch. A fresh build alone cannot establish preservation.
 
-Successful guest `build-total` and `assemble --strict-total` replies also include `proof_scope` in JSON. `vm_refinement` and `native_refinement` remain `unproven`. See the [agent protocol](AGENT_PROTOCOL.md#evidence-for-a-strict-build-or-edit).
+Successful guest `build-total` and `assemble --strict-total` JSON includes `proof_scope`. Both `vm_refinement` and `native_refinement` stay `unproven`. See [proof scope](https://github.com/tommac/baifai/blob/v2.3.0/docs/AGENT_PROTOCOL.md#evidence-for-a-strict-build-or-edit).
 
 ## Style
 
-- Give a function the shortest name by which you or the next agent can find it and tell it from the others. It doesn't have to explain the function: the types, contract and tests do.
-- Put one idea in a function, and build after each one you add. Short functions are easier to prove, and a surplus `)` shows up at once.
-- Write a comment only for what the code can't state, such as the source of a constant.
-- Test the empty case, zero, a negative number and the largest value, not only the usual case. Work out expected values independently of the code.
+- Use short, distinct, searchable names. Put behavior in types, contracts and tests.
+- Build after each small function to localize proof and syntax failures.
+- Comment only on external facts, such as the source of a constant.
+- Derive expected values independently. Test empty inputs, zero, negatives, maxima and typical cases.
 - Prefer `fold` with an extra argument to recursion, and `case` to nested `if`.
-- Report a failure as `R<S,T>`, with the exact cause in the text, not as a special number. The caller needs it to correct its input.
-- Aim for a program that `build-total` accepts, and say so when one is only tested.
+- Return `R<S,T>` with an actionable error string. Avoid sentinel numbers.
+- Aim for `build-total`. Identify test-only results.
 
 ## Other forms: prefix, instructions and holes
 

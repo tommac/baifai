@@ -108,6 +108,11 @@ def codes(result):
 def check():
     text = GUIDE.read_text()
     problems, shown, passed, unproven, refused, tests = [], set(), 0, 0, 0, 0
+    # The download contains GUIDE.md alone. The site also serves it outside the source tree.
+    prose = re.sub(r"^```[^\n]*\n.*?^```$", "", text, flags=re.M | re.S)
+    for target in re.findall(r"\]\(([^)\s]+\.md(?:#[^\s)]*)?)\)", prose):
+        if not target.startswith("https://"):
+            problems.append(f"the standalone guide needs an absolute link for {target}")
     with tempfile.TemporaryDirectory() as folder, ThreadPoolExecutor(4) as pool:
         first = {}
         for line, kind, code, source in blocks(text):
