@@ -22,6 +22,7 @@ VALID = [
     "line_marker.c",
     "line_marker_flags.c",
     "line_marker_system.c",
+    "line_marker_extern_c.c",
     "null_directive.c",
     "string.c",
     "overload.cpp",
@@ -307,6 +308,14 @@ def main():
         '# 1 "outer.h" 1 3\n#include "value.h"\n'
         '# 2 "inner.h" 1\n#include "after.h"\n'
         '# 3 "outer.h" 2 3\n# 4 "primary.c" 2\n')
+    (dep_dir / "line-marker-extern.c").write_text(
+        '# 1 "outer.h" 1 3 4\n#include "value.h"\n'
+        '# 2 "primary.c" 2 3 4\n')
+    (dep_dir / "line-marker-no-file.c").write_text(
+        '# 1 "outer.h" 1 3 4\n# 2\n#include "value.h"\n'
+        '# 3 "primary.c" 2\n')
+    (dep_dir / "line-marker-renamed-user.c").write_text(
+        '# 1 "outer.h" 1 3 4\n# 2 "user.h"\n#include "value.h"\n')
     for name in ("standard.c", "standard.cpp"):
         (dep_dir / name).write_text('#include "standard-branch.h"\nint main(){return STANDARD_VALUE;}\n')
     (dep_dir / "standard-branch.h").write_text(
@@ -364,6 +373,12 @@ def main():
         ("conditional", ["-M", "conditional.c"], None),
         ("line-marker-system-M", ["-M", "line-marker-system.c"], None),
         ("line-marker-system-MM", ["-MM", "line-marker-system.c"], None),
+        ("line-marker-extern-M", ["-M", "line-marker-extern.c"], None),
+        ("line-marker-extern-MM", ["-MM", "line-marker-extern.c"], None),
+        ("line-marker-no-file-M", ["-M", "line-marker-no-file.c"], None),
+        ("line-marker-no-file-MM", ["-MM", "line-marker-no-file.c"], None),
+        ("line-marker-renamed-user-M", ["-M", "line-marker-renamed-user.c"], None),
+        ("line-marker-renamed-user-MM", ["-MM", "line-marker-renamed-user.c"], None),
         ("standard-c", ["-M", "standard.c"], None),
         ("standard-c++", ["-M", "standard.cpp"], None),
         ("macro-include", ["-M", "-I", "user", "macro-include.c"], None),
