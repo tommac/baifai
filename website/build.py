@@ -102,7 +102,7 @@ PAGES = {
     "benchmarks": ("Benchmarks", "Compare code reading, writing, execution time and memory across five languages."),
     "reports": ("Evolution reports", "Track compiler size, agent token costs and independent verification across BAIFAI releases."),
     "research": ("Research", "Read the language paper, reproduce the demonstration and cite BAIFAI."),
-    "privacy": ("Privacy", "What baifai.dev and its public MCP documentation server process, and what they do not keep."),
+    "privacy": ("Privacy", "What baifai.dev, its public MCP documentation server and its accounts process, and what they do not keep."),
 }
 SAMPLES = {
     "hello": ("Hello, BAIFAI", "Hello, BAIFAI", "The hello world program: define a greeting and print it from a test. The function takes a string, and the test asks for permission to print the result."),

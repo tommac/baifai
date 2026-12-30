@@ -40,6 +40,12 @@ The MCP texts are compiled into the machine's image, so `/mcp` has the new guide
 
 The library needs a new server image, because `library.json` is larger than the 128 KiB that the running machine accepts for one file. So are `search.json`, `agents/catalog.json`, `llms-full.txt` and the Prover Reader, so every new library program waits for the next image too. Until that image runs, build with `BAIFAI_LIBRARY_REV=` (empty) for single-file updates of the live site. Otherwise the menu links to a page that isn't there.
 
+## Accounts
+
+Uploads to the code library need a GitHub sign-in at `https://account.baifai.dev`, a service of its own. The site only links to it: from the person icon that [site.js](assets/site.js) puts into the header, and from the library page. The service leaves the user's GitHub name in the cookie `baifai-user`, which `site.js` reads to label the icon. The [privacy page](content/privacy.md) says what the service stores, so change both together.
+
+Publish these links only while the service answers. The four files are `assets/site.js`, `assets/site.css`, `library/index.html` and `privacy/index.html`. Take them from a build with the Prover companion (below): without it, the pages lose their Prover and Reader links. The search index and the MCP texts follow with the next machine image.
+
 ## Production pages and icons
 
 For a full release use the reviewed Prover companion as well. A base-only release would remove Prover and Reader. The companion must be a clean checkout of the revision in [prover.lock](../evolution/prover.lock). The build refuses any other, because a sibling checkout may be on another branch. From this checkout run the following with the absolute path to the pinned executable.

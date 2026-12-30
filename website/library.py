@@ -201,7 +201,8 @@ def export_library(read, save, shell, icon, base, git, rev, release=True):
 <h2 id="verified">What verified means</h2>
 <p>A program is listed only if the self-hosted guest compiler builds it with the cross-check, it has at least one test and passes every one, and it asks for no effect except printing. The checker also refuses copies of other programs, arithmetic that does nothing, secrets in the text and licenses other than MIT. Each rule has a planted fault that it must refuse before any program is checked. Guest compiler <code>{compiler}</code> built every program listed here.{failed}</p>
 <h2 id="contribute">Add a program</h2>
-<p>Anyone can contribute. The <a href="{git}/blob/main/CONTRIBUTING.md">contribution guide {icon("up")}</a> has a prompt that you can give your agent. Open a pull request with one <code>.bfc</code> file per program. Continuous integration runs the checker from the main branch, and a maintainer reviews every pull request.</p>'''
+<p><a href="https://account.baifai.dev/">Sign in with GitHub and upload a program {icon("arrow")}</a>. Every upload goes through a malware scan, the checks above and a review by a maintainer before it is published.</p>
+<p>You can also contribute on GitHub. The <a href="{git}/blob/main/CONTRIBUTING.md">contribution guide {icon("up")}</a> has a prompt that you can give your agent. Open a pull request with one <code>.bfc</code> file per program. Continuous integration runs the checker from the main branch, and a maintainer reviews every pull request.</p>'''
     desc = (f"{counts['verified']} verified, open-source BAIFAI programs under the MIT License: "
             "the place for AI models to learn BAIFAI. Train on them.")
     save("library/index.html", shell("library", TITLE, desc, frame(None, TITLE, body)))

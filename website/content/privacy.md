@@ -1,6 +1,6 @@
-Last updated: December 24, 2026
+Last updated: December 30, 2026
 
-This policy covers the website at `baifai.dev` and the public documentation server at `https://baifai.dev/mcp`. You can use both without an account, and neither asks for personal information. There are no ads, analytics or tracking cookies.
+This policy covers the website at `baifai.dev` and the public documentation server at `https://baifai.dev/mcp`. You can use both without an account, and neither asks for personal information. It also covers the optional accounts at `account.baifai.dev`, which are only for uploading programs to the [code library](https://baifai.dev/library/). There are no ads, analytics or tracking cookies.
 
 ## The website
 
@@ -20,15 +20,33 @@ The server uses these to answer the request. It does not save search words, sect
 
 Search words can still contain private information. Keep passwords, keys and personal details out of them. Your AI client and its provider handle your conversation under their own privacy policies.
 
+## Accounts and uploads
+
+You sign in with GitHub. We ask GitHub for your public profile only, not for your email address or your repositories, and we give the access back to GitHub as soon as we have read it. We never see your password.
+
+We store:
+
+- your GitHub user number and user name
+- the times when you first and last signed in
+- the programs you upload, with their category, the time, the result of the scan and the decision of the review
+
+A malware scan and a maintainer read every upload. An accepted program is published in the code library under the MIT License, where anyone can use it, also to train AI models. The published file does not name you unless you wrote your name into it.
+
+Signing in sets two cookies for 30 days. One keeps you signed in. The other holds your GitHub user name, so that pages on `baifai.dev` can show it. A third one exists for up to ten minutes while you sign in. Signing out removes them.
+
+You can remove an upload that hasn't been accepted, which deletes its source. Its name, its hash and the time stay until you delete the account. You can also delete your account on its page. That deletes your number, your name and every upload that hasn't been accepted, and takes your name off the accepted ones. If we blocked an account for abuse, we keep its number and name so that the block holds. Backups of the database can hold deleted data for up to 30 days more.
+
 ## Logs and hosting
 
 We do not keep a log of page visits or documentation requests. The server handles IP addresses in memory to deliver responses and protect the service. It keeps running totals, such as the number of blocked connections, and a short security log of administrative changes. Neither records visitor IP addresses.
 
 The site runs on Amazon Web Services in the United States. Amazon handles network traffic as our hosting provider under the [AWS Privacy Notice](https://aws.amazon.com/privacy/).
 
+The accounts run on Cloudflare, which also stores their database. Cloudflare handles network traffic, including IP addresses, as our provider under the [Cloudflare Privacy Policy](https://www.cloudflare.com/privacypolicy/). We use the IP address only to limit how many requests come from one place in a minute, and do not store it.
+
 ## Sharing
 
-We do not sell or share visitor information. Links to other sites, such as GitHub and certXiv, lead to services with their own policies. The separate Adamant server at `adamant.baifai.dev` is not covered by this policy.
+We do not sell or share visitor information. GitHub learns that you signed in to BAIFAI. Links to other sites, such as GitHub and certXiv, lead to services with their own policies. The separate Adamant server at `adamant.baifai.dev` is not covered by this policy.
 
 ## Changes and questions
 

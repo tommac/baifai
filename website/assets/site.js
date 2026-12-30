@@ -15,6 +15,18 @@ theme.onclick = () => {
 };
 updateTheme();
 
+// Accounts are a service of their own. It leaves the signed-in name, and nothing else, in a cookie that this page can read.
+const user = document.cookie.match(/(?:^|; )baifai-user=([\w-]{1,64})(?:;|$)/)?.[1];
+const account = document.createElement('a');
+account.id = 'account';
+account.href = 'https://account.baifai.dev/';
+account.innerHTML = '<svg aria-hidden="true" class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><path d="M16 8a4 4 0 1 1-8 0 4 4 0 0 1 8 0ZM4 21q0-7 8-7t8 7"/></svg>';
+// The menu leaves no room for words here: the label says who is signed in, and the icon is then green.
+account.classList.toggle('signed-in', !!user);
+account.title = user ? 'Your programs, signed in as ' + user : 'Sign in with GitHub';
+account.setAttribute('aria-label', account.title);
+theme.before(account);
+
 const menu = $('#menu');
 function toggleMenu(on) {
   menu.setAttribute('aria-expanded', String(on));
