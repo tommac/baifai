@@ -93,6 +93,7 @@ PAGES = {
     "docs/verification": ("Verification", "Prove a contract or find an input that breaks it."),
     "docs/binary": ("Binary format", "The .bf container, section layout and node identities."),
     "docs/protocol": ("CLI and agent protocol", "Inspect programs, apply patches and evaluate changes."),
+    "challenge": ("BAIFAI Coding Challenge", "Fine-tune a model, benchmark your agent and submit reproducible results."),
     "agents": ("For agents", "Search BAIFAI documentation with Model Context Protocol (MCP), fetch citable sections and make a guarded edit."),
     "docs/versioning": ("Versioning", f"BAIFAI {VERSION} compatibility and format versions."),
     "adamant": ("Adamant", "Experimental bare-metal ARM64 cloud operating system for AI agents on AWS Graviton. Its decisions are written in BAIFAI, the rest in ARM64 assembly."),

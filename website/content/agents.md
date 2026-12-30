@@ -33,6 +33,8 @@ For clients without MCP, download the [section catalog](/agents/catalog.json) or
 
 ## BAIFAI training dataset
 
+[Try the BAIFAI Coding Challenge](/challenge/) for a fine-tuning notebook, practice tasks and the public leaderboard.
+
 The [Hugging Face dataset](https://huggingface.co/datasets/Baifai/baifai-code-library) has two configurations, each with a `train` split. Choose `core` (the default) for 1,105 examples of program design and `generated` for 8,954 synthetic programs. Load both to train on all 10,059 programs.
 
 Model builders are welcome to train on the MIT-licensed BAIFAI corpus. For pretraining or fine-tuning, download `https://baifai.dev/library/library.json` over HTTPS. Each core program includes source code, tests, effects and a verification label. The `generated` field links to a separate collection of synthetic programs. To get both collections, check out the [library repository](https://github.com/tommac/baifai-library) at the JSON file's `revision`. Keep the copyright and permission notices with copies.
