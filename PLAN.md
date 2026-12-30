@@ -125,6 +125,17 @@ Keep the phase hold below. Each product starts with its own measured need, a con
 | Parley and MCP | Freeze the tool and resource inventory per endpoint, including version, permitted effects and authentication boundary. | Replay initialization, list, search and fetch, stale revisions and refused writes. Require full approval and artifact identity before exposing a command that edits. |
 | bfz | Replay the strict codec counterexamples separately from file tests. Compare every tuned kernel with the plain implementation. | Preserve all round trips and damaged-stream controls. Establish entry reachability for every counterexample. Report peak memory, size and time by file class with a frozen comparison. |
 
+### Dependencies between Adamant and BAIFAI
+
+Use [separate language and OS decisions](docs/EVOLUTION.md#adamant-and-the-language). The phase hold below applies. Use prior operating systems, including Plan 9, as sources of experiments. Linux compatibility and human readability carry zero weight. Keep the path to a self-hosted build open.
+
+| Dependency | Evidence that would justify adoption |
+|---|---|
+| Persistent tasks, handoff and restoration | Replay revoked parents, obsolete assignments, pending orders and restored snapshots against the original external authority. No child can amplify a grant. Repeated calls conserve the budget. |
+| Native Parley requests | Revisit the unsigned BFC-NATIVE-BYTES-019 request. Compare the AArch64 service and hosted replies byte for byte on the original non-storage workload. Exhaust a bounded request arena, require a typed error and a working next request, then verify unchanged memory use across 10,000 requests. |
+| Review of private trials | Exercise BFC-REVIEW-FIELDS-001 on the exact trial and artifact. Reject a swapped evidence kind or a stale trial before evaluation. Recheck affected dependencies before adoption. |
+| Building and distributing software | Rebuild the isolated guest and OS twice. Compare one node with three on the same workload. Record a synthetic endurance run separately from the public unattended job in 5.5. |
+
 ### Training and adoption
 
 - Pin a downloadable core with license, exact toolchain, expected results, machine-readable proof scope and reproducible examples. Track generated programs separately. Deduplicate by source, structure and transformation family before splitting. Keep blind tasks and their siblings out of training.

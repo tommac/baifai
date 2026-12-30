@@ -134,6 +134,17 @@ Run `make evolution-report` on committed code to save a dated snapshot for the s
 
 For each server iteration add an entry whose name begins with `Web ` to [the ledger](../evolution/ledger) and an entry to [web_feedback.json](../evolution/web_feedback.json). Leave the test and rejection lists empty for proposals. To land a feature, implement it, register the integrated name in the clustering engine, add named guest tests to [server.bfc](../baifaiWbServer/server.bfc) and negative fixtures in [check_build.py](../evolution/check_build.py), then mark its row implemented. Every rebuild requires matching records, strict proofs, the current guest digest, host agreement, named passing tests and the expected rejection of negative fixtures. The local report records the program ID, the tested status and the exact failure codes. Unimplemented suggestions stay visible with no vote or signing authority. This process leaves the signed backlog and population intact.
 
+## Adamant and the language
+
+The OS in the [local product ledger](../evolution/products/ledger.json) is the Raspberry Pi experiment. Keep its results separate from Adamant. Start an Adamant review with its actual revision, [feedback](https://github.com/tommac/adamant/blob/f47e3954adcd6d4936b05d659a726e73d7e1712e/evolution/feedback.json), authority rules and workload. Reconcile aliases by the full acceptance test. Never resolve two different needs just because their numbers coincide. A proposal, trial or plan grants no authority.
+
+Use these criteria when a language change is offered to Adamant.
+
+1. **Measure the need.** Record at most three active needs for the trial, with harm, units, bound, noise and a replay against the last admitted version. Address harm first. Freeze the original controls before the change. Pin the [product policy](../evolution/policies/product_step.bfc) by content. Judge one change at a time. Require checks to pass, all floors to hold, no other measured regression and a gain strictly above both 1% and measured noise. Improvement below the requested bound leaves the need open.
+2. **Decide in BAIFAI.** Give the need the same ID in Adamant's feedback and the [unsigned language ledger](../evolution/ledger). Preserve the prior revision, counterexample, external authority, allowed effects and budgets. Supply the compiler and artifact digests, tested semantics, proof scope and limits of the result. No unsigned entry can admit a change to the signed population.
+3. **Decide again in Adamant.** Independently replay the original workload with that guest build and exact candidate bytes. Reject missing, reused, stale or incompatible evidence. Demonstrate conserved budgets over retries and restores, denied stale grants, storage recovery, state identity and rollback. Keep failed trials and predecessors. A failed replay keeps the OS need open with the counterexample, even if BAIFAI accepted the change.
+4. **Obtain separate authority to operate.** An OS acceptance cannot promote a machine by itself. Preserve the prior image and tested state until the operator approves the exact transition. Record host, emulator, cloud guest and physical target results separately. A hardware claim needs the named hardware.
+
 ## Evolve the OS, web server and database
 
 The products evolve the way the language should: measure, change one thing, compare with the version in use, keep or reject. [The product ledger](../evolution/products/ledger.json) holds what each one needs, how it is measured and every version judged so far. It is separate from the language proposals above and carries no vote.
@@ -154,7 +165,7 @@ python3 evolution/products/run.py os --judge idle-services --note "What changed"
 
 1. **A need is a number.** It names a metric, the value required, why that value, and the evidence. A need closes only when a measurement reaches its bound. Editing text cannot close it.
 2. **Three open needs per product.** Close or drop one before adding another. The one that does most harm comes first: lost data, then what a user notices, then cost.
-3. **One change at a time.** `--judge` runs the product's checks, measures again and asks [the BAIFAI policy](../evolution/policies/product_step.bfc). It rejects failed checks, a broken floor, any other metric that got worse, and a gain under 1% or within the noise. Rejected attempts stay in the ledger and the admitted version does not move.
+3. **One change at a time.** `--judge` runs the product's checks, measures again and asks [the BAIFAI policy](../evolution/policies/product_step.bfc). It rejects failed checks, a broken floor, any other metric that got worse, and a gain at or below 1% or within the noise. Rejected attempts stay in the ledger and the admitted version does not move.
 4. **A need can wait for the language.** It names a proposal that is already recorded. The run lists those proposals, so language work can start with the ones a product is waiting for.
 
 Guest instruction counts are exact and are checked on every rebuild. Timings are compared only on the same kind of machine and carry a noise limit taken from repeated runs. The fixed workloads in `evolution/products/` must not change together with the product they measure. An admission is a local record. It does not deploy, sign or publish anything.

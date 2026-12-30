@@ -5371,14 +5371,41 @@ fn adt_finish_outer_pre_exits([(* I I)] I (* B Opd) AdtBuilder)->(* B AdtBuilder
             (@adt_finish_outer_pre_exits $0 (+ $1 1) $2 ab1))
           (let ((ab1 (@adt_set_term $3 lsb (tup 0 (.1 nd) (list Edge) ""))))
             (@adt_finish_outer_pre_exits $0 (+ $1 1) $2 ab1))))))
+; A literal branch with two empty arms passing identical operands to the same successor.
+; Keep the original block, including all effects and arithmetic that produced its condition.
+fn adt_literal_forward(Blk [Blk])->Blk:
+  (let ((term (.5 $0)) (cond (.1 term)) (edges (.2 term)))
+    (if (| (!= (.0 term) 2) (| (!= (list_len edges) 2) (& (!= cond (tup 1 0)) (!= cond (tup 1 1))))) $0
+      (let ((et (get_or edges 0 (tup 0 (list Opd))))
+            (ef (get_or edges 1 (tup 0 (list Opd))))
+            (a (get_or $1 (.0 et) (@default_blk)))
+            (b (get_or $1 (.0 ef) (@default_blk))))
+        (if (| (| (!= (list_len (.1 et)) 0) (!= (list_len (.1 ef)) 0))
+               (| (!= a b) (| (!= (list_len (.0 a)) 0) (| (!= (list_len (.4 a)) 0)
+                  (| (!= (.0 (.5 a)) 1) (!= (list_len (.2 (.5 a))) 1)))))) $0
+          (tup (.0 $0) (.1 $0) (.2 $0) (.3 $0) (.4 $0)
+            (tup 1 (tup 0 0) (list Edge (if (== (.1 cond) 1) et ef)) (.3 term)))))))
 
-; Lowers the body from block $4 and checks the postcondition at every return.
+; Lower the original body first. Preserve every path check, including the block budget.
+; For direct safety proofs of call-free effect bodies, avoid duplicating effect answers
+; in the matrix. Keep induction, diagnostic replay and the choice of solver unchanged.
 fn adt_body_and_post(ModRec NodeRec [I] AdtBuilder I)->(* B AdtBuilder):
   (if (== (.0 (.9 $1)) false) (tup false $3)
     (let ((c (.12 $3))
           (ab (@adt_with_contracts $3 (tup (.0 c) (.1 c) (.2 c) (.3 c) (.4 c) (.0 $1) (.6 c))))
-          (br (@adt_lower_region_from 500000 $0 ab (.1 (.9 $1)) 0 0 $4 $2 (tup false 0) (list I) (map_new I I) 0)))
-      (tup (.0 br) (.2 br))))
+          (body (.1 (.9 $1)))
+          (br (@adt_lower_region_from 500000 $0 ab body 0 0 $4 $2 (tup false 0) (list I) (map_new I I) 0))
+          (full (.2 br)))
+      (if (| (! (.0 br)) (| (.0 c) (| (!= (.6 c) "") (== (.4 $1) 0)))) (tup (.0 br) full)
+        (if (| (.0 (.6 $1)) (| (.0 (.7 $1)) (.0 (.8 $1)))) (tup true full)
+          (if (| (@blks_check_inside body 0) (@blks_call_kind body 0 0 2)) (tup true full)
+            (let ((view (map body @adt_literal_forward body)))
+              (if (== view body) (tup true full)
+                (let ((r (@adt_lower_region_from 500000 $0 ab view 0 0 $4 $2 (tup false 0) (list I) (map_new I I) 0)))
+                  (if (! (.0 r)) (tup true full)
+                    (let ((join (>= (@region_branch_splits_loop (.3 full) 0 0) 9))
+                          (still (>= (@region_branch_splits_loop (.3 (.2 r)) 0 0) 9)))
+                      (tup true (if (== join still) (.2 r) full))))))))))))
 
 ; The function under proof with its precondition and, if it has one, a name for its measure on entry.
 ; The precondition holds here. Its calls and those of the body share their results.

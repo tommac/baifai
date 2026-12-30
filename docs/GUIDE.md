@@ -144,7 +144,7 @@ test literals:(do
 | Form | Meaning |
 |---|---|
 | `(let ((a e1) (b e2)) body)` | Names, in order: `e2` can use `a`. Mind the double parenthesis. |
-| `(if c a b)` | Always three arguments. Only the chosen branch runs. |
+| `(if c a b)` | Always three arguments. Only the chosen branch runs. Effect proofs may share identical empty branches of a literal condition after checking the original path budget. |
 | `(sel c a b)` | The same choice, but both values are computed. |
 | `(case x (1 a) ((2 3) b) (_ c))` | Choice by integer or string literals. The last arm must be `_`. |
 | `(match x (pattern body) ...)` | One arm for every variant of a sum. |
