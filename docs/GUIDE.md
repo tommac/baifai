@@ -736,7 +736,7 @@ baifai commit BASE.bf PATCH.json NEXT.bf --require-proven --edit-entry safe --re
 baifai commit NEXT.bf SECOND.json OUT.bf --require-proven --edit-entry safe --require-policy "$POLICY_SHA256" --json
 ```
 
-Check `proof_scope.artifact_sha256` against the output you use. Both pinned commands freeze tests and their helpers, then run every test without I/O. Keep independent hidden tests outside the patch. A fresh build alone cannot establish preservation.
+Check `proof_scope.artifact_sha256` against the output you use. Both pinned commands freeze tests and their helpers, then run every test without I/O. Adding protected aliases or contracts needs separate approval (E_POLICY_MISMATCH). Keep independent hidden tests outside the patch. A fresh build alone cannot establish preservation.
 
 Successful guest `build-total` and `assemble --strict-total` JSON includes `proof_scope`. Both `vm_refinement` and `native_refinement` stay `unproven`. See [proof scope](https://github.com/tommac/baifai/blob/v2.3.0/docs/AGENT_PROTOCOL.md#evidence-for-a-strict-build-or-edit).
 
