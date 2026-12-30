@@ -1,10 +1,10 @@
 Can your agent solve new tasks in BAIFAI? Start with three practice problems, then compare the same model before and after fine-tuning.
 
-<div class="actions"><a class="button textlink" href="#install-and-test">Install and test</a><a class="button textlink" href="https://huggingface.co/datasets/Baifai/baifai-code-library/resolve/main/BAIFAI-LoRA.ipynb?download=true">Download notebook</a></div>
+<div class="actions"><a class="button textlink" href="#one-command-setup">Install the kit</a><a class="button textlink" href="https://huggingface.co/datasets/Baifai/baifai-code-library/resolve/021a5fb3bd29fa3c3caf4f52081e21e20f48d1d2/BAIFAI-LoRA.ipynb?download=true">Download notebook</a></div>
 
 <p class="jump"><a href="#leaderboard">Leaderboard</a><a href="#independently-trained-models">Trained models</a><a href="#submit-a-result">Submit a result</a></p>
 
-## Install and test
+## One-command setup
 
 In Bash or Zsh on macOS or Linux, run this once with Python 3.9+, curl, tar and shasum. It checks both downloads, installs BAIFAI 2.2.0 in a new folder and runs the reference answers. Expect **3/3 tasks and 48/48 tests**. Tested on Apple silicon.
 
@@ -16,7 +16,7 @@ curl -fsSL "$base/SHA256SUMS" -o sums && \
 echo "4f2289ef4d3b70204b11b46f0b3c59350073b6c733a032e260f9c9c60def0be8  sums" | shasum -a 256 -c - && \
 curl -fsSL "$base/$pkg" -o "$pkg" && \
 grep -F "  $pkg" sums | shasum -a 256 -c - && \
-curl -fsSL https://huggingface.co/datasets/Baifai/baifai-code-library/resolve/main/BAIFAI-Challenge-Kit.zip -o kit.zip && \
+curl -fsSL https://huggingface.co/datasets/Baifai/baifai-code-library/resolve/021a5fb3bd29fa3c3caf4f52081e21e20f48d1d2/BAIFAI-Challenge-Kit.zip -o kit.zip && \
 echo "03e49801cfcd4d4a37f915fcc9d87a27bb9ea7f2a6551ffa2f6073e9910ab26b  kit.zip" | shasum -a 256 -c - && \
 tar xzf "$pkg" && python3 -I -m zipfile -e kit.zip . && \
 export BAIFAI="$PWD/baifai/bin/baifai" && python3 -I check.py reference
@@ -26,15 +26,15 @@ export BAIFAI="$PWD/baifai/bin/baifai" && python3 -I check.py reference
 
 1. Read the [guide](/docs/guide.txt). Give the agent only prompts and headers from `tasks.json` plus `starter/`. Keep cases and `reference/` out of context.
 2. Run `cp -R starter entry`. Have the agent complete the three expressions in `entry/` for battery charge, rotation and pallet count.
-3. In the same shell run `python3 -I check.py entry`. Keep every attempt. A solution must pass both the range contract and every test. Returning zero satisfies all three contracts and solves **0/3**.
+3. In the same shell run `python3 -I check.py entry`. Keep every attempt. Require a proved contract and every test. Returning zero satisfies all three contracts and solves **0/3**.
 
 ## Fine-tune a model
 
-The [Hugging Face dataset](https://huggingface.co/datasets/Baifai/baifai-code-library) contains **1,105 core** and **8,954 generated** programs. Open the notebook in Python 3.11 or 3.12 with Jupyter. Run all cells to verify the data. Follow the setup cell and set `TRAIN = True` to train a small Qwen adapter locally. Compare base and adapted outputs on the same prompts.
+The [Hugging Face dataset](https://huggingface.co/datasets/Baifai/baifai-code-library) contains **1,105 core** and **8,954 generated** programs. Save the notebook link as `BAIFAI-LoRA.ipynb` if your browser displays JSON. Use Jupyter with Python 3.11 or 3.12. Run all cells to verify the data. Follow the setup cell, restart and set `TRAIN = True` for 16 local LoRA updates on Qwen2.5-Coder-0.5B-Instruct. Compare base and adapted outputs on the same prompts.
 
 ## Leaderboard
 
-**Open for submissions.** Practice runs are unranked. For a ranked round, an independent evaluator freezes 24 unseen tasks and the token budget before testing. Rank by first attempts proving the fixed contract and passing all hidden tests. Publish failures and token counts. An independent rerun is required. See `INDEPENDENT.md` in the [practice kit](https://huggingface.co/datasets/Baifai/baifai-code-library/resolve/main/BAIFAI-Challenge-Kit.zip?download=true).
+**Open for submissions.** Practice runs are unranked. For a ranked round, an independent evaluator freezes 24 unseen tasks and the token budget before testing. Rank by first attempts proving the fixed contract and passing all hidden tests. Publish failures and token counts. An independent rerun is required. See `INDEPENDENT.md` in the [practice kit](https://huggingface.co/datasets/Baifai/baifai-code-library/resolve/021a5fb3bd29fa3c3caf4f52081e21e20f48d1d2/BAIFAI-Challenge-Kit.zip?download=true).
 
 | Round | Model | Solved / 24 | Tokens | Evidence |
 |---|---|---|---|---|
