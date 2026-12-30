@@ -24,6 +24,7 @@ The cost is the provider's whole bill for all attempts, divided by the finished 
 - Every step leaves its entry in the [ledger](evolution/ITERATIONS.md), a file of its own in [evolution/ledger](evolution/ledger), and changes the [guide](docs/GUIDE.md) in the same commit.
 - Trials, reference programs and rivals' programs stay outside this repository.
 - Each toolchain file has one owner at a time. The core compiler is changed only for the faults of 0.4.
+- Follow [the verification plan](docs/VERIFICATION.md) within these phases. The operator sets the requirements before editing. A change cannot count as a success by dropping one. Keep compiler, interpreter and native evidence separate.
 
 ## Phase 0: nothing false, nothing lost
 
@@ -36,6 +37,8 @@ Each fault is first stored as a control that fails, then repaired.
 - [x] **0.5 A release with all of this.** Release 2.2.0 (`f703ab5`) has 0.1 to 0.4. The library's proofs ran again with both commands, the one written in BAIFAI and the one in Rust: `1,105` programs, `1,000` of them proven, and the `8,954` generated ones, all proven. All program ids stay the same: the downloads of 2.0.1, 2.1.0 and 2.2.0 for Macs with Apple silicon give the ids that the library's commit `cfab56e` records.
 
 ## Phase 1: a gate, and four cheap tests
+
+As part of 1.1, `silent-check` runs `make guarantees` and `make guarantees-faults` on the rebuilt command. The library gate also runs `make guarantees-coverage`. Keep refusals, replay counterexamples and check the exact artifact named by each successful strict build. The local mutation and recovery tests leave the independent fault trial, release rollback and interpreter proof open.
 
 - [ ] **1.1 One gate before GitHub's `main`, and a way back.** It checks the ids and proofs of the whole library, every proof control, every stored right program with its answers, every stored refusal, and both native backends. Each short-form program says which version of the meaning it was written for, or is of the first one, and a compiler refuses any other than its own; when a stored program that ran gives something else, the gate passes only with a new number or as a repair of a wrong answer. `make gate` runs all of this side by side and leaves a receipt for the tree, a hook refuses a push to `main` without one, and GitHub builds the command for Linux on Linux and replays the written-down sessions there. *Done when* 30 faults of ten kinds, planted by someone else, never reach `main`, and one planted bad change has been undone.
 - [ ] **1.2 A trial bench that can't fool us.** The agent reaches only its own provider. Tasks, models, runs and the way of averaging are fixed by hash before the first run. Hidden tests notice at least 90% of the planted faults that change an answer. *Done when* Python against Python gives an interval that contains 1 and is no wider than 4% either way, and a probe finds no hidden test, key or network.
@@ -56,6 +59,8 @@ Each fault is first stored as a control that fails, then repaired.
 - [ ] **2.5 Measure, then let strangers measure.** We stop after two rounds that miss the goal, or if programs still take more than twice Go's time by then.
 
 ## Phase 3: the cheapest proven programs
+
+Under 3.1 and 3.2, prove two separate results. Show that the independent checker is sound, and show that the interpreter implements the semantics it checks. The [division model test](tests/guarantee_model.py) connects the exact body to a Lean result. Next connect the actual loader and interpreter transitions, then the compiler's byte encoders. Count an entry only when its entire path meets the [acceptance tests](docs/VERIFICATION.md).
 
 - [ ] **3.1 The small checker decides, and Lean proves it right.** It shares no code with today's verifiers, which only propose. *Done when* Lean accepts, for the very program that decides, that what it accepts never crashes and always ends. We stop adding rules at 2,000 lines, and it never gets a search.
 - [ ] **3.2 Contracts in the short form, and a prover that can do them.** Someone else's contract lies in a file that the agent can't change, and its id is part of the verdict. *Done when* at least 80 of 100 true contracts pass without a helper condition, and none of 100 false ones. An extension that doesn't unlock at least three is dropped.

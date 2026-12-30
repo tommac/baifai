@@ -1,6 +1,6 @@
 # How to read and write BAIFAI code
 
-Learn BAIFAI here if you are an AI that has to read or write BAIFAI code and has never seen it. This guide has the complete syntax of the compact source language, `.bfc`: every form, type and operator, with example programs. The part up to "Repetition" is enough to code most programs. The rest is reference.
+BAIFAI 2.3.0 compact syntax (`.bfc`) covers every form, type and operator. Read through "Repetition" for most programs.
 
 Every `bfc` and `bfp` block below is a whole program that you can copy. `make guide` proves each one and runs its tests. A block marked `refuse` must be refused with the code it names, and one marked `tested` runs correctly but can't be proven yet.
 
@@ -62,8 +62,8 @@ In a checkout of the repository `make start` and `make rebuild` build it, on a M
 - `build-total` runs the same tests, but gives no permission. A test that needs one stands under `not_run`: give it mocks, or, if it only prints, run it with `run --allow-io`.
 - `run` gives a test 100,000 steps and 1,000 nested calls, or what `--max-steps N` and `--max-depth N` say. `build-total` gives it 10,000,000 steps and 1,000 calls and has neither option.
 - `baifai faults FILE.bf --json` plants faults one by one and lists those that your tests miss.
-- `baifai part FILE.bfc NAME` shows a function, what it uses and who uses it. `baifai put FILE.bfc` takes it back from stdin. 2.2.0: Apple silicon only.
-- `baifai guide FILE.bfc [NAME ...]` shows only what of this guide the file or those functions need, `baifai guide WORD` all it says about an operator. Not in 2.2.0.
+- `baifai part FILE.bfc NAME` shows a function, its dependencies and callers. `baifai put FILE.bfc` takes it back from stdin.
+- `baifai guide FILE.bfc [NAME ...]` selects guidance for a file or functions. `baifai guide WORD` looks up an operator.
 
 ## Declarations: functions, types and tests
 
@@ -372,7 +372,7 @@ fn root(I)->I ? (>= $0 0):$0
 fn caller(I)->I:(@root $0)
 ```
 
-A postcondition can be any `B` over the arguments and the result, also over a sum: `! (match $ret ((_) true) ((v) (>= v 0)))`. It states *what* is guaranteed. A proof without one shows only that the function never traps and always ends, not that its answer is right. Keep the tests.
+A postcondition is a `B` over inputs and result, even a sum, as in `! (match $ret ((_) true) ((v) (>= v 0)))`. Without one the proof covers termination and safety only. Keep the tests.
 
 **Contracts of a fold.** The precondition of a step has to hold for `init`, at position 0, and again after every step. It can't ask anything of the element, except over `Bytes`, where the gate knows 0 to 255; then it can't ask anything of the accumulator as well. In a `foldi` it can name the position, which bounds what is counted or found:
 
@@ -383,7 +383,7 @@ fn count([I] I)->I ! (& (>= $ret 0) (<= $ret (list_len $0))):(foldi $0 0 @above 
 test two:(assert (== (@count (list I 5 1 7) 3) 2))
 ```
 
-**When the gate says `E_TOTAL_UNPROVEN` or takes minutes,** do what `details.fix` says: the prover has tried what follows `proven with`. Otherwise, in this order:
+**On `E_TOTAL_UNPROVEN` or slow proofs,** preserve required inputs and results. The prover tried fixes marked `proven with`. Check the behavior.
 
 1. Where a test or precondition limits the operands, write `+ - * / %`, such as `(- n 2)` below: `sadd`, `ssub`, `smul`, `sdiv_or` and `clamp` expand into branches, and the prover follows at most 512 paths.
 2. Move other arithmetic into helpers of one line, such as `fn plus(I I)->I:(sadd $0 $1)`. The gate accepts a function of any length at once if it has no arithmetic except `w+ w- w*` and bits, no contract, effect or recursion, and calls only proven functions without a precondition.
@@ -656,12 +656,26 @@ test large:(do
 | `E_DIVERGE` | recursion without `~` |
 | `E_EFFECT` | an effect is missing in `eff(...)`, of the function or of the test. `the step of 'fold' has to be without effects`: write the loop as a function that calls itself. |
 | `E_COUNTEREXAMPLE` | `build-total` found an input that breaks the function. `underlying_code` says how, for example `E_OVERFLOW`, `E_DIV_ZERO`, `E_PRECONDITION`, `E_POSTCONDITION` or `E_DEC_NOT_DECREASING`. With `E_PRECONDITION`, `alias` is the function that has the precondition, `message` names the caller that breaks it, and `counterexample` is the input of the first function in `witness.call_stack`. |
-| `E_TOTAL_UNPROVEN` | no proof and no counterexample. Do what `details.fix` says, or see "Arithmetic and proofs". |
+| `E_TOTAL_UNPROVEN` | no proof and no counterexample. Check the suggested repair against the requirement. See "Arithmetic and proofs". |
+| `E_TOTAL_UNPROVEN_EFFECT_FN` | The proof for an effectful function is incomplete. Check the exact guard before the call. For a divisor required to be nonzero, `(if (!= $0 0) (@per $0) 0)` guards the call directly. Use the fallback required by the contract. |
+| `E_CHANGED_GOAL` | A strict guest commit changed a protected definition. Restore the base requirement and its dependencies for the named `alias`, then change the implementation. |
+| `E_BASE_MISMATCH`, `E_POLICY_MISMATCH` | The base bytes or requirements differ from the operator's pin. Retrieve the approved input or policy from outside the edit. |
+| `E_CHANGED_TESTS` | Restore the approved tests, names and helpers. Only direct test calls to the chosen entry follow its new implementation. |
+| `E_POLICY_ENTRY`, `E_POLICY_EFFECT` | The selected entry must have a postcondition. This policy version accepts only pure modules. |
 | `E_TEST_ASSERT` | a test failed; `witness.operands` has both sides |
 | `E_RESOURCE` | too many steps or nested calls, a text over 256 MiB, or half of the computer's memory or 8,192 MiB: `BAIFAI_MAX_MEMORY=N` |
 | `E_INTERNAL` `E_ASSEMBLER` | the compiler failed, not your program |
 | `E_MODULE_SIZE` | a type over 16,384 parts, as by `(tup v v)` 14 times: use a list |
 | `E_PRECONDITION` in a test | the test calls a function with a value that its `?` forbids |
+
+For a conditional result, the guest verifier can carry `==` and `!=` on an integer parameter and a literal or another parameter into the result check. Swapping operands is safe. A join keeps only shared facts. With 256 boolean facts already stored, new comparison keys are skipped. A missing fact can leave the result unproven. Keep the original contract.
+
+```bfc
+!bf2 sentinel
+fn choose(I I)->I ! (== $ret (if (== $0 -1) $1 $0)):(if (!= -1 $0) $0 $1)
+test missing:(assert (== (@choose -1 17) 17))
+test present:(assert (== (@choose 0 17) 0))
+```
 
 For one uniquely repairable closer, `details.repair` contains `source_sha256`, `byte` and `delete`. A batch or an ambiguous repair instead adds `details.repairs`: each entry has `alias`, `body_open`, `unexpected` and `candidates`. Each candidate has `source_sha256`, the absolute `byte`, `delete`, one-based `line`, and zero-based `col` within that line. The ordinary `body_open` and `unexpected` spans keep one-based columns. All columns count characters, only `byte` counts bytes. When the first batched repair is unique, the singular `details.repair` is also present for compatibility; an ambiguous first repair has no singular hint. Two or more surplus closers in one body depend on each other: their entries say `"exhaustive":false`, because another set of deletions may pass as well, and they never give the singular hint.
 
@@ -694,6 +708,37 @@ fn first([I])->I:(list_get $0 0)
 !bf2 operator_as_function
 fn total([I])->I:(fold $0 0 sadd)
 ```
+
+**Keep the requirement when editing.** This contract requires the fallback on every zero divisor. The other answers are outside the result contract, even if the tests check some of them.
+
+```bfc
+!bf2 guarded
+fn safe(I I I)->I ! (| (!= $1 0) (== $ret $2)):(sdiv_or $0 $1 $2)
+test zero:(assert (== (@safe 9 0 42) 42))
+```
+
+To require the exact quotient too, specify both exceptional cases and the ordinary result. The guest prover can carry an equality across a return for a checked arithmetic operation on the same ordered arguments and literals. Each occurrence must be safe.
+
+```bfc
+!bf2 exact_division
+fn safe(I I I)->I
+  ! (== $ret (if (== $1 0) $2
+      (if (== $1 -1) (if (== $0 -9223372036854775808) $2 (- 0 $0)) (/ $0 $1))))
+  :(sdiv_or $0 $1 $2)
+test negative:(assert (== (@safe -7 3 42) -2))
+test overflow:(assert (== (@safe -9223372036854775808 -1 42) 42))
+```
+
+The guest command protects named functions with contracts or holes under `commit --require-proven`. It refuses changes to signatures, effects, preconditions, postconditions and contract dependencies, even equivalent rewrites. To protect a pure module against a substituted base, the operator supplies the SHA-256 of the approved file. Retain the returned `proof_scope.policy_sha256` outside the workspace for subsequent edits.
+
+```sh
+baifai commit BASE.bf PATCH.json NEXT.bf --require-proven --edit-entry safe --require-base "$APPROVED_SHA256" --json
+baifai commit NEXT.bf SECOND.json OUT.bf --require-proven --edit-entry safe --require-policy "$POLICY_SHA256" --json
+```
+
+Check `proof_scope.artifact_sha256` against the output you use. Both pinned commands freeze tests and their helpers, then run every test without I/O. Keep independent hidden tests outside the patch. A fresh build alone cannot establish preservation.
+
+Successful guest `build-total` and `assemble --strict-total` replies also include `proof_scope` in JSON. `vm_refinement` and `native_refinement` remain `unproven`. See the [agent protocol](AGENT_PROTOCOL.md#evidence-for-a-strict-build-or-edit).
 
 ## Style
 

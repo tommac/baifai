@@ -206,6 +206,21 @@ $(CLI)/2/driver.bf: $(CLI)/2/driver.bfc $(CLI_PARTS:%=$(CLI)/2/%.bf)
 $(CLI)/1/baifai $(CLI)/2/baifai: %/baifai: %/driver.bf $(CLI_BACKEND) $(CLI_RUNTIME)
 	$(CLI_BACKEND) $(CLI_MAY) $< $(CLI_RUNTIME) $@.new && chmod +x $@.new && mv $@.new $@
 
+.PHONY: guarantees guarantees-replay guarantees-faults guarantees-coverage guarantees-model guarantees-trial
+silent-check: guarantees guarantees-faults
+guarantees guarantees-replay: $(CLI)/baifai $(OUT)/rebuilt.bf
+	@$(PYTHON) -B tests/guarantees.py $(CLI)/baifai $(OUT)/rebuilt.bf $(if $(filter guarantees-replay,$@),--replay)
+guarantees-faults: $(CLI)/baifai $(OUT)/rebuilt.bf
+	@$(PYTHON) -B tests/guarantee_faults.py $(CLI)/baifai $(OUT)/rebuilt.bf
+guarantees-coverage: $(CLI)/baifai $(OUT)/rebuilt.bf
+	@$(PYTHON) -B tests/guarantee_coverage.py $(CLI)/baifai $(OUT)/rebuilt.bf
+guarantees-trial: $(CLI)/baifai $(OUT)/rebuilt.bf
+	@$(PYTHON) -B tests/guarantee_trial.py $(CLI)/baifai $(OUT)/rebuilt.bf
+# This development model has a separate source pin from the released Prover.
+BAIFAI_MODEL ?= ../BAIFAIProver
+guarantees-model: $(CLI)/baifai $(OUT)/rebuilt.bf
+	@$(PYTHON) -B tests/guarantee_model.py $(CLI)/baifai $(OUT)/rebuilt.bf "$(BAIFAI_MODEL)"
+
 # What the command answers when something is wrong: the cases of tests/replies.txt, then random values and damaged files. The test program links the
 # parts of the command that make its replies. Then faults planted in a copy of the repository, which `evolve quarantine` has to find,
 # and programs that a build must not start from.

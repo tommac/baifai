@@ -28,6 +28,16 @@ Since nobody reads the code, the checker is its only reader. These three hold wh
 
 People say what the work is for, what it may do and what it may cost. They never have to approve code by reading it.
 
+## Guarantees survive edits
+
+An agent can replace an implementation. Only the operator can change what must hold. Keep the starting requirements outside the proposed edit, including the allowed inputs, required results, definitions they depend on, permitted actions and limits. A proof of a weaker requirement cannot discharge the original one. Keep the original tests and judge changes to requirements separately.
+
+For every required entry point, the agent should be able to ask what still holds, what was lost and which input or missing proof explains the loss. A repair must preserve the requirement. One confirmed false acceptance blocks release. Keep the smallest failing example in the gate.
+
+Every claim has a boundary. Distinguish a test, a bounded check, a proof of a contract, validation of one translation and a proof about execution on a particular runtime. State the artifacts and assumptions. Recheck evidence after changes to anything it depends on. An unknown result cannot satisfy a required guarantee.
+
+The [verification plan](VERIFICATION.md) records what the command enforces today and what remains to be proved.
+
 ## What everything else is judged by
 
 1. **Cost per finished task, on hard tasks.** Count every token: learning, reading, failed attempts and repairs. The [plan](../PLAN.md) sets the targets.

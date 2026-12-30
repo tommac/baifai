@@ -105,6 +105,9 @@ def library(program, record=False):
     print(f"{program}: {len(rows)} programs, {sum(row.endswith(' proven') for row in rows.values())} proven, {len(differ)} other than recorded")
     for path in differ[:20]: print("  ", path, "| recorded:", old.get(path), "| now:", rows.get(path))
     if done.returncode or differ or not rows: sys.exit(1)
+    if not record and (ROOT / program).resolve() == (ROOT / FREE).resolve():
+        subprocess.run([sys.executable, "-B", "tests/guarantee_coverage.py", FREE, GUEST],
+                       cwd=ROOT, check=True)
 
 
 def container():

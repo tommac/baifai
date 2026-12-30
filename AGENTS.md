@@ -9,6 +9,9 @@
 - When the language gets in your way, that is a defect in the language. Record it instead of only working around it.
 - Don't move towards [Rattle](docs/CHARTER.md#how-baifai-differs-from-rattle), a Rust-like verified language. The charter says where BAIFAI differs and has to win.
 - Nobody reads the code, so the checker must never be wrong. True claims, permission from outside and limits over time are not traded for anything.
+- **Preserve the operator's requirements across edits.** Start from a trusted base. Never make an edit pass by narrowing inputs, weakening a result, changing a requirement through its helpers or tests, or increasing permissions or limits. A changed requirement needs a separate operator decision.
+- For an operator-controlled pure edit, require the [external pin](docs/AGENT_PROTOCOL.md#pin-a-requirement-outside-the-workspace) and compare the returned policy and artifact digests. Never take a new pin from a candidate or fall back to an unpinned edit after a refusal.
+- **Name the boundary of every proof.** Say which property, bytes, semantics, runtime and assumptions it covers. Missing, stale or incompatible evidence grants nothing. Keep a failing control for each lost guarantee and run `make guarantees` for changes to verification, editing or execution. Follow the [verification plan](docs/VERIFICATION.md).
 
 The [charter](docs/CHARTER.md) has the reasons.
 

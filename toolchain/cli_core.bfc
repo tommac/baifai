@@ -3692,7 +3692,14 @@ fn promise_step ((* {S S} {S S}) S (* CoreMod (* [I] [JsonNode]))) -> (* {S S} {
     ((_) $0)
     ((node)
       (if (!= (.2 node) 0) $0
-        (let ((text (.0 (@declared node (.0 $2) (.1 $2))))
+        ; Tests can follow a name to a new implementation. A call in a contract defines the requirement itself.
+        ; Empty names render direct calls by id. Bind self calls and numbered peers to their actual group as well.
+        (let ((decl (.0 (@declared node (@with_names (.0 $2) (map_new S Y)) (.1 $2))))
+              (ctx (tup (.0 node) (.6 node)))
+              (deps (@collect_opt_reg_deps (@collect_opt_reg_deps (map_new Y B) (.8 node) ctx) (.9 node) ctx))
+              (text (if (== (map_len deps) 0) decl
+                      (@join_texts (list S decl "\n" (@join_texts (fold (map_keys deps) (list S) @bytes_to_hex_list_step))
+                                         "\n" (@join_texts (fold (.6 node) (list S) @bytes_to_hex_list_step))))))
               (goal (| (@node_has_holes node) (| (@region_is_there (.8 node)) (@region_is_there (.9 node))))))
           (tup (if goal (map_put (.0 $0) $1 text) (.0 $0)) (map_put (.1 $0) $1 text))))))
 
@@ -3718,6 +3725,31 @@ fn promises_bf (Bytes (+ U {S Y})) -> (R S (* S {S S} {S S} I {S Y})) =
         (goals (fold (map_keys (.3 cm)) (tup (map_new S S) (map_new S S)) @promise_step at)))
     (ok (tup (fold (map_keys tests) "" @counted_text_step tests) (.0 goals) (.1 goals)
              (fold (map_keys (.2 cm)) 0 @count_fn_step (.2 cm)) all)))
+; Only the chosen entry may be rebound in a test. Keep every other
+; call by content id, including a helper with a friendly alias.
+fn policy_named_test (S S (* CoreMod (* [I] [JsonNode])) {S Y}) -> S =
+  (match (map_get (.2 (.0 $2)) (get_or $3 $1 b""))
+    ((_) $0)
+    ((node)
+      (if (!= (.2 node) 1) $0
+        (@join_texts (list S $0 (@json_quote_str $1) " " (.1 (@declared node (.0 $2) (.1 $2))) "\n")))))
+fn policy_effect (B Y {Y Node}) -> B =
+  (match (map_get $2 $1) ((_) true) ((node) (| $0 (!= (.5 node) 0))))
+fn policy_tests_bf (Bytes S) -> (R S S) =
+  (let ((m (@decode_and_check_full $0)?)
+        (all (.3 (.0 m)))
+        (nodes (.2 (.0 m)))
+        (id (get_or all $1 b""))
+        (entry (match (map_get nodes id)
+                 ((_) false) ((n) (& (== (.2 n) 0) (@region_is_there (.9 n)))))))
+    (if (! entry) (err (R S S) "E_POLICY_ENTRY: edit-entry must name a function with a postcondition")
+      (if (fold (map_keys nodes) false @policy_effect nodes)
+        (err (R S S) "E_POLICY_EFFECT: this policy only accepts pure modules")
+        (let ((cm (@with_names (.0 m) (map_put (map_new S Y) $1 id)))
+              (at (tup cm (@types_to_jnodes (list_new JsonNode) (.1 cm))))
+              (tests (fold (map_keys nodes) (map_new S I) @count_text_step at))
+              (names (fold (map_keys all) "" @policy_named_test at all)))
+          (ok (R S S) (@join_texts (list S names "\n" (fold (map_keys tests) "" @counted_text_step tests))))))))
 
 ; the names that the operation $1 gives to functions with a measure
 fn measured_names_step ([S] I [JsonNode]) -> [S] =

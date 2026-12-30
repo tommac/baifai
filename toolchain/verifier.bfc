@@ -2226,6 +2226,24 @@ fn dbm_mark_unsat(Dbm)->Dbm:
 
 fn dbm_set_bool(Dbm SymVar B)->Dbm:
   (tup (.0 $0) (.1 $0) (.2 $0) (map_put (.3 $0) $1 $2) (.4 $0) (.5 $0) (.6 $0) (.7 $0))
+; Only immutable inputs survive a change of region. Boolean facts 84 and 85
+; name equality, irrespective of operand order or which branch established it.
+; The join already intersects facts. At capacity forget a new fact, never a path.
+fn dbm_note_eq(Dbm Opd Opd B)->Dbm:
+  (let ((a (.0 $1)) (b (.0 $2)) (x (.1 $1)) (y (.1 $2))
+        (k (if (& (== a 3) (== b 2)) (tup 84 x y)
+             (if (& (== a 2) (== b 3)) (tup 84 y x)
+               (if (& (== a 3) (== b 3))
+                 (if (<= x y) (tup 85 x y) (tup 85 y x))
+                 (tup 0 0 0))))))
+    (if (== (.0 k) 0) $0
+      (match (map_get (.3 $0) k)
+        ((_) (if (< (map_len (.3 $0)) 256) (@dbm_set_bool $0 k $3) $0))
+        ((known) (if (== known $3) $0 (@dbm_mark_unsat $0))))))
+fn dbm_copy_eq(Dbm SymVar {SymVar B})->Dbm:
+  (if (| (== (.0 $1) 84) (== (.0 $1) 85))
+    (match (map_get $2 $1) ((_) $0) ((known) (@dbm_set_bool $0 $1 known)))
+    $0)
 
 fn dbm_set_nonzero(Dbm SymVar)->Dbm:
   (tup (.0 $0) (.1 $0) (.2 $0) (.3 $0) (map_put (.4 $0) $1 true) (.5 $0) (.6 $0) (.7 $0))
@@ -2719,23 +2737,24 @@ fn apply_cond_rec(Dbm Opd B {I (* I Inst)} I I)->Dbm ~ (* 2 (clamp (- 4096 $5) 0
                                           (@dbm_constrain_diff (.3 oa) (.1 ob) (.2 ob) (.1 oa) (.2 oa) (@i128_zero))
                                           (.3 oa)))
                                       (if (| (& (== op 32) $2) (& (== op 33) (== $2 false)))
-                                        (let ((oa (@dbm_operand_var st1 a db))
+                                        (let ((oa (@dbm_operand_var (@dbm_note_eq st1 a b true) a db))
                                               (ob (@dbm_operand_var (.3 oa) b db)))
                                           (if (& (.0 oa) (.0 ob))
                                             (let ((s2 (@dbm_constrain_diff (.3 ob) (.1 oa) (.2 oa) (.1 ob) (.2 ob) (@i128_zero))))
                                               (@dbm_constrain_diff s2 (.1 ob) (.2 ob) (.1 oa) (.2 oa) (@i128_zero)))
                                             (.3 ob)))
                                         (if (| (& (== op 33) $2) (& (== op 32) (== $2 false)))
-                                          (let ((is_a0 (& (== (.0 a) 2) (== (.1 a) 0)))
+                                          (let ((ne (@dbm_note_eq st1 a b false))
+                                                (is_a0 (& (== (.0 a) 2) (== (.1 a) 0)))
                                                 (is_b0 (& (== (.0 b) 2) (== (.1 b) 0))))
                                             (if (| is_a0 is_b0)
                                               (let ((other (if is_a0 b a))
-                                                    (oo (@dbm_operand_var st1 other db))
+                                                    (oo (@dbm_operand_var ne other db))
                                                     (s2 (.3 oo)))
                                                 (if (& (.0 oo) (@i128_eq (.2 oo) (@i128_zero)))
                                                   (@dbm_set_nonzero s2 (get_or (.0 s2) (.1 oo) (tup 0 0 0)))
                                                   s2))
-                                              st1))
+                                              ne))
                                           st1)))))))))))))))))))))
 
 fn apply_cond(Dbm Opd B {I (* I Inst)} I)->Dbm:
@@ -3019,10 +3038,20 @@ fn dbm_step_states_one([Dbm] I Inst {I (* I Inst)} I B B I [Dbm])->(* B [Dbm] I)
         (if (== w1 0) (tup false (list Dbm st0) -1)
           (let ((st (@dbm_with_work st0 w1))
                 (sr (@dbm_step_inst st $2 $3 $4 $5 $6))
-                (out (.1 sr))
+                (out (if (& (.0 sr) (& (>= (.1 $2) 16) (<= (.1 $2) 20))) (map (.1 sr) @dbm_input_op $2) (.1 sr)))
                 (w2 (.6 (get_or out (- (list_len out) 1) st))))
             (if (== (.0 sr) false) (tup false (list Dbm st) (.0 $2))
               (@dbm_step_states_one $0 (+ $1 1) $2 $3 $4 $5 $6 w2 (@dbm_append_states $8 out 0 $6))))))))
+; Once a checked binary arithmetic instruction (16..20) has passed, the same operation on the
+; same literals (2) or function arguments (3) has the same result in every region. The key
+; contains both operand kinds and values in order. Registers and block parameters are local.
+fn dbm_input_op(Dbm Inst)->Dbm:
+  (let ((a (get_or (.6 $1) 0 (tup 0 0))) (b (get_or (.6 $1) 1 (tup 0 0))))
+    (if (& (| (== (.0 a) 2) (== (.0 a) 3)) (| (== (.0 b) 2) (== (.0 b) 3)))
+      (let ((kind (+ (* 4 (.1 $1)) (+ (* 2 (- (.0 a) 2)) (- (.0 b) 2))))
+            (v (@dbm_var $0 (tup kind (.1 a) (.1 b)))))
+        (@dbm_bind_offset (.1 v) (.0 v) (tup 6 (.0 $1)) (@i128_zero) 0))
+      $0))
 
 fn dbm_exec_blk_insts([Inst] I [Dbm] {I (* I Inst)} I B B I)->(* B [Dbm] I) ? (>= $1 0) ~ (ssub (list_len $0) $1):
   (match (list_get $0 $1)
@@ -3228,7 +3257,9 @@ fn read_params([Blk] [Blk])->[I]:(map_keys (fold $1 (fold $0 (map_new I B) @read
 
 ; What state $0 says about the parameters $1, as a state of its own
 fn project_to_params(Dbm [I])->Dbm:
-  (fold $1 (fold $1 (@dbm_with_work (@dbm_new) (.6 $0)) @dbm_add_param) @dbm_copy_param $0 $1)
+  (let ((init (@dbm_with_work (@dbm_new) (.6 $0)))
+        (params (fold $1 (fold $1 init @dbm_add_param) @dbm_copy_param $0 $1)))
+    (fold (map_keys (.3 $0)) params @dbm_copy_eq (.3 $0)))
 fn dbm_add_param(Dbm I)->Dbm:(.1 (@dbm_var $0 (tup 1 $1 0)))
 ; into $0 what state $2 says about parameter $1, also in relation to the parameters $3
 fn dbm_copy_param(Dbm I Dbm [I])->Dbm:
@@ -3250,13 +3281,15 @@ fn dbm_copy_param_rel(Dbm I Dbm I I)->Dbm:
     ((sj) (@dbm_copy_bound $0 $3 (.0 (@dbm_var $0 (tup 1 $1 0))) (@dbm_cell (.2 $2) $4 sj))))
 fn dbm_copy_bound(Dbm I I I128)->Dbm:
   (if (@i128_lt $3 (@dbm_inf)) (@dbm_constrain_diff $0 $1 (@i128_zero) $2 (@i128_zero) $3) $0)
-; the same for the result, in both directions
-fn dbm_copy_ret_rel(Dbm I Dbm I I)->Dbm:
-  (match (map_get (.1 $2) (tup 1 $1 0))
-    ((_) $0)
-    ((si)
-      (let ((oi (.0 (@dbm_var $0 (tup 1 $1 0)))))
-        (@dbm_copy_bound (@dbm_copy_bound $0 $3 oi (@dbm_cell (.2 $2) $4 si)) oi $3 (@dbm_cell (.2 $2) si $4)))))
+; Keep the bounds between the result and each parameter (1) or pure input expression (64..83).
+; Drop every region-local variable, even when the postcondition reuses its number.
+fn dbm_copy_ret_rel(Dbm SymVar Dbm I I)->Dbm:
+  (if (| (== (.0 $1) 1) (& (>= (.0 $1) 64) (<= (.0 $1) 83)))
+    (let ((si (get_or (.1 $2) $1 -1))
+          (vr (@dbm_var $0 $1))
+          (oi (.0 vr)))
+      (@dbm_copy_bound (@dbm_copy_bound (.1 vr) $3 oi (@dbm_cell (.2 $2) $4 si)) oi $3 (@dbm_cell (.2 $2) si $4)))
+    $0)
 
 fn project_to_params_and_ret(Dbm [I] Opd I)->Dbm:
   (let ((ov (@dbm_operand_var $0 $2 $3))
@@ -3275,7 +3308,7 @@ fn project_to_params_and_ret(Dbm [I] Opd I)->Dbm:
                         (or_i (.0 vrr))
                         (s_a (@dbm_constrain_diff (.1 vrr) or_i (@i128_zero) 0 (@i128_zero) (@dbm_cell (.2 st2) sr 0)))
                         (s_b (@dbm_constrain_diff s_a 0 (@i128_zero) or_i (@i128_zero) (@dbm_cell (.2 st2) 0 sr))))
-                    (fold $1 s_b @dbm_copy_ret_rel st2 or_i sr)))))
+                    (fold (.0 st2) s_b @dbm_copy_ret_rel st2 or_i sr)))))
         (kb (@eval_known_bool st2 $2 $3)))
     (if (.0 kb) (@dbm_set_bool out1 (tup 2 0 0) (.1 kb)) out1))
 
@@ -3297,9 +3330,10 @@ fn check_post_exits([DbmExit] I {I (* I Inst)})->B ? (>= $1 0) ~ (ssub (list_len
           false))))
 
 ; $0: what the body leaves about the parameters and the result, for each of its paths
+; A nonzero integer bounded above or below by zero must be strictly on that side.
 fn verify_body_exits_post([DbmExit] I [Blk] {I (* I Inst)} B I)->B ? (>= $1 0) ~ (ssub (list_len $0) $1):
   (if (>= $1 (list_len $0)) true
-    (let ((st (.0 (get_or $0 $1 (tup (@dbm_new) (tup 0 0) 0)))))
+    (let ((st (@dbm_exclude_zeros (.0 (get_or $0 $1 (tup (@dbm_new) (tup 0 0) 0))))))
       (if (.5 st)
         (@verify_body_exits_post $0 (+ $1 1) $2 $3 $4 $5)
         (let ((pr (@exec_dbm_region $2 (list Dbm st) $4 $5 (@keep_all))))
@@ -7248,5 +7282,28 @@ test verifier_i128_sha256_and_dbm_self_check:(do
     (assert (@i128_eq (.1 bd) (@i128_from_i64 5)))
     (assert (@i128_eq (.2 bd) (@i128_from_i64 10)))
     (assert (.0 (@dbm_proves_non_zero d2 (tup 3 0) 0)))))
+fn dbm_test_exclude(Dbm I)->Dbm:
+  (@dbm_note_eq $0 (tup 3 0) (tup 2 $1) false)
+test verifier_branch_facts:(do
+  (let ((init (@dbm_new))
+        (x (tup 3 0)) (y (tup 3 1)) (k (tup 2 1))
+        (yes (@dbm_note_eq init x k true))
+        (no (@dbm_note_eq init k x false))
+        (joined (@dbm_join yes no))
+        (both (@dbm_join no (@dbm_note_eq no x y true)))
+        (projected (@project_to_params both (list I 0 1))))
+    (assert (! (.5 (@dbm_note_eq joined x k true))))
+    (assert (! (.5 (@dbm_note_eq joined x k false))))
+    (assert (.5 (@dbm_note_eq projected x k true)))
+    (assert (! (.5 (@dbm_note_eq projected y x false))))
+    (assert (== init (@dbm_note_eq init (tup 6 0) k false)))
+    (assert (== init (@dbm_note_eq init (tup 5 0) k false))))
+  (let ((full (fold (range 0 256) (@dbm_new) @dbm_test_exclude))
+        (lost (@dbm_test_exclude full 256)))
+    (assert (== (map_len (.3 full)) 256))
+    (assert (! (.5 full)))
+    (assert (== lost full))
+    (assert (! (.5 (@dbm_note_eq lost (tup 3 0) (tup 2 256) true))))
+    (assert (.5 (@dbm_note_eq lost (tup 2 255) (tup 3 0) true)))))
 
 !use "vm_host.bf" *
