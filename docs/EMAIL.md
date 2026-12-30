@@ -16,6 +16,8 @@ Signatures and DNS records show that a message is ours. They do not make it want
 
 **Nobody else.** If you cannot name the row and the evidence, do not send.
 
+**For now the table is narrower** (the operator, December 30, 2026): apart from the operator, only somebody who signed in with GitHub at `account.baifai.dev`, chose emails there and then wrote to us from the address may get mail from `baifai.dev`. Somebody else who writes first gets an answer only after the operator has said yes to that answer.
+
 In particular, send nothing to:
 
 - a stranger, even one well-chosen person with a personal text. An invitation, a request to try something and a tip to the press are all unsolicited mail.
