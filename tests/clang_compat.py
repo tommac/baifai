@@ -153,6 +153,7 @@ def main():
         "syntax_only": [],
         "dependencies": [],
         "includes": [],
+        "include_next": [],
         "sidecar": [],
         "deployment": [],
         "macro_options": [],
@@ -506,6 +507,118 @@ def main():
         else:
             failures.append("includes-" + name)
             print(f"FAIL primary literal includes {name}: {record}")
+
+    include_next_root = args.out / "include-next"
+    include_next_cases = [
+        ("angle-chain", {
+            "main.c": "#include <first.h>\nint main(void) { return FIRST + SECOND + THIRD; }\n",
+            "a/first.h": "#ifndef A_GUARD\n#define A_GUARD\n#define FIRST 10\n#include_next <first.h>\n#endif\n",
+            "b/first.h": "#ifndef B_GUARD\n#define B_GUARD\n#define SECOND 20\n#include_next <first.h>\n#endif\n",
+            "c/first.h": "#define THIRD 12\n",
+        }, ["-I", "a", "-I", "b", "-I", "c"], False),
+        ("quoted-chain", {
+            "main.c": "#include \"first.h\"\nint main(void) { return QUOTED_FIRST + QUOTED_SECOND; }\n",
+            "q/first.h": "#define QUOTED_FIRST 10\n#include_next \"first.h\"\n",
+            "r/first.h": "#define QUOTED_SECOND 32\n",
+        }, ["-iquote", "q", "-I", "r"], False),
+        ("macro-operand", {
+            "main.c": "#include <first.h>\nint main(void) { return MACRO_FIRST + MACRO_SECOND; }\n",
+            "ma/first.h": "#define NEXT_HEADER <first.h>\n#define MACRO_FIRST 10\n#include_next NEXT_HEADER\n",
+            "mb/first.h": "#define MACRO_SECOND 32\n",
+        }, ["-I", "ma", "-I", "mb"], False),
+        ("nested-relative-origin", {
+            "main.c": "#include <first.h>\nint main(void) { return NESTED_FIRST + NESTED_SECOND + NESTED_SUCCESSOR; }\n",
+            "na/first.h": "#define NESTED_FIRST 10\n#include \"sub/second.h\"\n",
+            "na/sub/second.h": "#define NESTED_SECOND 20\n#include_next <first.h>\n",
+            "nb/first.h": "#define NESTED_SUCCESSOR 12\n",
+        }, ["-I", "na", "-I", "nb"], False),
+        ("explicit-relative-restart", {
+            "main.c": "#include \"ea/first.h\"\n#if !defined(EXPLICIT_LOCAL) || defined(EXPLICIT_SUCCESSOR)\n#error wrong explicit-path restart\n#endif\nint main(void) { return EXPLICIT_LOCAL; }\n",
+            "ea/first.h": "#ifndef EXPLICIT_GUARD\n#define EXPLICIT_GUARD\n#define EXPLICIT_LOCAL 42\n#include_next <first.h>\n#endif\n",
+            "eb/first.h": "#define EXPLICIT_SUCCESSOR 1\n",
+        }, ["-I", "ea", "-I", "eb"], False),
+        ("primary-restart", {
+            "main.c": "#include_next <first.h>\nint main(void) { return PRIMARY_VALUE; }\n",
+            "pa/first.h": "#define PRIMARY_VALUE 42\n",
+        }, ["-I", "pa"], False),
+        ("pragma-once", {
+            "main.c": "#include <first.h>\n#include <first.h>\nint main(void) { return ONCE_FIRST + ONCE_SECOND; }\n",
+            "oa/first.h": "#pragma once\n#define ONCE_FIRST 10\n#include_next <first.h>\n",
+            "ob/first.h": "#ifdef ONCE_SECOND\n#error duplicate successor\n#endif\n#define ONCE_SECOND 32\n",
+        }, ["-I", "oa", "-I", "ob"], False),
+        ("system-successor", {
+            "main.c": "#include <first.h>\nint main(void) { return USER_FIRST + SYSTEM_SECOND; }\n",
+            "ua/first.h": "#define USER_FIRST 10\n#include_next <first.h>\n",
+            "sa/first.h": "#define SYSTEM_SECOND 32\n",
+        }, ["-I", "ua", "-isystem", "sa"], False),
+        ("missing-successor", {
+            "main.c": "#include <first.h>\nint main(void) { return 0; }\n",
+            "za/first.h": "#include_next <first.h>\n",
+        }, ["-I", "za"], True),
+    ]
+    for name, files, options, invalid in include_next_cases:
+        record = {"name": name, "invalid": invalid, "pass": True}
+        for kind, compiler in (("oracle", args.oracle), ("candidate", args.compiler)):
+            work = include_next_root / name / kind
+            work.mkdir(parents=True, exist_ok=True)
+            for filename, source in files.items():
+                path = work / filename
+                path.parent.mkdir(parents=True, exist_ok=True)
+                path.write_text(source)
+            result = {"dependencies_only": {}, "sidecars": {}, "pass": True}
+            for mode in ("M", "MM"):
+                build = execute([compiler, "-isysroot", "/nonexistent", f"-{mode}", *options, "main.c"]
+                                if kind == "oracle" else
+                                [compiler, f"-{mode}", *options, "main.c"], cwd=work)
+                result["dependencies_only"][mode] = {
+                    "status": build.returncode, "stdout": text(build.stdout),
+                    "diagnostic": text(build.stderr)}
+                result["pass"] = result["pass"] and ((build.returncode != 0) if invalid else (build.returncode == 0))
+            for mode in ("MD", "MMD"):
+                assembly = work / f"{mode}.s"
+                dependency = work / f"{mode}.d"
+                executable = work / mode
+                for output in (assembly, dependency, executable):
+                    output.unlink(missing_ok=True)
+                arguments = ["-S", f"-{mode}", "-MT", "main.o", "-MF", f"{mode}.d",
+                             *options, "main.c", "-o", f"{mode}.s"]
+                build = execute([compiler, "-isysroot", "/nonexistent", *arguments]
+                                if kind == "oracle" else [compiler, *arguments], cwd=work)
+                actual = None
+                link_status = None
+                if not invalid and build.returncode == 0:
+                    link = execute([args.oracle, assembly.name, "-o", executable.name], cwd=work)
+                    link_status = link.returncode
+                    if link.returncode == 0:
+                        actual = observation(execute([executable], cwd=work, timeout=30))
+                result["sidecars"][mode] = {
+                    "status": build.returncode, "diagnostic": text(build.stdout + build.stderr),
+                    "dependency": text(dependency.read_bytes()) if dependency.is_file() else None,
+                    "assembly_created": assembly.is_file(), "link_status": link_status, "run": actual}
+                if invalid:
+                    result["pass"] = (result["pass"] and build.returncode != 0 and
+                                      not assembly.is_file() and not dependency.is_file())
+                else:
+                    result["pass"] = (result["pass"] and build.returncode == 0 and link_status == 0 and
+                                      actual == {"status": 42, "stdout": "", "stderr": ""} and dependency.is_file())
+            record[kind] = result
+        record["pass"] = record["oracle"]["pass"] and record["candidate"]["pass"]
+        for mode in ("M", "MM"):
+            record["pass"] = (record["pass"] and
+                              record["oracle"]["dependencies_only"][mode]["stdout"] ==
+                              record["candidate"]["dependencies_only"][mode]["stdout"])
+        for mode in ("MD", "MMD"):
+            record["pass"] = (record["pass"] and
+                              record["oracle"]["sidecars"][mode]["dependency"] ==
+                              record["candidate"]["sidecars"][mode]["dependency"])
+        report["include_next"].append(record)
+        if record["pass"]:
+            print(f"PASS include-next {name} execution and dependency modes")
+        else:
+            failures.append("include-next-" + name)
+            print(f"FAIL include-next {name}: {record}")
+    if all(x["pass"] for x in report["include_next"]):
+        print(f"PASS {len(report['include_next'])} include-next execution and dependency scenarios")
 
     sidecar_root = args.out / "sidecar"
     sidecar_cases = [

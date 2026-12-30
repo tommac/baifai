@@ -99,8 +99,12 @@ first-discovery ordering, duplicate suppression, cycle rejection, and a
 200-level nesting guard. `-MM` and `-MMD` omit headers reached through system
 directories, while `-M` and `-MD` retain them. The scanner ignores comments and
 string literals. Macro-generated includes and active conditional branches use
-the same preprocessor as primary compilation; `include_next` is still rejected
-instead of being silently misprocessed. During `-S`, `-MD` and `-MMD` also emit
+the same preprocessor as primary compilation. `#include_next` resumes after the
+ordered search-directory entry that supplied the current file; a header found
+relative to its includer inherits that origin. Primary-file and unoriginated
+absolute or explicit-relative uses restart from the beginning like Clang, but
+their warnings are not yet emitted. Missing successors are fatal. During `-S`,
+`-MD` and `-MMD` also emit
 dependency sidecars while retaining assembly output. Default sidecars replace
 the assembly output's final extension with `.d`, preserving an explicit output
 directory. Without `-o`, the implicit basename assembly output places the
@@ -157,8 +161,11 @@ angled header forms. Expansion preserves token separation so angled header names
 retain their spelling and accepts stringized and function-generated forms.
 Empty, unquoted, and missing-header results are rejected. Literal and expanded
 includes accept Clang's extra-token extension; its warning is not yet emitted.
-Included files use the existing recursive search and macro-state flow. `include_next`, unsupported
-pragmas during primary compilation, and unsupported directives still fail explicitly instead of being silently discarded.
+Included files use the existing recursive search and macro-state flow. Literal and
+macro-generated `#include_next` forms share that flow, retain dependency order
+and system classification, and preserve include guards and `#pragma once`.
+Unsupported pragmas during primary compilation and unsupported directives still
+fail explicitly instead of being silently discarded.
 
 `__FILE__` and `__LINE__` expand dynamically at each invocation, including in
 conditional expressions and macro-generated includes. `__FILE__` is the current
