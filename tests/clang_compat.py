@@ -16,6 +16,8 @@ VALID = [
     "global.c",
     "include_level.c",
     "include_level.cpp",
+    "base_file.c",
+    "base_file.cpp",
     "logical.c",
     "macro.c",
     "line_splicing.c",

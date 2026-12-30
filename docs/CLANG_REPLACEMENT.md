@@ -206,6 +206,8 @@ source lines, including in skipped branches.
 
 `__INCLUDE_LEVEL__` expands dynamically in C and C++ to the combined real and presumed include depth. The primary file starts at zero, nested and repeated includes use their actual depth, and returning restores the includer's value. GNU marker flags `1` and `2` push and pop presumed levels, while `#line` and filename-only remapping leave depth unchanged. A real include entered beneath markers is one level deeper than the parent's combined value; marker changes inside that header start from that combined depth and do not leak back to the caller. Direct, indirect, ordinary, and conditional expansion share this behavior. Fixtures cover both languages, nested and repeated headers, macro aliases, mixed real/presumed nesting, and return restoration.
 
+`__BASE_FILE__` expands dynamically to the primary file's current presumed filename, initially using its driver-supplied path spelling. Direct and indirect expansion in nested real headers retain that primary value even across header-local `#line` and GNU marker directives. At physical primary depth zero and presumed marker depth zero, `#line` updates the base filename. Entering or nesting a presumed marker region leaves it unchanged; returning to marker depth zero adopts the return marker's filename. C and C++ fixtures compare the value passed from the primary file with nested-header expansion and cover primary remapping, nested marker regions, and return transitions.
+
 Other predefined macros remain pending.
 
 The currently accepted default C selection defines `__STDC__` as `1`,

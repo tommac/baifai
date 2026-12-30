@@ -47,6 +47,8 @@ def main():
         ("include.c", False, 42, None),
         ("include_level.c", False, 42, None),
         ("include_level.cpp", True, 42, None),
+        ("base_file.c", False, 42, None),
+        ("base_file.cpp", True, 42, None),
         ("logical.c", False, 42, None),
         ("macro.c", False, 42, None),
         ("line_splicing.c", False, 42, None),
