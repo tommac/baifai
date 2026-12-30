@@ -191,7 +191,8 @@ pending. Extra tokens after a valid filename are accepted as in Clang.
 Diagnostics for zero, large lines, leading zeroes, and extra tokens are not yet
 emitted. Basic GNU `# NUMBER` and `# NUMBER "FILE"` markers share the same
 source remapping; numeric marker flags and their include-stack/system-header
-semantics remain pending.
+semantics remain pending. Null directives containing only `#`, whitespace, and
+comments are preserved as blank source lines, including in skipped branches.
 
 Other predefined macros remain pending.
 

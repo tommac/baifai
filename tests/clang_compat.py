@@ -20,6 +20,7 @@ VALID = [
     "line_directive.c",
     "line_directive_extra.c",
     "line_marker.c",
+    "null_directive.c",
     "string.c",
     "overload.cpp",
     "overload-long.cpp",

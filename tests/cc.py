@@ -51,6 +51,7 @@ def main():
         ("line_directive.c", False, 42, None),
         ("line_directive_extra.c", False, 42, None),
         ("line_marker.c", False, 42, None),
+        ("null_directive.c", False, 42, None),
         ("string.c", False, 0, "cc string ok\n"),
         ("overload.cpp", True, 42, None),
         ("overload-long.cpp", True, 43, None),

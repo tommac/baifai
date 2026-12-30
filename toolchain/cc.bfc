@@ -2146,7 +2146,11 @@ test preprocess_include_next_search eff(diverge) mocks((fs
       ((p) (== (.2 p) (list DFile (tup "ua/first.h" false) (tup "sa/first.h" true)))))))
 fn pp_tokens_directive([Tok] Bytes S DSearch [S] I I [PCond] PState I)->R<S,PPDirective> eff(fs.read diverge):
   (let ((t (get_or $0 $5 (@tok 0 "" 0))) (n (sadd $5 1)) (k (get_or $0 (sadd $5 1) (@tok 0 "" 0))))
-    (if (@dep_conditional (@tt k))
+    (if (>= (@tp k) (@line_end $1 (@pp_token_end t)))
+      (let ((end (@line_end $1 (@pp_token_end t))))
+        (ok (tup (@pp_next_line $0 n end) end $7
+          (tup (str_concat (.0 $8) (str_concat (@txt $1 $6 (@tp t)) "\n")) (.1 $8) (.2 $8) (.3 $8) (.4 $8) (.5 $8)))))
+      (if (@dep_conditional (@tt k))
       (match (@pp_conditional_step $0 $1 $2 $5 (.1 $8) $7)
         ((e) (err e))
         ((step) (ok (tup (.0 step) (.1 step) (.2 step)
@@ -2185,7 +2189,7 @@ fn pp_tokens_directive([Tok] Bytes S DSearch [S] I I [PCond] PState I)->R<S,PPDi
                 (if (.4 $8)
                   (let ((end (@line_end $1 (@pp_token_end k))) (next (@pp_next_line $0 (sadd n 1) (@line_end $1 (@pp_token_end k)))))
                     (ok (tup next end $7 (tup (str_concat (.0 $8) "\n") (.1 $8) (.2 $8) (.3 $8) (.4 $8) (.5 $8)))))
-                  (err (str_concat "preprocessing directive '" (str_concat (@tt k) "' is not implemented")))))))))))
+                  (err (str_concat "preprocessing directive '" (str_concat (@tt k) "' is not implemented"))))))))))))
 fn pp_tokens_word([Tok] Bytes S I I [PCond] PState)->R<S,PPDirective> eff(diverge):
   (let ((t (get_or $0 $3 (@tok 0 "" 0))) (n (sadd $3 1)))
     (match (@pmacro_find (.1 $6) (@tt t))
@@ -2741,6 +2745,7 @@ fn pp_line_source_at([Tok] Bytes I I [PMacro] PLoc B)->R<S,PLine> eff(diverge):
                                 ((file) (ok (tup line file)))))))))))))))))))
 test preprocess_line_directives eff(fs.read diverge):(do
   (assert (@pp_source_ok "int main(){\n#line 10 \"generated.c\"\nif(__LINE__!=10)return 1;\nreturn 42;\n}\n"))
+  (assert (@pp_source_ok "#\n#if 0\n#\n#endif\nint main(){\n# /* empty */\nreturn 42;\n}\n"))
   (assert (@pp_source_ok "# 100 \"marked.c\"\n#if __LINE__ != 100\n#error wrong GNU marker line\n#endif\nint main(){return 42;}\n"))
   (assert (@pp_source_error "# 12x\nint main(){return 0;}\n" "digit sequence"))
   (assert (== (@pp_line_number "100") (ok R<S,I> 100)))
