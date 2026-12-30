@@ -24,7 +24,7 @@ export BAIFAI="$PWD/baifai/bin/baifai" && python3 -I check.py reference
 
 ## Benchmark your agent
 
-1. Give the agent the [guide](/docs/guide.txt), the **Accepted expressions** section of the kit’s `README.md`, `starter/` and only the prompts and headers from `tasks.json`. Keep all cases and `reference/` out of context. The practice checker accepts fewer operators than the compiler.
+1. Give the agent the installed 2.2.0 guide (`baifai/GUIDE.md`), the **Accepted expressions** section of the kit’s `README.md`, `starter/` and only the prompts and headers from `tasks.json`. Keep all cases and `reference/` out of context. The practice checker accepts fewer operators than the compiler.
 2. Run `cp -R starter entry`. Have the agent complete the three expressions in `entry/` for battery charge, rotation and pallet count.
 3. In the same shell run `python3 -I check.py entry`. Keep every attempt. Require a proved contract and every test. Returning zero satisfies all three contracts and solves **0/3**.
 

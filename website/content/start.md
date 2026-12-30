@@ -2,15 +2,22 @@ BAIFAI 2.2.0 ships a command, compiler and guide for Apple silicon and Intel Mac
 
 <h2 id="1-build-the-cli">1. Install BAIFAI or build the compiler</h2>
 
+Use Bash or Zsh with curl, tar and shasum. These commands verify the checksum list and the archive before extraction.
+
 ```sh
-curl -fsSL "https://github.com/tommac/baifai/releases/latest/download/baifai-$(uname -sm | tr ' ' -).tar.gz" | tar xz
-export PATH="$PWD/baifai/bin:$PATH"
-baifai --version
+mkdir baifai-2.2.0 && cd baifai-2.2.0 && \
+base=https://github.com/tommac/baifai/releases/download/v2.2.0 && \
+pkg="baifai-$(uname -s)-$(uname -m).tar.gz" && \
+curl -fsSL "$base/SHA256SUMS" -o sums && \
+echo "4f2289ef4d3b70204b11b46f0b3c59350073b6c733a032e260f9c9c60def0be8  sums" | shasum -a 256 -c - && \
+curl -fsSL "$base/$pkg" -o "$pkg" && \
+grep -F "  $pkg" sums | shasum -a 256 -c - && \
+tar xzf "$pkg" && export PATH="$PWD/baifai/bin:$PATH" && baifai --version
 ```
 
-This unpacks a folder `baifai` where you are. The PATH setting applies to this shell. To keep the command, move the folder where you want it and link `baifai/bin/baifai` from a folder on your PATH. On Windows, use WSL.
+The shell is now in `baifai-2.2.0`. The unpacked program and guide are in `baifai/`. The PATH setting applies to this shell. To keep the command, move the folder where you want it and link `baifai/bin/baifai` from a folder on your PATH. On Windows, use WSL.
 
-The macOS download is unsigned. Check the archive against the [release checksums](https://github.com/tommac/baifai/releases/latest).
+The macOS download is unsigned. The [2.2.0 release](https://github.com/tommac/baifai/releases/tag/v2.2.0) contains the checksums.
 
 Use the [2.2.0 build instructions](https://github.com/tommac/baifai/tree/v2.2.0#build-from-source) for the released sources. Development builds use a different bootstrap process.
 
