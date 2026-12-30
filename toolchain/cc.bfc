@@ -1852,7 +1852,7 @@ fn pp_expand_with(S S DSearch [S] PState I)->R<S,PState> eff(fs.read diverge):
               (ok (tup "" (.1 $4) (.2 $4) (.3 $4) (.4 $4) (.5 $4)))
               (err (str_concat "include cycle involving '" (str_concat $0 "'"))))
             (@pp_tokens tokens b $0 $2 (list_push $3 $0) 0 0 (list_new PCond)
-              (tup "" (.1 $4) (.2 $4) (.3 $4) (.4 $4) (.5 $4)) $5))))))
+              (tup "" (@pp_source_reset (.1 $4) $0) (.2 $4) (.3 $4) (.4 $4) (.5 $4)) $5))))))
 type PCond = (* B B B B)
 type PCondStep = (* I I [PCond])
 type PPValue = (* I B)
@@ -1988,9 +1988,10 @@ fn pp_condition_source(S [PMacro])->R<S,B> eff(diverge):
   (@pp_condition_source_at $0 $1 (tup "a.c" 1 true))
 fn pp_condition_tokens([Tok] Bytes S I I [PMacro])->R<S,B> eff(diverge):
   (if (>= $3 $4) (err "expected an expression after conditional directive")
-    (let ((first (get_or $0 $3 (@tok 0 "" 0))) (last (get_or $0 (ssub $4 1) (@tok 0 "" 0))))
+    (let ((first (get_or $0 $3 (@tok 0 "" 0))) (last (get_or $0 (ssub $4 1) (@tok 0 "" 0)))
+          (loc (@pp_source_loc $2 $5)))
       (@pp_condition_source_at (@txt $1 (@tp first) (@pp_token_end last)) $5
-        (tup $2 (@pp_line_at $1 (@tp first)) true))))
+        (tup (.0 loc) (@pp_loc_line loc $1 (@tp first)) true))))
 fn pp_cond_value([Tok] Bytes S I I S [PMacro] B)->R<S,B> eff(diverge):
   (case $5
     (("if" "elif") (if (>= $3 $4) (err "expected an expression after conditional directive")
@@ -2041,8 +2042,10 @@ fn pp_include_any_at([Tok] Bytes I I S [PMacro])->R<S,PIncludeAt> eff(diverge):
       (if (| (== (@tk h) 3) (== (@tt h) "<"))
         (let ((spec (@pp_include_at $0 $1 $2)?))
           (ok (tup (.0 spec) (@pp_next_line $0 $2 $3) $3 (.2 spec))))
-        (let ((spec (@pp_include_macro_form (@txt $1 (@tp h) $3) $5 (tup $4 (@pp_line_at $1 (@tp h)) true))?))
-          (ok (tup (.0 spec) (@pp_next_line $0 $2 $3) $3 (.2 spec)))))))
+        (let ((loc (@pp_source_loc $4 $5)))
+          (let ((spec (@pp_include_macro_form (@txt $1 (@tp h) $3) $5
+            (tup (.0 loc) (@pp_loc_line loc $1 (@tp h)) true))?))
+            (ok (tup (.0 spec) (@pp_next_line $0 $2 $3) $3 (.2 spec))))))))
 fn pp_tokens_include([Tok] Bytes S DSearch [S] I I [PCond] PState I)->R<S,PPDirective> eff(fs.read diverge):
   (let ((t (get_or $0 $5 (@tok 0 "" 0))) (n (sadd $5 1)) (k (get_or $0 (sadd $5 1) (@tok 0 "" 0)))
         (end (@line_end $1 (@pp_token_end k))) (next (== (@tt k) "include_next")))
@@ -2072,7 +2075,7 @@ fn pp_tokens_include([Tok] Bytes S DSearch [S] I I [PCond] PState I)->R<S,PPDire
                           ((e) (err e))
                           ((expanded) (ok (tup (.1 spec) (.2 spec) $7
                             (tup (str_concat (.0 $8) (str_concat (@txt $1 $6 (@tp t)) (str_concat "\n" (str_concat (.0 expanded) "\n"))))
-                              (.1 expanded) (.2 expanded) (.3 expanded) (.4 expanded) (.5 $8))))))))))))))))))
+                              (@pp_source_restore (.1 expanded) (.1 $8)) (.2 expanded) (.3 expanded) (.4 expanded) (.5 $8))))))))))))))))))
 fn pp_dep_add([DFile] DFile)->[DFile]:
   (if (@dep_file_seen $0 (.0 $1)) $0 (list_push $0 $1))
 test preprocess_macro_include_forms eff(diverge):
@@ -2165,15 +2168,24 @@ fn pp_tokens_directive([Tok] Bytes S DSearch [S] I I [PCond] PState I)->R<S,PPDi
                   (.2 $8) (.3 $8) (.4 $8) (.5 $8))))))
           (if (| (== (@tt k) "include") (== (@tt k) "include_next"))
             (@pp_tokens_include $0 $1 $2 $3 $4 $5 $6 $7 $8 $9)
-            (if (| (== (@tt k) "define") (== (@tt k) "undef"))
-              (let ((prefix (tup (str_concat (.0 $8) (str_concat (@txt $1 $6 (@tp t)) "\n")) (.1 $8) (.2 $8) (.3 $8) (.4 $8) (.5 $8))))
-                (match (if (== (@tt k) "define") (@pp_define_step $0 $1 $5 prefix) (@pp_undef_step $0 $1 $5 prefix))
+            (if (== (@tt k) "line")
+              (let ((end (@line_end $1 (@pp_token_end k)))
+                    (next (@pp_next_line $0 (sadd n 1) (@line_end $1 (@pp_token_end k)))))
+                (match (@pp_line_source_at $0 $1 (sadd n 1) end (.1 $8) (@pp_source_loc $2 (.1 $8)))
                   ((e) (err e))
-                  ((step) (ok (tup (.0 step) (.1 step) $7 (.2 step))))))
-              (if (.4 $8)
-                (let ((end (@line_end $1 (@pp_token_end k))) (next (@pp_next_line $0 (sadd n 1) (@line_end $1 (@pp_token_end k)))))
-                  (ok (tup next end $7 (tup (str_concat (.0 $8) "\n") (.1 $8) (.2 $8) (.3 $8) (.4 $8) (.5 $8)))))
-                (err (str_concat "preprocessing directive '" (str_concat (@tt k) "' is not implemented"))))))))))
+                  ((line) (ok (tup next end $7
+                    (tup (str_concat (.0 $8) (str_concat (@txt $1 $6 (@tp t)) "\n"))
+                      (@pp_source_remap (.1 $8) (.1 line) (.0 line) (@pp_line_at $1 (@tp k)))
+                      (.2 $8) (.3 $8) (.4 $8) (.5 $8)))))))
+              (if (| (== (@tt k) "define") (== (@tt k) "undef"))
+                (let ((prefix (tup (str_concat (.0 $8) (str_concat (@txt $1 $6 (@tp t)) "\n")) (.1 $8) (.2 $8) (.3 $8) (.4 $8) (.5 $8))))
+                  (match (if (== (@tt k) "define") (@pp_define_step $0 $1 $5 prefix) (@pp_undef_step $0 $1 $5 prefix))
+                    ((e) (err e))
+                    ((step) (ok (tup (.0 step) (.1 step) $7 (.2 step))))))
+                (if (.4 $8)
+                  (let ((end (@line_end $1 (@pp_token_end k))) (next (@pp_next_line $0 (sadd n 1) (@line_end $1 (@pp_token_end k)))))
+                    (ok (tup next end $7 (tup (str_concat (.0 $8) "\n") (.1 $8) (.2 $8) (.3 $8) (.4 $8) (.5 $8)))))
+                  (err (str_concat "preprocessing directive '" (str_concat (@tt k) "' is not implemented")))))))))))
 fn pp_tokens_word([Tok] Bytes S I I [PCond] PState)->R<S,PPDirective> eff(diverge):
   (let ((t (get_or $0 $3 (@tok 0 "" 0))) (n (sadd $3 1)))
     (match (@pmacro_find (.1 $6) (@tt t))
@@ -2181,7 +2193,7 @@ fn pp_tokens_word([Tok] Bytes S I I [PCond] PState)->R<S,PPDirective> eff(diverg
       ((m)
         (if (& (.3 m) (!= (@tt (get_or $0 n (@tok 0 "" 0))) "("))
           (ok (tup n $4 $5 $6))
-          (match (@pp_expand_macro_at $0 $1 $3 m (.1 $6) (list_new S) (tup $2 1 true))
+          (match (@pp_expand_macro_at $0 $1 $3 m (.1 $6) (list_new S) (@pp_source_loc $2 (.1 $6)))
             ((e) (err e))
             ((expanded) (ok (tup (.0 expanded) (.1 expanded) $5
               (tup (str_concat (.0 $6) (str_concat (@txt $1 $4 (@tp t)) (.2 expanded))) (.1 $6) (.2 $6) (.3 $6) (.4 $6) (.5 $6))))))))))
@@ -2625,6 +2637,84 @@ fn pp_line_step(I I Bytes)->I:
     (if (| (== c 13) (& (== c 10) (!= (@at $2 (ssub $1 1)) 13))) (sadd $0 1) $0))
 fn pp_line_at(Bytes I)->I:(fold (range 0 $1) 1 @pp_line_step $0)
 fn pp_loc_line(PLoc Bytes I)->I:(if (.2 $0) (sadd (.1 $0) (ssub (@pp_line_at $1 $2) 1)) (.1 $0))
+fn pp_source_value([PMacro] S I)->I:
+  (match (@pmacro_find $0 $1)
+    ((_) $2)
+    ((m) (match (@uint (.1 m)) ((_) $2) ((v) v))))
+fn pp_source_file([PMacro] S)->S:
+  (match (@pmacro_find $0 "\0source:file") ((_) $1) ((m) (.1 m)))
+fn pp_source_loc(S [PMacro])->PLoc:
+  (tup (@pp_source_file $1 $0)
+    (ssub (@pp_source_value $1 "\0source:line" 1) (@pp_source_value $1 "\0source:at" 0)) true)
+fn pp_source_remap([PMacro] S I I)->[PMacro]:
+  (@pmacro_define
+    (@pmacro_define
+      (@pmacro_define $0 "\0source:file" $1 (list_new S) false)
+      "\0source:line" (i64_to_str $2) (list_new S) false)
+    "\0source:at" (i64_to_str $3) (list_new S) false)
+fn pp_source_reset([PMacro] S)->[PMacro]:(@pp_source_remap $0 $1 1 0)
+fn pp_source_put([PMacro] S [PMacro])->[PMacro]:
+  (match (@pmacro_find $2 $1)
+    ((_) (@pmacro_drop $0 $1))
+    ((m) (@pmacro_define $0 $1 (.1 m) (.2 m) (.3 m))))
+fn pp_source_restore([PMacro] [PMacro])->[PMacro]:
+  (fold (list S "\0source:file" "\0source:line" "\0source:at") $0 @pp_source_put $1)
+fn pp_line_number_from(Bytes I I B)->R<S,I> ~ (ssub (bytes_len $0) $1) ? (& (>= $1 0) (& (<= $1 (bytes_len $0)) (& (>= $2 0) (<= $2 4294967295)))):
+  (if (>= $1 (bytes_len $0)) (if $3 (ok $2) (err "#line requires an integer argument"))
+    (let ((c (@at $0 $1)))
+      (if (== c 39) (@pp_line_number_from $0 (sadd $1 1) $2 $3)
+        (let ((d (@digit_value c)))
+          (if (| (< d 0) (> d 9)) (err "#line requires a simple digit sequence")
+            (if (| (> $2 429496729) (& (== $2 429496729) (> d 5))) (err "#line integer is too large")
+              (@pp_line_number_from $0 (sadd $1 1) (sadd (smul $2 10) d) true)))))))
+fn pp_line_number(S)->R<S,I>:(@pp_line_number_from (str_to_bytes $0) 0 0 false)
+fn pp_line_escape(I)->I:
+  (case $0 (97 7) (98 8) (102 12) (110 10) (114 13) (116 9) (118 11) (92 92) (39 39) (34 34) (63 63) (_ -1))
+fn pp_line_filename_from(Bytes I [I])->(+ S [I]) ~ (ssub (bytes_len $0) $1) ? (& (>= $1 0) (<= $1 (bytes_len $0))):
+  (if (>= $1 (bytes_len $0)) (ok $2)
+    (let ((c (@at $0 $1)))
+      (if (!= c 92) (@pp_line_filename_from $0 (sadd $1 1) (list_push $2 c))
+        (if (>= (sadd $1 1) (bytes_len $0)) (err "unterminated escape in #line filename")
+          (let ((v (@pp_line_escape (@at $0 (sadd $1 1)))))
+            (if (< v 0) (err "unsupported escape in #line filename")
+              (@pp_line_filename_from $0 (sadd $1 2) (list_push $2 v))))))))
+fn pp_line_filename(S)->R<S,S>:
+  (match (@pp_line_filename_from (str_to_bytes $0) 0 (list_new I))
+    ((e) (err e))
+    ((b) (match (bytes_to_str (u8_list_to_bytes b)) ((_) (err "#line filename is not UTF-8")) ((s) (ok s)))))
+type PLine = (* I S)
+fn pp_line_source_at([Tok] Bytes I I [PMacro] PLoc)->R<S,PLine> eff(diverge):
+  (let ((h (get_or $0 $2 (@tok 0 "" 0))))
+    (if (>= (@tp h) $3) (err "#line requires an integer argument")
+      (let ((next (@pp_next_line $0 $2 $3))
+            (loc (tup (.0 $5) (@pp_loc_line $5 $1 (@tp h)) true)))
+        (let ((last (get_or $0 (ssub next 1) (@tok 0 "" 0))))
+          (match (@pp_macro_source_at (@txt $1 (@tp h) (@pp_token_end last)) $4 (list_new S) loc)
+            ((e) (err e))
+            ((body) (match (@lex body)
+              ((e) (err e))
+              ((tokens)
+                (let ((number (get_or tokens 0 (@tok 0 "" 0))) (name (get_or tokens 1 (@tok 0 "" 0))))
+                  (if (!= (@tk number) 2) (err "#line requires an integer argument")
+                    (match (@pp_line_number (@tt number))
+                      ((e) (err e))
+                      ((line)
+                        (if (== (@tk name) 0) (ok (tup line (.0 $5)))
+                          (if (!= (@tk name) 3) (err "invalid filename for #line directive")
+                            (match (@pp_line_filename (@tt name))
+                              ((e) (err e))
+                              ((file) (ok (tup line file))))))))))))))))))
+test preprocess_line_directives eff(fs.read diverge):(do
+  (assert (@pp_source_ok "int main(){\n#line 10 \"generated.c\"\nif(__LINE__!=10)return 1;\nreturn 42;\n}\n"))
+  (assert (== (@pp_line_number "100") (ok R<S,I> 100)))
+  (assert (== (@pp_line_number "1'000") (ok R<S,I> 1000)))
+  (assert (== (@pp_line_number "0") (ok R<S,I> 0)))
+  (assert (match (@pp_line_number "12x") ((e) (@has e "digit sequence")) ((_) false)))
+  (assert (== (@pp_line_filename "esc\\\"quote\\\\slash\\nline.c") (ok R<S,S> "esc\"quote\\slash\nline.c")))
+  (assert (@pp_source_ok "#line 100 \"generated.c\"\n#if __LINE__ != 100\n#error wrong remapped line\n#endif\n#line 200\n#if __LINE__ != 200\n#error wrong retained filename line\n#endif\nint main(){return 42;}\n"))
+  (assert (@pp_source_error "#line\nint main(){return 0;}\n" "integer argument"))
+  (assert (@pp_source_error "#line 12x\nint main(){return 0;}\n" "digit sequence"))
+  (assert (@pp_source_error "#line 10 generated.c\nint main(){return 0;}\n" "invalid filename")))
 fn pp_file_escape_step(S I)->S:
   (str_concat $0 (case $1 (34 "\\\"") (92 "\\\\") (10 "\\n") (13 "\\r") (9 "\\t") (_ (@pp_byte_text $1))))
 fn pp_file_literal(S)->S:(str_concat "\"" (str_concat (fold (str_to_bytes $0) "" @pp_file_escape_step) "\""))

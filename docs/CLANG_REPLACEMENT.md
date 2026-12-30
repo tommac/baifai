@@ -176,7 +176,21 @@ replacement body uses its invocation's closing-parenthesis line. Stringizing
 continues to use raw argument tokens. Explicit redefinition replaces the dynamic
 behavior, and `#undef` leaves the identifier unexpanded. Fixtures compare direct,
 nested, header, generated-header, conditional, stringized, redefined, and
-multiline behavior against Clang. Other predefined macros remain pending.
+multiline behavior against Clang.
+
+`#line` macro-expands its line number and optional filename operands, accepts
+decimal digit separators and zero, and retains the current presumed filename
+when no filename is given. It remaps `__LINE__` and `__FILE__` in ordinary
+expansion, conditional expressions, and macro-generated include operands.
+Included files start with their physical locations and restore the caller's
+presumed location on return. Ordinary filenames support the standard simple
+character escapes; octal, hexadecimal, universal-character, and non-UTF-8
+filename escapes remain pending. Extra tokens after a valid filename are
+accepted as in Clang. Diagnostics for zero, large lines, leading zeroes, and
+extra tokens are not yet emitted, and GNU `# NUMBER` line markers remain
+pending.
+
+Other predefined macros remain pending.
 
 The currently accepted default C selection defines `__STDC__` as `1`,
 `__STDC_HOSTED__` as `1`, and `__STDC_VERSION__` as `201710L`, matching the
