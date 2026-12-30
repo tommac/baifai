@@ -187,9 +187,11 @@ presumed location on return. Ordinary filenames support simple, octal,
 hexadecimal, and universal-character escapes. Unicode escapes validate scalar
 values and encode UTF-8; generated `__FILE__` literals use fixed-width octal
 escapes for control and non-ASCII bytes. Non-UTF-8 filename results remain
-pending. Extra tokens after a valid filename are accepted as in Clang. Diagnostics for zero, large lines, leading zeroes, and
-extra tokens are not yet emitted, and GNU `# NUMBER` line markers remain
-pending.
+pending. Extra tokens after a valid filename are accepted as in Clang.
+Diagnostics for zero, large lines, leading zeroes, and extra tokens are not yet
+emitted. Basic GNU `# NUMBER` and `# NUMBER "FILE"` markers share the same
+source remapping; numeric marker flags and their include-stack/system-header
+semantics remain pending.
 
 Other predefined macros remain pending.
 

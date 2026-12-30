@@ -19,6 +19,7 @@ VALID = [
     "line_splicing.c",
     "line_directive.c",
     "line_directive_extra.c",
+    "line_marker.c",
     "string.c",
     "overload.cpp",
     "overload-long.cpp",
@@ -106,7 +107,7 @@ VALID = [
     "conditional.c",
     "conditional_include.c",
 ]
-INVALID = ["syntax.c", "unknown.c", "namespace.c", "extra-brace.c", "suffix.c", "too_big.c", "numeric_suffix_variations.c", "numeric_radix_overflow.c", "twice.c", "twice_local.c", "private.cpp", "function_macro_arity.c", "function_macro_named_variadic_duplicate.c", "function_macro_named_variadic_trailing.c", "function_macro_named_variadic_unterminated.c", "function_macro_va_opt_object.c", "function_macro_va_opt_nested.c", "function_macro_va_opt_unterminated.c", "function_macro_va_opt_missing_open.c", "function_macro_hash.c", "function_macro_paste_start.c", "function_macro_paste_end.c", "function_macro_paste_result.c", "macro_include_empty.c", "macro_include_name.c", "macro_include_missing.c", "line_directive_missing.c", "line_directive_number.c", "line_directive_filename.c", "line_directive_escape.c", "conditional_unterminated.c", "conditional_duplicate_else.c", "conditional_divzero.c", "conditional_unmatched.c", "conditional_malformed.c"]
+INVALID = ["syntax.c", "unknown.c", "namespace.c", "extra-brace.c", "suffix.c", "too_big.c", "numeric_suffix_variations.c", "numeric_radix_overflow.c", "twice.c", "twice_local.c", "private.cpp", "function_macro_arity.c", "function_macro_named_variadic_duplicate.c", "function_macro_named_variadic_trailing.c", "function_macro_named_variadic_unterminated.c", "function_macro_va_opt_object.c", "function_macro_va_opt_nested.c", "function_macro_va_opt_unterminated.c", "function_macro_va_opt_missing_open.c", "function_macro_hash.c", "function_macro_paste_start.c", "function_macro_paste_end.c", "function_macro_paste_result.c", "macro_include_empty.c", "macro_include_name.c", "macro_include_missing.c", "line_directive_missing.c", "line_directive_number.c", "line_directive_filename.c", "line_directive_escape.c", "line_marker_number.c", "conditional_unterminated.c", "conditional_duplicate_else.c", "conditional_divzero.c", "conditional_unmatched.c", "conditional_malformed.c"]
 # Apple Clang accepts extra tokens after #else as an extension; cc.py retains the strict diagnostic.
 
 
