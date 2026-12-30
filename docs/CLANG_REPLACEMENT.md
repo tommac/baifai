@@ -198,10 +198,11 @@ inherit the selected state, so `-M` and `-MM` classify them accordingly. In C,
 flag `4` after flag `3` selects extern-C system state, with the same dependency
 classification as flag `3`; sequences with entry or return flags are supported.
 A numeric marker without a filename preserves the current characteristic. C++
-implicit-C linkage for extern-C system regions remains an explicit unsupported
-error rather than being silently miscompiled. Other predefined macro interactions
-remain pending. Null directives containing only `#`, whitespace, and comments are
-preserved as blank source lines, including in skipped branches.
+retains ordinary C++ name mangling and overloading in flag-4 regions, matching
+Clang for both primary-file and included source; dependency-only C++ modes accept
+the same markers. Other predefined macro interactions remain pending. Null
+directives containing only `#`, whitespace, and comments are preserved as blank
+source lines, including in skipped branches.
 
 Other predefined macros remain pending.
 

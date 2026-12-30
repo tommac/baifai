@@ -54,6 +54,8 @@ def main():
         ("line_marker_flags.c", False, 42, None),
         ("line_marker_system.c", False, 42, None),
         ("line_marker_extern_c.c", False, 42, None),
+        ("line_marker_extern_cpp.cpp", True, 42, None),
+        ("line_marker_extern_cpp_include.cpp", True, 42, None),
         ("null_directive.c", False, 42, None),
         ("string.c", False, 0, "cc string ok\n"),
         ("overload.cpp", True, 42, None),
