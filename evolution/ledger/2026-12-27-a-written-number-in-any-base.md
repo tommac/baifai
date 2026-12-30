@@ -1,0 +1,3 @@
+| Iteration | Evidence | Recommendation and test | Status |
+|---|---|---|---|
+| A written number in any base | `(bits $0 0x10 8)` is refused with `field offset and width must be unsigned integer literals`, and `(mul_shr a b 0x4)` with `must be an integer literal in 1..=30`. `0x10` is a number everywhere else, `1_000` too, and places in a word are what one writes in hex. | Wherever the form wants a written number, it takes every way to write one: `0x10`, `0b1000`, `1_000`. Test: `(bits $0 0x10 0x8)` has the id of `(bits $0 16 8)`, the same for `putbits`, `mul_shr`, `newer`, `lane4`, `rescale`, `hole` and `proj`, in `.bfc` and `.bfp` and in both commands; `(bits $0 0x40 8)` is refused like `(bits $0 64 8)`. | proposal unsigned; signed population unchanged |

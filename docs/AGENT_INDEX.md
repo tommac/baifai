@@ -4,7 +4,7 @@
 
 **To read or write BAIFAI code, read the [language guide](GUIDE.md) first.** It is one file with the whole compact language, and its programs are checked at every compiler build.
 
-For tools, start with [the discovery index](discovery.json) or `baifai schema --compact`. For an example that compiles and passes the strict gate ask for `baifai schema --guide int` (or `adt`, `total`, `core`, `game`, `bitstruct`, `verify`, `meta`). See [agent forms](AGENT_FORMS.md) for measured representation selection, single-instruction graph edits and reusable expressions.
+Start with [the discovery index](discovery.json) or `baifai schema --compact`. To get a complete program, run `baifai schema --guide first --source > f.bfc`, then `baifai build-total f.bfc f.bf --json`. Other compact profiles are `int`, `adt`, `total`, `bitstruct`, `verify` and `meta`. Save `game` as `.bfp` and `core` as `.bf2.json`. Add `--json` to the schema command for the exact source and its format. Without `--source`, `first` returns the historical prompt with an operator hint. On 2.2.0 use `baifai schema --guide int` instead. See [agent forms](AGENT_FORMS.md) for representation selection and graph edits.
 
 ## Audience and status
 

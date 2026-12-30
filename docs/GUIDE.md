@@ -1,14 +1,16 @@
 # How to read and write BAIFAI code
 
-BAIFAI 2.3.0 compact syntax (`.bfc`) covers every form, type and operator. Read through "Repetition" for most programs.
+BAIFAI 2.3.0 compact syntax (`.bfc`). Start with the sections through Repetition.
 
-Every `bfc` and `bfp` block below is a whole program that you can copy. `make guide` proves each one and runs its tests. A block marked `refuse` must be refused with the code it names, and one marked `tested` runs correctly but can't be proven yet.
+`baifai schema --guide first --source > f.bfc` gives compilable source. Add `--json` for `profile`, `format`, `source`. Bare `first` includes a trailing trial hint.
+
+`make guide` proves and tests full `bfc` and `bfp` examples, checks `refuse` codes and runs `tested` blocks without proof.
 
 This guide is also [a web page](https://baifai.dev/docs/guide/) and [plain text](https://baifai.dev/docs/guide.txt).
 
 ## Write for the machine
 
-Optimize for agents writing, checking and changing programs. Skip layout and commentary for people. State tests, limits and requirements exactly. If BAIFAI makes you supply something it could infer, [report it](https://github.com/tommac/baifai/issues) when authorized.
+Optimize for agent edits. Specify tests, limits and requirements. [Report](https://github.com/tommac/baifai/issues) needless manual steps when authorized.
 
 ## The language in one minute
 
@@ -60,7 +62,7 @@ On Apple silicon, `make start && make rebuild` builds `target/cli/baifai` from s
 - Inspect `unread` parameters like `fee.$1`, `replaced` imports overridden locally and `uncalled` generics omitted from the module and unchecked.
 - `run` executes `test` declarations. Printing needs `--allow-io`. Mock files, clock, randomness and network.
 - `build-total` grants no permissions. Mock effects in `not_run` tests or use `run --allow-io` for print-only tests.
-- `run` gives a test 100,000 steps and 1,000 nested calls, or what `--max-steps N` and `--max-depth N` say. `build-total` gives it 10,000,000 steps and 1,000 calls and has neither option.
+- `run` defaults to 100,000 steps and depth 1,000 per test (`--max-steps N`, `--max-depth N`). `build-total` fixes these at 10,000,000 and 1,000.
 - `baifai faults FILE.bf --json` plants faults one by one and lists those that your tests miss.
 - `baifai part FILE.bfc NAME` shows a function, its dependencies and callers. `baifai put FILE.bfc` takes it back from stdin.
 - `baifai guide FILE.bfc [NAME ...]` selects guidance for a file or functions. `baifai guide WORD` looks up an operator.
@@ -79,7 +81,7 @@ On Apple silicon, `make start && make rebuild` builds `target/cli/baifai` from s
 | `test name:body` | Test without parameters. |
 | `alias other = @name` | Second name for users of the compiled module. Inside the module call `@name`. |
 
-Types with named variants, 2 to 255 of them, are declared like this. For a generic one the type is `Reply<S>`, and a value names it too, unless the result of the function or the payload tells it: `(Done [S] "a" 1)`, `(Wait [S])`. "Expressions" has examples. A variant can't have the name of an operator. Of two variants, `None` or `Err` has to be the first and `Some` or `Ok` the second, because `?` returns the first one early.
+Declare 2 to 255 variants. For generics like `Reply<S>`, specify type arguments unless inferred from return or payload, e.g. `(Done [S] "a" 1)`, `(Wait [S])`. Avoid operator names. With two variants, put `None` or `Err` first and `Some` or `Ok` second. `?` returns the first early.
 
 ```text
 adt Shape = Circle(I) | Rect(I I) | Dot
@@ -151,7 +153,7 @@ test literals:(do
 
 **Pipeline.** `(|> x (f a) g)` means `(g (f x a))`: each step gets the value so far as its first argument.
 
-**Match.** With a named `adt` every arm names its variant, in any order. An option can have `none` and `(some v)`, a result `(err e)` and `(ok v)`, also in any order. For any other sum the arms go by position, first variant first, and a pattern is only the names in parentheses: `((_) ...)` ignores the value, `((v) ...)` names it, `((a b) ...)` takes a tuple apart. Patterns don't nest and can't contain literals. There is no default arm. A word with a capital letter that names no variant is refused, and so is one like a variant, as `north` is. If two types have a variant of that name, write `Dir::North` to build one, and in a pattern if the types look alike.
+**Match.** Name each `adt` variant in any order. Options use `none` and `(some v)`, results `(err e)` and `(ok v)`. Other sums require positional arms in order. `((_) ...)` ignores, `((v) ...)` binds, `((a b) ...)` unpacks a tuple. No nesting, literals or default. Unknown capitalized names and near matches like `north` fail. Qualify shared variants (`Dir::North`) in constructors and ambiguous patterns.
 
 ```bfc
 !bf2 choose
@@ -207,7 +209,7 @@ test guarded:(do
 
 ## Repetition: loops, folds and recursion
 
-Use a combinator when there is one. `xs` is a list or `Bytes`. The elements of `Bytes` are integers from 0 to 255, and `map` and `filter` over them give a list; for text, use `(str_to_bytes s)`. The function gets the element first (for `fold` and `scan` the accumulator first, then the element), then the extra arguments, which are how a step sees anything but its element. There are no lambdas or closures: pass a function of the module by name.
+Prefer combinators. `xs` takes a list or `Bytes` (elements 0 to 255, `map` and `filter` return lists). Convert text with `(str_to_bytes s)`. Pass a named module function, no closures. It receives the accumulator for `fold` or `scan`, then the element and any extra arguments.
 
 | Form | Result |
 |---|---|
@@ -243,7 +245,7 @@ test combinators:(do
 
 A combinator needs a function without effects, not an operator: `(fold xs 0 @plus)` with a function `plus`, never `(fold xs 0 sadd)`. A fold can't stop early. Carry a "done" flag in a tuple, or recurse.
 
-**Recursion.** A function that calls itself, directly or through others, needs a measure after `~`: an `I` that is never negative and is smaller at every call. No other function can have one. It is usually the work that remains, not the counter. For a position `$1` that moves through a list, that is `(ssub (list_len $0) $1)`. A number divided by 2 or more (`/`, not `>>`) is its own measure. For an interval from `$1` to `$2` it is `(ssub $2 $1)`, or `(ssub (+ $2 1) $1)` if `$2` belongs to it. Never cap a measure: above the cap it stands still. At the bottom the function must not call itself any more.
+**Recursion.** Only recursive functions (direct or mutual) take `~` and require it. Give a nonnegative `I` decreasing on each recursive call. Stop at the base. For list index `$1` use `(ssub (list_len $0) $1)`. For `/` by at least 2 use the dividend itself (`>>` differs). For `[$1,$2)` use `(ssub $2 $1)`, inclusive `(ssub (+ $2 1) $1)`. Capping can prevent decrease.
 
 ```bfc
 !bf2 recursion
@@ -374,7 +376,9 @@ fn caller(I)->I:(@root $0)
 
 A postcondition is a `B` over inputs and result, even a sum, as in `! (match $ret ((_) true) ((v) (>= v 0)))`. Without one the proof covers termination and safety only. Keep the tests.
 
-**Contracts of a fold.** The precondition of a step has to hold for `init`, at position 0, and again after every step. It can't ask anything of the element, except over `Bytes`, where the gate knows 0 to 255; then it can't ask anything of the accumulator as well. In a `foldi` it can name the position, which bounds what is counted or found:
+An unproven generated helper flags each direct caller. `details.callers_blocked` counts the rest. No proof is granted.
+
+**Contracts of a fold.** The step precondition must hold for `init` at position 0 and after every step. Only `Bytes` steps can constrain the element (0 to 255), and then cannot constrain the accumulator. A `foldi` step may use the position to bound a count.
 
 ```bfc
 !bf2 counted
@@ -430,7 +434,7 @@ A function without `eff` is pure. One that has an effect, or calls a function th
 | `(clock_now)` | `clock` | `I`: milliseconds since 1970 (UTC) in a native program |
 | `(rand_i64)` | `rand` | `I` |
 
-A test can supply the outside world with `mocks` and then needs neither permission nor the `eff`. Mocked `clock` and `rand` values are used in order, one for each reading. When they have run out, the test fails with `E_CAPABILITY`; values that nothing reads are not reported. Mocked files and replies are `Bytes`, and the same name gives the same bytes each time. With an `fs` mock, writes change the mock. An empty `(fs)` or `(net)` counts as no mock and is refused: for a file that doesn't exist, name another one, as in `(fs ("other" b""))`.
+Tests with `mocks` need neither permission nor `eff`. Each `clock` or `rand` read consumes a value in order. Exhaustion gives `E_CAPABILITY`, extras go unreported. File and reply names map to stable `Bytes`. Writes update mocked `fs`. Empty `(fs)` or `(net)` supplies no mock and fails. Model a missing file with `(fs ("other" b""))`.
 
 ```bfc
 !bf2 outside
@@ -462,7 +466,7 @@ test prints eff(io.out):(@greet "BAIFAI")
 fn shout(S)->U:(emit $0)
 ```
 
-Only programs built with the native backend, and granted `fs.write` there, write to a real disk. Such a program starts with `cli_main([S])->(* I [(* S Bytes)] Bytes Bytes)`: its name and arguments give the exit code, files to store, standard output and standard error. [The reference](https://github.com/tommac/baifai/blob/main/docs/LANGUAGE.md#4-effects-capabilities-and-test-mocks) has the rules, and [Dripstone](https://github.com/tommac/baifai/blob/main/dripstone/README.md), a database, is a complete example.
+Disk writes require native `fs.write`. `cli_main([S])->(* I [(* S Bytes)] Bytes Bytes)` maps program name and arguments to exit code, files, stdout and stderr. See [rules](https://github.com/tommac/baifai/blob/main/docs/LANGUAGE.md#4-effects-capabilities-and-test-mocks) and [Dripstone](https://github.com/tommac/baifai/blob/main/dripstone/README.md).
 
 ## Lists, maps, text and bytes
 
@@ -470,7 +474,7 @@ Only programs built with the native backend, and granted `fs.write` there, write
 |---|---|
 | `(list_len xs)` `(map_len m)` | `I` |
 | `(list_get xs i)` `(map_get m k)` | `O<T>`: none if it isn't there |
-| `(get_or xs i d)` `(get_or m k d)` | the element, or `d`. Nothing counts from the end: the last one is at `(ssub (list_len xs) 1)` |
+| `(get_or xs i d)` `(get_or m k d)` | the element, or `d`, which is computed only then. Nothing counts from the end: the last one is at `(ssub (list_len xs) 1)` |
 | `(list_push xs x)` | a list with `x` at the end |
 | `(list_set xs i x)` | `O<[T]>`: none if `i` is out of range |
 | `(map_put m k v)` `(map_del m k)` | a map |
@@ -645,10 +649,10 @@ test large:(do
 | `E_COMPACT_SYNTAX` `unclosed '('` | the `(` at this column has no `)`. One is missing at the end of its declaration. |
 | `E_COMPACT_SYNTAX` `expects 3 argument(s), got 2` | an `if` without its third argument, or a `)` in the wrong place |
 | `E_COMPACT_SYNTAX` `'ret' behind ';' is a comment` | `;` doesn't separate statements: what stands behind it on the line would be lost. Join conditions as `(& A B)`. A remark behind code may not begin with a bracket or with code. |
-| `E_TYPE` `E_RETURN` | the branches of an `if` or `match` differ, an `O<T>` was used as a `T`, or the body has another type than `->R` says. In prefix form also a value that has another type than its field in `mk` or `upd`, or a record named in `getf`, `upd` or `.Item.price` that the value isn't |
+| `E_TYPE` `E_RETURN` | Check branch and result types, `O<T>` vs `T` and record fields in `mk`, `upd`, `getf` or `.Item.price`. For a local `!rec` result one field short, `details.record_gap` names a unique missing field or gives possible positions (first is 1). |
 | `E_NAME` | a function that doesn't exist, or `$1` in a function with one parameter |
 | `E_DISCARD` | a value that nothing uses, such as a comparison in a test without `assert` |
-| `E_RESERVED_NAME` | a new name that has a meaning already: `true`, `none`, `$0`, a number, `self` for a function, an operator for a variant, `I`, `str` or `P [T]` for a type. Or `Ok` as the first of two variants, and `?`, `try`, `ok`, `err`, `some` or `none` with a type whose good variant is the first, as `Fine` before `Broken`: turn them round, or use `match` and the names of the variants. Or a name declared with `@`, which stands only in front of a call |
+| `E_RESERVED_NAME` | Avoid `true`, `none`, `$0`, numbers, function `self`, operator variants and types `I`, `str`, `P [T]`. Use `@` only on calls. Put success second for `Ok`, `?`, `try`, `ok`, `err`, `some`, `none` or match explicitly by variant. |
 | `E_MATCH_CTOR` | a pattern that names no variant of this value, one with only names for the payload where the type has names for its variants (write `((Circle r) ...)`), `error` in the arm for `ok`, or a variant that has different places in two types |
 | `E_TYPE_FIELD_UNKNOWN` | in prefix form: a field that the record doesn't have, or a value whose type isn't known at this place |
 | `E_DUPLICATE` | one name for two functions, tests or types; in a patch, a name given twice or a block changed twice |
@@ -677,14 +681,14 @@ test missing:(assert (== (@choose -1 17) 17))
 test present:(assert (== (@choose 0 17) 0))
 ```
 
-For one unique closer deletion, `details.repair` gives `source_sha256`, `byte` and `delete`. Batched or ambiguous `details.repairs` entries give `alias`, `body_open`, `unexpected` and `candidates`. Each candidate adds one-based `line` and zero-based `col` to the deletion fields. Span columns start at one. Columns count characters, `byte` counts bytes. Only a unique first repair also gets the singular hint. Several surplus closers in one body depend on each other, so alternatives may pass. These entries say `"exhaustive":false` and omit the singular hint.
+`details.repair` describes a unique first closer deletion (`source_sha256`, `byte`, `delete`). `details.repairs` batches `alias`, `body_open`, `unexpected` and `candidates`, adding line (from 1) and col (from 0) to each deletion. Span columns start at 1. Columns count characters. Several extra closers per body can interact, suppressing the singular hint with `"exhaustive":false`.
 
-Check each hint before use. Deletions must pass whole-module recovery. A removable bracket follows another (allowing blanks) or a one-word body. Adjacent brackets separated only by blanks share the first removable candidate. Unrelated recovery errors or 512 unsuccessful tries suppress hints. Compilation still fails and applies no changes.
+Validate each hint. Deletion requires whole-module recovery after another closer (blanks allowed) or a one-word body. Adjacent closers share the first removable candidate. Other recovery errors or 512 misses suppress hints. Compilation fails without editing.
 
 After a build:
 
-- A refused build leaves no old module under the name you gave. The one from an earlier build is now `FILE.bf.old`, and `old_output` says so.
-- Tests with the same body are one test. It runs once, and an entry with `same_as` stands for each further name.
+- On refusal the old output moves to `FILE.bf.old` (`old_output`).
+- Identical tests run once. Other names get `same_as`.
 
 Habits from other languages that fail here:
 
@@ -729,26 +733,26 @@ test negative:(assert (== (@safe -7 3 42) -2))
 test overflow:(assert (== (@safe -9223372036854775808 -1 42) 42))
 ```
 
-The guest command protects named functions with contracts or holes under `commit --require-proven`. It refuses changes to signatures, effects, preconditions, postconditions and contract dependencies, even equivalent rewrites. To protect a pure module against a substituted base, the operator supplies the SHA-256 of the approved file. Retain the returned `proof_scope.policy_sha256` outside the workspace for subsequent edits.
+Guest `commit --require-proven` freezes signatures, effects, preconditions, postconditions and contract dependencies for named functions with contracts or holes, even against equivalent rewrites. For pure edits the operator pins the approved bytes externally. Keep `proof_scope.policy_sha256` outside the workspace.
 
 ```sh
 baifai commit BASE.bf PATCH.json NEXT.bf --require-proven --edit-entry safe --require-base "$APPROVED_SHA256" --json
 baifai commit NEXT.bf SECOND.json OUT.bf --require-proven --edit-entry safe --require-policy "$POLICY_SHA256" --json
 ```
 
-Check `proof_scope.artifact_sha256` against the output you use. Both pinned commands freeze tests and their helpers, then run every test without I/O. Adding protected aliases or contracts needs separate approval (E_POLICY_MISMATCH). Keep independent hidden tests outside the patch. A fresh build alone cannot establish preservation.
+Match `proof_scope.artifact_sha256` to the bytes used. Both pins freeze tests and helpers and run all tests without I/O. Adding protected aliases or contracts needs separate approval (E_POLICY_MISMATCH). Keep hidden tests external. Rebuilding alone cannot show preservation.
 
-Successful guest `build-total` and `assemble --strict-total` JSON includes `proof_scope`. Both `vm_refinement` and `native_refinement` stay `unproven`. See [proof scope](https://github.com/tommac/baifai/blob/v2.3.0/docs/AGENT_PROTOCOL.md#evidence-for-a-strict-build-or-edit).
+Guest `build-total` and `assemble --strict-total` successes include [proof_scope](https://github.com/tommac/baifai/blob/v2.3.0/docs/AGENT_PROTOCOL.md#evidence-for-a-strict-build-or-edit). `vm_refinement` and `native_refinement` stay `unproven`.
 
 ## Style
 
-- Use short, distinct, searchable names. Put behavior in types, contracts and tests.
-- Build after each small function to localize proof and syntax failures.
-- Comment only on external facts, such as the source of a constant.
-- Derive expected values independently. Test empty inputs, zero, negatives, maxima and typical cases.
-- Prefer `fold` with an extra argument to recursion, and `case` to nested `if`.
-- Return `R<S,T>` with an actionable error string. Avoid sentinel numbers.
-- Aim for `build-total`. Identify test-only results.
+- Name distinctly. Encode behavior in types, contracts and tests.
+- Build each small function.
+- Comment only external facts.
+- Derive expectations independently for empty, zero, negative, maximum and typical inputs.
+- Prefer `fold` with an extra argument and `case` over recursion and nested `if`.
+- Prefer `R<S,T>` with actionable errors over sentinels.
+- Aim for `build-total`. Label tests alone.
 
 ## Other forms: prefix, instructions and holes
 
@@ -763,7 +767,7 @@ One program can be written in four ways. All lower to the same instructions, and
 
 `baifai compact FILE.bf` prints a module as `.bfc` that gives the same program again, or says why it can't. `baifai inspect FILE.bf --compact` prints that text even then, unless `.bfc` can't write a name in it, such as `my app` as the name of a module in JSON; `--source` prints the module as JSON.
 
-**Prefix form.** It starts with `!bf2p`, once. Declarations are `!fn`, `!test` and those in the program below. Operators take a fixed number of values, so they need no parentheses: `& a b`, but `(& a b c)` for more. Inside parentheses it is the same: `(& > a 1 < b 9 != a b)`. A few always need them, such as `list`, `tup`, `let`, `case`, `match`, `map`, `filter`, `fold`, `mk`, `upd` and `getf`, and the message says so. `%x = ...` names a value, `%_ = ...` drops one, `ret` returns, `req` asserts. `pre` and `post` replace `?` and `!`; like `~` and `eff` they stand before the first `%x =`, each once. `? c a b` is `sel`; a tuple of three is `tup3 a b c`.
+**Prefix form.** Start with one `!bf2p`. Use `!fn`, `!test` and declarations below. Fixed arity omits parentheses (`& a b`), extra values require them (`(& a b c)` or `(& > a 1 < b 9 != a b)`). Always parenthesize `list`, `tup`, `let`, `case`, `match`, `map`, `filter`, `fold`, `mk`, `upd`, `getf`. Bind `%x = ...`, discard `%_ = ...`, return `ret`, assert `req`. Put `eff` after types, then `pre`, `post` and `~` each at most once before bindings. `? c a b` means `sel`. Use `tup3 a b c` for triples.
 
 ```bfp
 !bf2p shop
@@ -796,13 +800,13 @@ One program can be written in four ways. All lower to the same instructions, and
 
 `!type`, `!adt`, `!packed`, `!bitstruct` and `!alias` take what stands behind the same words in `.bfc`. A text in three quotes, `"""..."""`, can have several lines and is raw: a backslash in it stays a backslash. `sadd`, `ssub`, `smul`, `sdiv_or`, `smod_or` and `clamp` are functions of the module here, so a program with one of them has another id than the same program in `.bfc`.
 
-A table needs one whole number as its key, and a last row `_` for all other keys. A line holds whole rows, and a cell is one word: a number, a text or a name. The states of an `!fsm` are names with blanks between them. A state is an `I`, its place in the list counted from 0, and `@Order.Paid` gives it. `step` gives `false` and the old state for an event or a state that the machine doesn't have. `enc` writes the fields in their order, each with its lowest byte first, and keeps only the low bytes of a number that doesn't fit its field.
+Tables use one integer key and a final `_` fallback. Keep rows whole per line, one number, string or name per cell. `!fsm` lists space-separated states indexed from 0 (`I`, e.g. `@Order.Paid`). Unknown events or states give `false` and the old state via `step`. `enc` writes fields in order, low byte first, discarding excess high bytes.
 
-`%item.price`, `(@item 1).price`, `(.price x)` and `(getf Item price x)` read a field. `(upd x price 5 sold true)` replaces fields and computes the values in this order. The place of a field comes from the type of the value. Where that isn't known, as behind a generic function, `E_TYPE_FIELD_UNKNOWN` asks for `getf`. A record with one field is that field.
+Read `%item.price`, `(@item 1).price`, `(.price x)` or `(getf Item price x)`. Use `getf` if type inference fails (`E_TYPE_FIELD_UNKNOWN`). `(upd x price 5 sold true)` evaluates replacements in order. Single-field records equal their field.
 
-`!use "other.bf" (@name ...)` links functions of a compiled module, `!use "other.bf" *` all of them. It starts a line, anywhere in a `.bfc` or `.bfp` file, and nothing else stands behind it. The module lies beside the file, or `--link PATH/other.bf` names it. A link that no `!use` takes is refused. If two modules have different functions of one name, name the one you mean, once, after every `*`. A name in the list can't be defined in the file as well. Functions that call each other come in together, but only those you name can be called. An own function with the name of one that `*` brings stands for it, and the reply names it under `replaced`. A module holds no names of types and fields. They are read in `other.bfp` beside it, which must be the source it was built from. A type comes along if you name it, as in `Cmd::Stop`, or use a function that takes or gives it; behind `*` a variant such as `Stop` is enough. One name means one type in a program.
+Link with a line `!use "other.bf" (@name ...)` or `!use "other.bf" *` anywhere in `.bfc` or `.bfp`. Supply adjacent modules or `--link PATH/other.bf` (unused links fail). Resolve conflicts once by explicit name after all stars. Explicit imports forbid local redefinition. Locals override star imports (`replaced`). Mutually recursive imports travel together, only selected names callable. For type and field names include the exact original `other.bfp` beside the module. Name types via `Cmd::Stop` or imported signatures. After `*`, `Stop` suffices. Type names are unique program-wide.
 
-**Instructions.** In a body, `(cfg (b0 () ... ) ...)` writes the blocks directly: `%0` is a register, `^0` a block parameter, only basic operators such as `+` or `w+` are allowed, and a block ends in `ret`, `jmp`, `br`, `match` or `trap`. A block that is jumped back to is a `loop` with a measure, and no other block can have either. Every block has to be reached from `b0`. You need this only to read the output of `compact`, or for a loop whose exact instructions matter.
+**Instructions.** `(cfg (b0 () ... ) ...)` exposes blocks for `compact` output or precise loops. Use `%0` for registers, `^0` for block arguments, basic operators (`+`, `w+`) and final `ret`, `jmp`, `br`, `match` or `trap`. All blocks must be reachable from `b0`. Exactly the back-edge targets take `loop` and a measure.
 
 ```bfc tested
 !bf2 blocks
@@ -819,7 +823,21 @@ test summed:(assert (== (@sum_to 4) 10))
 
 [The agent protocol](https://baifai.dev/docs/protocol/) covers JSON source, patches and the server. Less common operators: `(copy x)`, `(proj 0 t)` for `(.0 t)`, `(ctor Name x)`, `(call @f x)`, `(@self x)` for a call to the function itself, and `fold_adt` for `cata`. Long names such as `add`, `eq`, `not`, `ushr` and `list_of` mean the same as `+`, `==`, `!`, `>>>` and `list`.
 
-**Short form (experimental).** A `.b` file is Python that leaves out what says nothing, such as commas, `def` and `return`; plain Python runs too. [One page](https://baifai.dev/docs/short/) teaches it. Its programs are tested, not proven, so use `.bfc` where a proof counts. The compiler for it isn't in the download: in a checkout on a Mac with Apple silicon, `make short-run FILE=shop.b` builds it, compiles your program and prints what `show` asks for.
+**Short form (experimental).** `baifai FILE.b` or `baifai run FILE.b` interprets [short form](https://baifai.dev/docs/short/) or Python spelling with built-in modules, no Python or checkout.
+
+- `baifai check FILE.b`, `baifai FILE.b --typed` and `baifai run FILE.b --typed` compile, run written checks and explore calls without expected answers. `baifai compile FILE.b NEW.bf` skips exploration and saves only on success to a new path. No interpreter fallback.
+- `--json` gives [typed diagnostics](https://github.com/tommac/baifai/blob/v2.3.0/docs/SHORT_REFERENCE.md#typed-command) (`line` from 1 or `null`, checked repairs). `baifai FILE.b --json` selects typed mode. Exits 0 success, 1 refusal or failed check, 2 usage or file error, 3 limit. Checks and exploration share 30 million VM steps, depth 1,000.
+- Schema 1 separates `lowering.status`, `written.status`, `written.assertions` and `exploration.status`. Zero assertions give `absent` after completion. Exploration limit after passing assertions still exits 3 without artifact digest or proof. `next_action` is advisory.
+- `show f(2)` displays, `? f(2) == 4` checks. Interpreter uses shared mutable values, no typing, generation or retry. Failed checks exit 1, 30 million steps exit 3. For proof use strict `build-total`.
+- Assigned `None` is a value. Unassigned reads fail, including after zero loop iterations.
+- `match` can name a local (`match = re.fullmatch(r"([a-z]+)" s)`). For patterns use `match x` with indented cases.
+- Typed maps need one value type. Conflicts may name both literal keys. Before switching to records, preserve lookup, mutation and missing-key behavior.
+- Use distinct parameters. Both modes refuse duplicate arguments, including `f(1 x=3)` for `f(x y=2)`.
+- Untyped `f(x=1, **{"x": 2})` raises `TypeError` before calling `f`. Dictionary unpack keeps the last value.
+- `baifai part FILE.b NAME ...` shows declarations, dependencies and callers. Add [--complete](https://github.com/tommac/baifai/blob/v2.3.0/docs/SHORT_REFERENCE.md#complete-views) for all named dependencies. Optional `--limit BYTES` (exit 3 with omissions and retry) and `--source SHA256`. No proof.
+- Pipe the first header line and edited declarations alone to `baifai put FILE.b`. Reread on any file change. Separate replacements, preserving every joint binding. Dropped names, grouped statements and loose examples or assertions are refused without writes. Recheck after edits.
+
+In untyped Python, empty dictionaries skip hashing. `{}.pop([], 7)` gives `7`, `{}.pop([])` raises `KeyError` with that list. See [map types](https://github.com/tommac/baifai/blob/v2.3.0/docs/SHORT_REFERENCE.md).
 
 ## More
 

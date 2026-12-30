@@ -15,8 +15,10 @@ tiktoken 0.12.0 were 88 for the fixture, 4 for no-op enrollment, 108 for
 the first accepted postcondition patch and 1,687 for the regression test.
 Counts exclude prompts and replies. Provider totals are unavailable.
 
-The same six undesired approvals reproduced on the original release candidate
-41f7551055f1. The fix compares every protected name on a pinned transition
-and keeps alias filtering only for the historical unpinned comparison.
-The changed declaration including its part header took 224 visible tokens,
-up from 208. Run the controls under make guarantees before promotion.
+The driver now compares the complete candidate declaration set for pinned edits.
+The historical name filter still applies to comparisons without a policy request.
+Guest driver 00d2e17d2042 passed all 17 continuity outcomes including both
+approval modes. The change prevents extra protected names from escaping review.
+It grants no additional proof about the VM, the native backend or later use.
+The declaration with its part header took 208 visible tokens before and 224
+after. The focused test returned 414 tokens using the same tokenizer as above.

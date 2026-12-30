@@ -1,0 +1,3 @@
+| Iteration | Evidence | Recommendation and test | Status |
+|---|---|---|---|
+| One typed short response with a shared budget | The VM returns separate body and contract step counters. A generator invoked once per function can spend a fresh budget each time unless the caller carries the remainder, including the last call. | Give checked guest calls a shared execution budget value. Have two calls spend it, the second in its contract. Require one step too many to fail, exact exhaustion to succeed without another call and the original assertion report to survive a stopped search. | Proposed (unsigned). The standalone command accounts for both counters after each invocation. A budget shared inside the VM remains open. |

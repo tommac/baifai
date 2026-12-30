@@ -1,0 +1,3 @@
+| Iteration | Evidence | Recommendation and test | Status |
+|---|---|---|---|
+| Select result reasoning before lowering | Flattening a function can move its postcondition into the body. Tuple lowering can synthesize a postcondition to check a call. Choosing the proof mode from the lowered node confuses these cases. | Keep the source obligation on each lowered assertion and report it with the failing instruction. Check both a result with a guarded division and a safety-only helper call, then invert the guard and replay the failing input. | Proposed (unsigned). The verifier keeps a result-mode flag across projection and joins. Per-assertion provenance remains open. |

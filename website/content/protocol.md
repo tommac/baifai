@@ -7,7 +7,7 @@ The CLI reads compact source (`.bfc`), arity-prefix Polish modules (`.bfp` / `!b
 | `schema` | Print the full manifest, `--compact` discovery index (`<500` tokens) or `--guide <profile>` starter guide. |
 | `bootstrap` and `self-build` | Verify the three-stage self-hosting fixed point or compile source with the guest BAIFAI compiler (`compiler.bf`). |
 | `assemble` | Lower and compile compact, `!bf2p` or JSON source through the guest compiler to a checked `.bf` binary. |
-| `build-total` | Compile through the guest compiler under the strict zero-crash totality gate (`FLAG_TOTAL_PROVEN`). |
+| `build-total` | Compile through the guest compiler under the strict totality check under the stated preconditions (`FLAG_TOTAL_PROVEN`). |
 | `bindgen` | Lower a verified `.bf` module to `js` (JS/Wasm), freestanding `c11`, `go` or `wgsl` host bindings. |
 | `app-build` and `app-serve` | Build a multi-module `!bf2p` / `.bfc` interactive application bundle and serve it locally. |
 | `inspect` and `compact` | Recover `.bf2.json`, editable `--source` (`type_pool`) or `--compact` `.bfc` wire. |

@@ -34,6 +34,7 @@ def rules():
 def controls():
     # Each fixed input violates the stated condition or traps on the indicated path.
     for name, definition, args in [
+        ("recur", "(I)->I ~ $0 ? (>= $0 0) ! (== $ret (if (== $0 0) 7 9)):(if (== $0 0) 7 (@recur 0))", [1]),
         ("join", "(I)->I ! (!= $ret 23):(if (== $0 23) 23 $0)", [23]),
         ("wrong_arg", "(I I)->I ! (== $ret (if (== $0 23) 1 0)):(if (== $1 23) 1 0)", [23, 0]),
         ("wrong_pair", "(I I I)->I ! (== $ret (if (== $0 $1) 8 9)):(if (== $2 $0) 8 9)", [1, 1, 0]),
@@ -104,6 +105,37 @@ def branches(cli, guest, root):
         rows.append(row)
         return image
 
+    # A contradictory premise cannot justify a proof by eliminating every input.
+    empty = root / "noinput.bfc"
+    empty.write_text("!bf2 checks\nfn noinput(I)->I ? (& (== $0 23) (!= 23 $0)):0\n")
+    refused = build("build-total", empty, empty.with_suffix(".bf"))
+    require(not refused["success"] and "proof_scope" not in refused and not refused.get("total_proven")
+            and refused["diagnostics"][0]["code"] == "E_PRE_UNSAT", refused)
+    # Preserve the original result obligation across scalarization. The callee
+    # still requires a nonzero input even when the caller promises a result.
+    per = "!bf2 division\nfn per(I)->I ? (!= $0 0):(/ 100 $0)\n"
+    guarded = "fn guarded(I)->I ! (== $ret (if (== $0 0) 0 (/ 100 $0))):(if (!= $0 0) (@per $0) 0)\n"
+    for alias, body, examples in [
+        ("guarded", guarded, [[0, 0], [1, 100], [-2, -50], [HIGH, 0]]),
+        ("direct", "fn direct(I)->I ? (!= $0 0) ! (== $ret (/ 100 $0)):(@per $0)\n",
+         [[1, 100], [-4, -25], [LOW, 0]]),
+    ]:
+        src = root / f"{alias}.bfc"
+        src.write_text(per + body)
+        check(alias, "guarded_call", src, examples)
+    wrong = root / "wrong_guard.bfc"
+    wrong.write_text(per + guarded.replace("(!= $0 0)", "(!= $0 1)"))
+    raw = wrong.with_suffix(".bf")
+    built = build("self-build", wrong, raw, "--compiler", guest, "--cross-check")
+    require(built["success"] and built["cross_checked"] and built["sha256"] == digest(raw), built)
+    rejected = build("build-total", wrong, root / "wrong_guard.cert.bf")
+    require(not rejected["success"] and "proof_scope" not in rejected and not rejected.get("total_proven"), rejected)
+    error = rejected["diagnostics"][0]
+    require(error["code"] == "E_COUNTEREXAMPLE" and error["alias"] == "per"
+            and error["details"]["underlying_code"] == "E_PRECONDITION"
+            and "overruled_proof" not in error["details"]
+            and error["details"]["counterexample"] == error["witness"]["entry_args"] == [0], error)
+    calls(cli, raw, [("guarded", [0], "E_PRECONDITION")], built["program_id"])
     for alias, definition, examples in rules():
         src = root / f"{alias}.bfc"
         src.write_text(definition)

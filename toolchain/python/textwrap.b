@@ -16,6 +16,7 @@ m__broken(w)
 m__chunks(text) = [y for x in re.split(r'(\s+)', text) if x for y in m__broken(x)]
 m__wrap(text, width=70, initial_indent='', subsequent_indent='', expand_tabs=True, replace_whitespace=True, drop_whitespace=True, break_long_words=True, break_on_hyphens=True, tabsize=8, max_lines=None, placeholder=' [...]')
   if width <= 0: raise ValueError('invalid width ' + repr(width) + ' (must be > 0)')
+  if max_lines is not None and len(initial_indent if max_lines < 2 else subsequent_indent) + len(placeholder.lstrip()) > width: raise ValueError('placeholder too large for max width')
   if expand_tabs: text = text.expandtabs(tabsize)
   if replace_whitespace: text = re.sub(r'\s', ' ', text)
   t = m__chunks(text) if break_on_hyphens else [x for x in re.split(r'(\s+)', text) if x]
@@ -56,6 +57,7 @@ m__wrap(text, width=70, initial_indent='', subsequent_indent='', expand_tabs=Tru
 m__fill(text, width=70, **k) = '\n'.join(m__wrap(text, width, **k))
 m__shorten(text, width, **k) = m__fill(' '.join(text.strip().split()), width, max_lines=1, **k)
 m__dedent(text)
+  if not isinstance(text, str): raise TypeError(f"expected str object, not '{type(text).__name__}'")
   ls = [l if l.strip() else '' for l in text.split('\n')]
   ps = [re.match(r'[ \t]*', l)[0] for l in ls if l]
   if not ps: return '\n'.join(ls)

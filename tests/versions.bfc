@@ -55,9 +55,63 @@ fn small()->S:(str_concat (@seed 101 0) (str_concat " " (@seed 102 1)))
 fn go(I I S)->S ~ (clamp (- $1 $0) 0 4294967296):(if (>= $0 $1) $2 (@go (+ $0 1) $1 (str_concat (str_concat $2 (@seed $0 (+ 3 (@rb $0 40 3)))) "\n")))
 fn num(Bytes I I)->I ~ (clamp (- (bytes_len $0) $1) 0 100):(match (byte_at $0 $1) ((_) $2) ((c) (@num $0 (+ $1 1) (+ (* $2 10) (- c 48)))))
 fn bad(Bytes I)->B ~ (clamp (- (bytes_len $0) $1) 0 4294967296):(match (byte_at $0 $1) ((_) false) ((c) (if (== c 66) true (@bad $0 (+ $1 1)))))
+type D = {I S}
+type Hist = (* D D D D D {D D})
+fn fill_one(D I)->D:(map_put $0 (w* 2 $1) (i64_to_str $1))
+fn original(I)->D:(fold (range 0 $0) (map_new I S) @fill_one)
+; Share a tree, fork twice from old versions, and keep different versions as keys and as values.
+fn forks(I)->Hist:
+  (let ((a (@original $0)) (b (map_put a -1 "lo")) (c (map_del b 0)) (d (map_put c 2 "other"))
+        (e (map_put a 1 "mid")) (m (map_put (map_put (map_put (map_new D D) a b) c d) e a)))
+    (tup a b c d e m))
+fn erase_one(D I)->D:(map_del $0 (w* 2 $1))
+fn preserved(Hist I)->B:
+  (let ((a (.0 $0)) (b (.1 $0)) (c (.2 $0)) (d (.3 $0)) (e (.4 $0)) (m (.5 $0)) (base (@original $1))
+        (again (map_put d 2 "1")) (repaired (map_put (map_del again -1) 0 "0")))
+    (& (== (map_len a) $1) (== (map_len b) (w+ $1 1)) (== (map_len c) $1) (== (map_len e) (w+ $1 1))
+       (== (map_get c 0) (none O<S>)) (== (get_or b 0 "") "0") (== (get_or d 2 "") "other")
+       (== (get_or c 2 "") "1") (== (get_or e 1 "") "mid") (== (get_or (map_keys c) 0 0) -1)
+       (== (get_or (map_keys a) 0 -1) 0) (== (get_or (map_keys e) 1 -1) 1)
+       (== (map_len m) 3) (== (get_or m base (map_new I S)) b) (== (get_or m again a) d)
+       (== (get_or m e c) base) (== (map_del b -1) base) (== (map_del e 1) base)
+       (== repaired base) (== again c) (== a base) (== (map_del c 0) c)
+       (== (fold (range 0 $1) repaired @erase_one) (map_new I S)) (== a base)))
+fn edge(B I)->B:(& $0 (@preserved (@forks $1) $1))
+fn edges()->B:(fold (list I 7 8 9 15 16 24 31 32 33 48 64 65) true @edge)
+test tree_versions:(assert (@edges))
 fn cli_main([S])->(* I [(* S Bytes)] Bytes Bytes):
-  (let ((o (str_to_bytes (@go (@num (str_to_bytes (get_or $0 1 "0")) 0 0) (@num (str_to_bytes (get_or $0 2 "9")) 0 0) (if (== (@small) (@known)) "" "BAD: not what the virtual machine gives\n")))))
-    (tup (if (@bad o 0) 1 0) (list_new (* S Bytes)) o b""))
+  (let ((h (@forks 1025)) (o (str_to_bytes (@go (@num (str_to_bytes (get_or $0 1 "0")) 0 0) (@num (str_to_bytes (get_or $0 2 "9")) 0 0) (if (== (@small) (@known)) "" "BAD: not what the virtual machine gives\n")))))
+    (tup (if (& (! (@bad o 0)) (@edges) (@preserved h 1025) (@stress 1000000)) 0 1) (list_new (* S Bytes)) o b""))
+; Keep sixteen maps. Change one, sometimes keeping the result in a different place.
+; Read both sides of every edit and compare with an independently indexed list.
+type Keys = {I I}
+type Pair = (* Keys [I])
+type Pool = [Pair]
+fn choose(I I)->I:(band (>>> (w* (bxor $0 (w* $1 -7046029254386353131)) -4658895280553007687) 25) 0x7fffffff)
+fn missing(I)->I:-1
+fn initial(I)->Pair:(tup (map_new I I) (tabulate $0 @missing))
+fn read(Pool I)->Pair:(match (list_get $0 $1) ((_) (@initial 0)) ((s) s))
+fn write(['0] I '0)->['0]:(match (list_set $0 $1 $2) ((_) $0) ((s) s))
+fn check(I I I Keys)->I:
+  (if (== (get_or $3 $1 -1) $2) (w+ $0 (b2i (!= $2 -1))) -10000)
+fn clean(Pair)->B:
+  (& (== (foldi (.1 $0) 0 @check (.0 $0)) (map_len (.0 $0))) (== (list_len (map_keys (.0 $0))) (map_len (.0 $0))))
+fn change_map(Pool I)->Pool:
+  (let ((r (@choose $1 1)) (i (band r 15)) (j (if (== (band r 48) 0) (band (>>> r 6) 15) i))
+        (a (@read $0 i)) (m (.0 a)) (row (.1 a)) (key (% (@choose $1 2) 97)) (old (get_or row key -1))
+        (del (< (band (>>> r 12) 7) 3)) (v (if del -1 $1))
+        (b (tup (if del (map_del m key) (map_put m key v)) (@write row key v)))
+        (c (@write $0 j b)))
+    (if (& (== (get_or m key -1) old) (== (get_or (.0 b) key -1) v)
+           (== (get_or (.0 (@read $0 i)) key -1) old)
+           (if (== (band $1 255) 0) (& (@clean a) (@clean b)) true))
+      c (list_new Pair)))
+fn start(Pool I Pair)->Pool:(list_push $0 $2)
+fn all_maps(B Pair)->B:(& $0 (@clean $1))
+fn stress(I)->B:
+  (let ((result (fold (range 0 $0) (fold (range 0 16) (list_new Pair) @start (@initial 97)) @change_map)))
+    (& (== (list_len result) 16) (fold result true @all_maps)))
+test small_forks:(assert (@stress 192))
 fn cli_crash([S] S)->(* I [(* S Bytes)] Bytes Bytes):(tup 9 (list_new (* S Bytes)) b"" (str_to_bytes (str_concat $1 "\n")))
 fn known()->S:"101 ok -7780754003483289830 102 ok -2573150752548980393"
 test small_cases:(assert (== (@small) (@known)))

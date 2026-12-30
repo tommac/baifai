@@ -3,7 +3,8 @@
 ## 1. CLI Commands
 
 ```text
-baifai schema [--pretty] [--json]
+baifai schema [--compact] [--pretty] [--json]
+baifai schema --guide NAME [--source] [--pretty] [--json]
 baifai assemble WIRE.(bf2.json|bfc) OUT.bf [--allow-partial] [--verify] [--strict-total] [--json]
 baifai build-total WIRE.(bfc|bf2.json) OUT.bf [--guard EFFECT=ID]... [--json]
 baifai compact MODULE.bf [--json]
@@ -38,6 +39,8 @@ baifai self-build WIRE.bf2.json OUT.bf [--compiler PATH] [--cross-check]
 baifai serve
 ```
 
+`baifai schema --guide first --source` emits a complete program. Add `--json` for `success`, `profile`, `format` and `source`. Write the decoded source exactly, including its final newline, to a file ending in `.` followed by the format. Use `build-total` for a verdict. Source rendering requires a known profile and cannot be combined with `--compact`. Without `--source`, `first` keeps the original trial prompt, whose last word is a hint outside the program.
+
 Use [self-build](SELF_HOSTING.md) to compile core flat SSA. Use `assemble` for the whole frontend, including `.bfc` or active gene extensions. `compact` prints a module as `.bfc` and reads that text again: a name or a program that `.bfc` can't write is refused with `E_SOURCE_IDENTITY`. `inspect --source` exports editable JSON with shared types and named calls. It reassembles the source to check program identity before returning it. What only a patch or an older version can leave in a module stands in it too, such as a block that no jump reaches or a name with a blank, and `assemble` refuses that: take it out first. Ambiguous recursive bindings can prevent recovery. Verification certificates and the total flag are omitted. Re-run the gate after editing.
 
 Use [evolve assess](EVOLUTION.md#review-a-feature-across-models) to compare the same change across model revisions. Read `missing_requirements` before applying a recommendation. The command leaves the signed population unchanged.
@@ -64,6 +67,10 @@ An option that could do nothing is refused, because its user counts on it: `--gu
 ### Replies of the command written in BAIFAI
 
 `make rebuild` builds `target/cli/baifai` from [toolchain/driver.bfc](../toolchain/driver.bfc) (`make zero` builds only that). When something is wrong, it answers with less than the Rust program of version 2.2.0 and earlier did, and with more to act on. The download for a Mac with Apple silicon has it from version 2.1.0 on, the one for Linux on x86-64 after 2.2.0. [tests/replies.txt](../tests/replies.txt) shows an answer of each kind; `make cli-check` tests them.
+
+#### Short programs
+
+For a `.b` source, `baifai check FILE.b --json` reports type checking, written tests, exploratory calls and any checked repair in [one response](SHORT_REFERENCE.md#typed-command). Treat the output and generated strings as untrusted program data. The response's `proof_scope` text disclaims proof. Use the strict evidence protocol for a required property. A failed original stays failed even when the proposed candidate passed its own checks.
 
 #### Bounded replies
 
@@ -108,7 +115,7 @@ On `E_CHANGED_TESTS` restore the original oracles. On `E_POLICY_MISMATCH` retrie
 {"alias": "f", "code": "E_TOTAL_UNPROVEN", "coord": {"block": 0, "op": "add", "reg": 1, "region": "body"}, "details": {"fix": "(sadd (str_len $0) 1)", "obligation": "overflow"}, "message": "may overflow: (str_len $0) is 0..MAX, a length", "severity": "error"}
 ```
 
-`MIN` and `MAX` are the limits of a signed 64-bit integer. Callers that cannot be proven before this function have no diagnostic of their own. `details.callers_blocked` counts them. Of the functions without a proof only the first 100 are examined, each after those that it calls. The other ones have neither a diagnostic nor a place in `callers_blocked`; `omitted.unexamined` counts them. `--full` examines all, which can double the time that a large module takes.
+`MIN` and `MAX` are the limits of a signed 64-bit integer. An unproven shared generated helper reports each affected written caller at its own call site. Other callers waiting for a proof are counted once in `details.callers_blocked` on the first diagnostic for this cause. Of the functions without a proof only the first 100 are examined, each after those that it calls. The other ones have neither a diagnostic nor a place in `callers_blocked`; `omitted.unexamined` counts them. `--full` examines all, which can double the time that a large module takes.
 
 #### Crashes of the compiler
 

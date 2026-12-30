@@ -1,16 +1,16 @@
 # BAIFAI — Versioning and Release Boundary
 
-## Next version
+## Version 2.3.0 candidate
 
 - The command written in Rust is gone from this repository, with its source and tests. Its last version, 2.2.0, is the second command of the checks that compare two: `make cross` builds it from the tag outside the repository. [What went with it](SELF_HOSTING.md#what-went-with-the-rust-command) lists what the BAIFAI command can't do.
-- On Linux on x86-64, the download has the command written in BAIFAI. There are no more downloads for Intel Macs and for Linux on ARM64, because BAIFAI has no backend for them. Version 2.2.0 is their last.
+- On Linux on x86-64, the download has the command written in BAIFAI. The next release excludes Intel Macs and Linux on ARM64, because BAIFAI has no backend for them. Version 2.2.0 is their last.
 - A build of BAIFAI starts from the command and the backend of the last release (`make start`), on a Mac with Apple silicon.
 
-## Version 2.3.0
+### New commands and guarantees
 
 - Strict guest edits preserve existing requirements. For pure edits use `commit --require-proven --edit-entry NAME` with the [operator's external pin](AGENT_PROTOCOL.md#pin-a-requirement-outside-the-workspace) to protect the base and tests across versions. Strict replies include `proof_scope`.
 - Checks can reuse facts about immutable inputs across a return. The [verification plan](VERIFICATION.md) distinguishes these proofs from tests of the interpreter and native backend.
-- The command is written in BAIFAI on both supported targets. Downloads are available for Apple silicon and Linux x86-64. Agents can use `part`, `put` and file-specific `guide` on both. For migrations from a Rust command see [self-hosting](SELF_HOSTING.md).
+- The command is written in BAIFAI on both supported targets. The candidate targets Apple silicon and Linux x86-64. Agents can use `part`, `put` and file-specific `guide` on both. For migrations from a Rust command see [self-hosting](SELF_HOSTING.md).
 
 The optional flags and reply fields change the CLI minor version. The language and binary format keep their existing versions. Old proofs do not supply a new external pin.
 

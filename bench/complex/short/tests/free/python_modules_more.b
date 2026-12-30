@@ -79,6 +79,40 @@ def said(f):
 ? said(lambda: (OrderedDict([("a", 1), ("b", 2)]), OrderedDict())) == "(OrderedDict({'a': 1, 'b': 2}), OrderedDict())"
 ? said(lambda: (OrderedDict(a=1, b=2) == OrderedDict(b=2, a=1), OrderedDict(a=1, b=2) == {"b": 2, "a": 1})) == '(False, True)'
 ? said(lambda: (isinstance({}, OrderedDict), isinstance(OrderedDict(), dict), isinstance(Counter(), dict), type(Counter("a")))) == "(False, True, True, <class 'collections.Counter'>)"
+def empty_pop(d):
+    k = []
+    if d.pop(k, 41) != 41:
+        return False
+    try:
+        d.pop(k)
+    except KeyError as e:
+        return e.args[0] is k and len(d) == 0
+    return False
+def after_pop():
+    d = {"a": 3}
+    return (d.pop("a"), d.pop({"a"}, 17))
+class NoHash:
+    def __hash__(self):
+        raise ValueError("hashed")
+def pop_default(d, k):
+    return d.pop(k, 7)
+def get_default(d, k):
+    return d.get(k, 7)
+def delete_key(d, k):
+    del d[k]
+def pop_key(d, k):
+    return d.pop(k)
+? empty_pop({})
+? empty_pop(Counter())
+? empty_pop(defaultdict(list))
+? after_pop() == (3, 17)
+? pop_default({}, NoHash()) == 7
+? said(lambda: pop_default({"a": 1}, NoHash())) == 'ValueError: hashed'
+? said(lambda: pop_default({"a": 1}, [])) == "TypeError: unhashable type: 'list'"
+? said(lambda: pop_default(OrderedDict(), [])) == "TypeError: unhashable type: 'list'"
+? said(lambda: get_default({}, [])) == "TypeError: unhashable type: 'list'"
+? said(lambda: delete_key({}, [])) == "TypeError: unhashable type: 'list'"
+? said(lambda: pop_key(defaultdict(list), {"a"})) == "KeyError: {'a'}"
 ? said(lambda: digits + "x") == "'0123456789x'"
 ? said(lambda: (os.path.join("a", "b", "/c", "d"), os.path.join("a/", "b"))) == "('/c/d', 'a/b')"
 ? said(lambda: (os.path.splitext("x/a.tar.gz"), os.path.splitext(".bashrc"))) == "(('x/a.tar', '.gz'), ('.bashrc', ''))"

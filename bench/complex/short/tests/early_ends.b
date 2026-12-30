@@ -4,7 +4,7 @@ clock(m) "{m // 60:02}:{m % 60:02}"
 cut_at(s)
   m = re.search(r"\d+" s)
   if m: return (s[:m.start()] m[0] s[m.end():] m.span() m.groups())
-  (s "" "" (0 0) [])
+  (s "" "" (0 0) ())
 spots(s) = [(m[0] m.start()) for m in re.finditer(r"[a-z]é?" s)]
 told(xs)
   for x in xs
@@ -22,8 +22,8 @@ pick(p) = p.alt or p.name or "-"
 pick2(p) = p.name or p.alt or "-"
 some(n) = P("" none n) if n < 1 else P("a" "b" n)
 has(d k) = "yes" if d.get(k) else "no"
-order(ps) = sort(ps -ps[k] k)
-dbl(d) = dict(d w d[w] * 2)
+order(ps) = sort(ps -ps[it] it)
+dbl(d) = dict(d it d[it] * 2)
 kind(n)
   match
     n < 0: "minus"
@@ -32,7 +32,7 @@ kind(n)
 row(n) = "*" * n if n else "none"
 row2(n) = n * "ab"
 ? clock(125) == "02:05"
-? cut_at("aé12b") == ("aé" "12" "b" (2 4) [])
+? cut_at("aé12b") == ("aé" "12" "b" (2 4) ())
 ? spots("aéb-c") == [("aé" 0) ("b" 2) ("c" 4)]
 ? told([1 2]) == "1\n2\nend"
 ? told([1 -2 3]) == "1\nstop"

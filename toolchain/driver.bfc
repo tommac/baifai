@@ -1097,7 +1097,7 @@ fn brief_details([JNode] I [S] I [S])->[S] ? (>= $3 0) ~ (ssub (list_len $2) $3)
 ; a diagnostic with little enough in it for a model that reads many
 fn brief_diag([JNode] I)->S:
   (let ((code (@j_str_or $0 $1 "code" "")) (df (@j_obj_field $0 $1 "details"))
-        (keep (@brief_details $0 df (list S "callers_blocked" "first_difference" "fix" "hole_count" "obligation" "place" "repair" "repairs" "suggested_tactics") 0 (list S)))
+        (keep (@brief_details $0 df (list S "callers_blocked" "first_difference" "fix" "hole_count" "obligation" "place" "record_gap" "repair" "repairs" "suggested_tactics") 0 (list S)))
         (told (>= (@j_obj_field $0 df "suggested_tactics") 0)) (fix (>= (@j_obj_field $0 df "fix") 0))
         (hint (& (| (== code "E_TOTAL_UNPROVEN") (== code "E_UNPROVEN")) (! (| told fix))))
         (all (if hint (list_push keep "\"suggested_tactics\":[\"tactic.tuple_scalarize\",\"strict-total\"]") keep))
@@ -1504,6 +1504,53 @@ fn rich_wire_failure_json(Bytes S S B)->S:
       (match (@why_refused_json bf $1)
         ((_) (match (@check_bf_named_json bf $1 false) ((report) report) ((_) (@guest_error $2))))
         ((report) report)))))
+; A single deleted component must leave both the prefix and suffix equal.
+; Each mismatch with the shifted sequence sets a lower bound on its position.
+; The first mismatch with the unshifted sequence sets the upper bound.
+fn gap_bounds((* I I) I [S] [S])->(* I I):
+  (let ((item (get_or $3 $1 "")))
+    (tup (if (!= item (get_or $2 (+ $1 1) "")) (+ $1 1) (.0 $0))
+         (if (& (< $1 (.1 $0)) (!= item (get_or $2 $1 ""))) $1 (.1 $0))))
+fn field_type_json(I [JNode])->S:(@jn_emit 10000000 $1 $0 false 0)
+fn field_gap(S S (* S [S]) (* I I))->S:
+  (let ((lo (.0 $3)) (hi (.1 $3)) (record (.0 $2)))
+    (if (> lo hi) $0
+      (let ((a (i64_to_str (+ lo 1))) (b (i64_to_str (+ hi 1)))
+            (field (get_or (.1 $2) lo ""))
+            (message (if (== lo hi) (@cat6 "missing " record "." field " at field " a)
+                       (@cat5 record " missing one field in positions " a ".." b)))
+            (gap (@cat6 "{\"record\":" (@json_quote record) ",\"first\":" a ",\"last\":"
+                   (str_concat b (if (== lo hi) (@cat3 ",\"name\":" (@json_quote field) "}") "}")))))
+        (@json_obj_set_raw (@json_obj_set_raw $0 "message" (@json_quote message))
+          "details" (@json_obj_set_raw $1 "record_gap" gap)))))
+fn record_diagnostic(I [JNode] {S (* S [S])})->S:
+  (let ((raw (@jn_emit 10000000 $1 $0 false 0)))
+    (if (!= (@j_str_or $1 $0 "code" "") "E_RETURN") raw
+      (match (map_get $2 (@j_str_or $1 $0 "alias" ""))
+        ((_) raw)
+        ((record)
+          (let ((details (@j_obj_field $1 $0 "details"))
+                (expected (@j_kids $1 (@j_obj_field $1 details "expected") "tuple"))
+                (found (@j_kids $1 (@j_obj_field $1 details "found") "tuple"))
+                (n (list_len found)))
+            (if (& (> n 0) (== (list_len expected) (+ n 1)) (== (list_len (.1 record)) (+ n 1)))
+              (@field_gap raw (@jn_emit 10000000 $1 details false 0) record
+                (fold (range 0 n) (tup 0 n) @gap_bounds (map expected @field_type_json $1) (map found @field_type_json $1)))
+              raw))))))
+; Only decorate an existing check failure using the same in-memory source.
+; Keep every diagnostic, coordinate, expected and found type, and witness.
+fn with_result_fields(Bytes S)->S:
+  (if (! (@str_contains $1 "\"E_RETURN\"")) $1
+    (match (bytes_to_str $0)
+      ((_) $1)
+      ((source)
+        (if (! (& (@str_contains source "!bf2p") (@str_contains source "!rec"))) $1
+          (match (@json_parse (str_to_bytes $1))
+            ((_) $1)
+            ((p)
+              (let ((ds (@j_kids (.0 p) (.1 p) "diagnostics")) (fields (@result_fields source)))
+                (if (| (== (list_len ds) 0) (== (map_len fields) 0)) $1
+                  (@json_obj_set_raw $1 "diagnostics" (@list_text (map ds @record_diagnostic (.0 p) fields)))))))))))
 
 ; A module to build on. The decoders behind `patch_to_wire_json` and the compact front end believe the ids, register numbers and groups that
 ; a file states.
@@ -1972,19 +2019,31 @@ fn build_guest_report_json(Bytes Bytes Bytes I I B B S)->S eff(net):
 
 fn cmd_schema([S] B B B)->CliOut eff(net):
   (let ((compact (@has_flag $0 0 "--compact"))
+        (source (@has_flag $0 0 "--source"))
         (guide (@flag_vals $0 0 "--guide" (list S))))
     (if (> (list_len guide) 0)
       (match (@schema_guide_json (get_or guide 0 "") $2)
         ((e) (@finish_err e "E_GUIDE_PROFILE" $1 $2 $3))
         ((gj)
-          (if $1
+          (if (& $1 (! source))
             (@finish_ok_json gj (list FileWrite) $2)
             (match (@json_parse (str_to_bytes gj))
-              ((_) (tup 0 (list FileWrite) (str_concat gj "\n") ""))
-              ((p) (tup 0 (list FileWrite) (str_concat (@j_str_or (.0 p) (.1 p) "guide" gj) "\n") ""))))))
-      (if compact
-        (let ((sj (@schema_compact_json))) (@finish_ok_json sj (list FileWrite) $2))
-        (let ((sj (@schema_full_json $2))) (@finish_ok_json sj (list FileWrite) $2)))))
+              ((e) (@finish_err e "E_SCHEMA_DRIFT" $1 $2 $3))
+              ((p) (@schema_source (get_or guide 0 "") (@j_str_or (.0 p) (.1 p) "guide" "") source $1 $2 $3))))))
+      (if source (@usage_error "--source needs --guide NAME" "schema")
+        (if compact
+          (let ((sj (@schema_compact_json))) (@finish_ok_json sj (list FileWrite) $2))
+          (let ((sj (@schema_full_json $2))) (@finish_ok_json sj (list FileWrite) $2))))))
+; The first trial used a declaration followed by an operator hint. Only the source rendering comments the hint.
+fn schema_source(S S B B B B)->CliOut:
+  (if (| (== $1 "") (& $2 (== $0 "first") (!= $1 "fn f 2:(sadd $0 $1) clamp")))
+    (@finish_err "unexpected guide text" "E_SCHEMA_DRIFT" $3 $4 $5)
+    (let ((body (if (& $2 (== $0 "first")) "fn f 2:(sadd $0 $1)\n; clamp" $1))
+          (out (str_concat body "\n"))
+          (ext (case $0 ("core" "bf2.json") ("game" "bfp") (_ "bfc"))))
+      (if $3
+        (@finish_ok_json (@cat7 "{\"format\":" (@json_quote ext) ",\"profile\":" (@json_quote $0) ",\"source\":" (@json_quote out) ",\"success\":true}") (list FileWrite) $4)
+        (tup 0 (list FileWrite) out ""))))
 
 ; the end of a reply in words: the parameters that nothing reads, the generic functions that nothing calls, the functions that stand for an imported
 ; one, the tests that the strict gate could not run, and the functions that `verify` could only test or didn't look at
@@ -2227,7 +2286,7 @@ fn cmd_assemble_core([S] B B B B)->CliOut eff(fs.read net):
                         (let ((wbytes (str_to_bytes (.0 lw))))
                           (match (@guest_compile_wire comp_bf wbytes 500000000)
                             ((ge)
-                              (@finish_err (match (@wrong_names wbytes (.1 lw)) ((_) (@rich_wire_failure_json wbytes out_p ge (.1 lw))) ((names) (@refused_source names out_p)))
+                              (@finish_err (match (@wrong_names wbytes (.1 lw)) ((_) (@with_result_fields raw_in (@rich_wire_failure_json wbytes out_p ge (.1 lw)))) ((names) (@refused_source names out_p)))
                                 "E_CHECK" $1 $2 $3))
                             ((gb)
                               (let ((raw_bf (.0 gb))
@@ -2855,7 +2914,7 @@ fn cmd_self_build([S] B B B)->CliOut eff(fs.read net):
                         (if is_cmp
                           (match (@guest_compile_wire (match (@resolve_configured_compiler) ((_) comp_bf) ((c) c)) w0 ms)
                             ((re)
-                              (err (+ S (* Bytes Bytes)) (@rich_wire_failure_json w0 wire_p re true)))
+                              (err (+ S (* Bytes Bytes)) (@with_result_fields raw_src (@rich_wire_failure_json w0 wire_p re true))))
                             ((rb)
                               (let ((can_w (match (@inspect_source_json (.0 rb) false) ((_) w0) ((cs) (str_to_bytes cs)))))
                                 (ok (+ S (* Bytes Bytes)) (tup can_w (.0 rb))))))
@@ -4709,7 +4768,7 @@ fn commands(S)->[S]:
 fn usage(S)->S:
   (let ((cache " [--cache FILE] [--no-cache]") (genes " [--gene NAME]... [--genes-dir DIR]") (pop "[--population FILE]"))
     (case $0
-      ("schema" "[--guide NAME] [--compact]")
+      ("schema" "[--guide NAME] [--source] [--compact]")
       ("sync" (str_concat pop " [--genes-dir DIR] [--channel adaptive|stable] [--seed N] [--state-dir DIR] [--trusted-pubkey HEX] [--allow-unsigned] [--verify-binary FILE] [--dry-run-attestation]"))
       ("assemble" (@cat3 "<WIRE> <OUTPUT> [--allow-partial] [--verify] [--strict-total] [--guard EFFECT=ID]... [--link FILE]... [--verify-dirty]" genes cache))
       ("build-total" (@cat3 "<WIRE> <OUTPUT> [--guard EFFECT=ID]... [--link FILE]... [--verify-dirty]" genes cache))
@@ -4774,6 +4833,11 @@ fn idle_options(S)->S:
 ; what else there is to say about a command
 fn more_help(S)->S:
   (case $0
+    ("schema" "
+Use --guide NAME --source for a compilable example. Add --json for profile, format and source.
+  .bfc: first int adt total bitstruct verify meta    .bfp: game    .bf2.json: core
+Without --source, first returns the frozen benchmark prompt with a trailing hint.
+")
     ("part" "
 Shows pieces of .bfc files with what they use and who uses them. Without WHAT it lists all names. A WHAT is
   a name (@f, Type) or a module (x.bf): the declaration, in short what it uses, and where it is used, also in the files beside it
@@ -5344,6 +5408,9 @@ fn edit_scope(Bytes Bytes Bytes (* [S] S) [S])->S:
             (q (@json_obj_set_raw p "edit_entry" (@json_quote (@flag_val $4 0 "--edit-entry" ""))))
             (s (@json_obj_set_raw q "pin" (@json_quote pin))))
         (@json_obj_set_raw s "policy" "{\"version\":1,\"effects\":[],\"tests\":\"all\",\"max_steps\":100000,\"max_depth\":1000}"))))
+; The plain command as a dependency of a program with an entry point of its own.
+fn guest_command([S])->CliOut eff(fs.read net rand):(@cli_main $0)
+fn guest_crash([S] S)->CliOut eff(fs.read):(@cli_crash $0 $1)
 
 ; The rest of the program. The start programs, which have to build this file as well, drop without a word all that follows a line starting with !use or !bf2
 ; up to the next line starting with !, and cut a "?" off its expression. So these lines come last, this file has no !bf2 line, and it says (try X) for X?.
@@ -5365,7 +5432,7 @@ fn edit_scope(Bytes Bytes Bytes (* [S] S) [S])->S:
 !use "why.bf" *
 !use "assembler.bf" (@asm.assemble)
 !use "compiler.bf" (@selfhost.compile_wire_to_bf @selfhost.run_bf_tests @selfhost.check_bf @selfhost.roundtrip_bf @wire.parse_document @hash.integrate_wire_doc @bf.encode_module)
-!use "bf2p.bf" (@expand_bf2p @extract_use_directives @module_of_source @needs_bf2p @parse_use_directives @source_beside)
+!use "bf2p.bf" (@expand_bf2p @extract_use_directives @module_of_source @needs_bf2p @parse_use_directives @result_fields @source_beside)
 !use "bindgen_app.bf" (@check_no_effects @compute_bf_program_id @effects_of_functions @emit_app_bundle @emit_bindgen_files @has_an_effect @made_names @pure_tests)
 !use "cli_core.bf" (@field_fault @inspect_source_json @inspect_wire_json @keep_proofs @patch_to_wire_json @promises_bf @policy_tests_bf @schema_compact_json @schema_full_json @schema_guide_json @share_proofs @wire_name_errors @written_errors @read_declared @number_kind @plain_json @plain_module @no_json)
 !use "compact.bf" (@count_wire_tokens @decompile_bf_to_compact @diag_trailing_paren @lex_compact @lower_bfc @lower_bfc_to_wire @lower_compact_plain @lower_or_closer @lower_source @span_json @spent @wire_types_fit)

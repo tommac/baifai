@@ -1,0 +1,3 @@
+| Iteration | Evidence | Recommendation and test | Status |
+|---|---|---|---|
+| Carry input comparisons into result checks | A sentinel check can use `(!= -1 $0)` in the body and `(== $0 -1)` in the result condition. Forgetting the decision at return leaves the verifier unable to connect those two tests. | Have the proof report identify the input comparison and the decision used at a return. Require swapped operands and opposite tests to name one comparison. Omit the fact where paths disagree or the store exceeds its capacity, and replay a rejected inverted branch on the same program. | Proposed (unsigned). The comparison can cross a region boundary. Its origin is absent from the report. |

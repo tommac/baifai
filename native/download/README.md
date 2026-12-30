@@ -14,6 +14,8 @@ baifai run hello.bf --allow-io
 
 `build-total` accepts a program only if it can prove that no input makes it crash and the tests that print nothing pass. `run` executes all tests, and `--allow-io` lets them print. The last command prints `Hello, BAIFAI`.
 
+To run a short program without Python, put `square(x) = x * x`, `show square(7)` and `? square(7) == 49` on separate lines in `square.b`. Run `baifai square.b`. The command prints `49` and reports the test. This checks the example only. The interpreter stops at 30 million steps. See `GUIDE.md` for editing individual declarations.
+
 The `PATH` line lasts until you close the shell. To keep the command, move `baifai/` where you want it and link `baifai/bin/baifai` from a folder on your `PATH`. Keep the folder in one piece, because the command reads its compiler from there.
 
 ## Contents

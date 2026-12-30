@@ -29,7 +29,7 @@ type Cert = (* I I S S Diag)
 type ModRec = (* S [TypeEnt] {TypeEnt I} {Bytes NodeRec} {S Bytes} {Bytes Cert} B Search)
 type SymVar = (* I I I)
 type ExactSum = (* I (* I I128) (* I I128) B)
-type Dbm = (* [SymVar] {SymVar I} [[I128]] {SymVar B} {SymVar B} B I [ExactSum])
+type Dbm = (* [SymVar] {SymVar I} [[I128]] {SymVar B} {SymVar B} B I [ExactSum] B)
 type DbmExit = (* Dbm Opd I)
 type Keep = (* I [I])
 type AdtNode = (* I Opd I [I])
@@ -1140,7 +1140,7 @@ fn why_lengths(Case Attempt)->Attempt:
 ; `try_prove_with_zones` for the flat code of a function, which has no postcondition of its own. $2: `flat_work`
 fn why_flat(Case NodeRec I)->Attempt:
   (let ((holds (tup 0 0 (@why_nothing)))
-        (start (list Dbm (@dbm_alloc_params (@dbm_with_work (@dbm_new) 0) (.2 $1) 0)))
+        (start (list Dbm (@dbm_alloc_params (@dbm_with_work (@dbm_for_result (.0 (.8 (.2 $0)))) 0) (.2 $1) 0)))
         (pre (.1 (.7 $1)))
         (p (if (.0 (.7 $1)) (@why_run pre start $2 (@keep_all)) (tup true (list DbmExit) false))))
     (if (! (@types_all_scalar (.2 $1) 0)) (tup 1 4 (@why_nothing))
@@ -1571,14 +1571,29 @@ fn why_report([Report] Bytes ModRec [Bytes] {Bytes B} Blame Calls [Bytes])->[Rep
     (let ((blocked (fold $3 (list Bytes) @why_blocked $1 (.0 $5)))
           ; The author wrote the fold, not the function behind it.
           (no (tup (@empty_bytes) ""))
-          (owner (if (@why_generated $2 $1) (let ((near (@why_near 1000 (@why_set $1) $6))) (fold $7 (fold $3 (fold blocked no @why_owner $1 $2 near) @why_owner $1 $2 near) @why_owner $1 $2 near)) no))
+          (generated (@why_generated $2 $1))
+          (near (if generated (@why_near 1000 (@why_set $1) $6) (map_new Bytes B)))
+          (owner (if generated (fold $7 (fold $3 (fold blocked no @why_owner $1 $2 near) @why_owner $1 $2 near) @why_owner $1 $2 near) no))
           (shown (if (== (.1 owner) "") false (@why_has (get_or (.0 $5) (.0 owner) (map_new Bytes B)) $1)))
           (waiting (- (list_len blocked) (if shown 1 0))))
       (if (@why_has $4 $1)
         (list_push $0 (tup (if (& (!= (.1 owner) "") (@why_has $4 (.0 owner))) (.0 owner) $1) "" waiting))
         (match (map_get (.1 $5) $1)
           ((_) $0) ; Every one to blame that isn't refuted has a reason.
-          ((r) (list_push $0 (tup (@empty_bytes) (@why_json $2 $1 r owner) waiting)))))))
+          ((r)
+            (let ((more (if (& shown (> waiting 0))
+                          (fold blocked (list Report) @why_other_owner (.0 owner) $1 $2 near r)
+                          (list Report)))
+                  (first (tup (@empty_bytes) (@why_json $2 $1 r owner) (- waiting (list_len more)))))
+              (fold more (list_push $0 first) @why_add_owner)))))))
+; A single generated helper can serve distinct written functions. Each immediate
+; owner needs its own call location. Functions further up only wait for a fix.
+fn why_other_owner([Report] Bytes Bytes Bytes ModRec {Bytes B} Reason)->[Report]:
+  (if (| (== $1 $2) (! (@why_has $5 $1))) $0
+    (let ((at (@why_call_to 1000000 $4 $1 $3 0 0)))
+      (if (== at "") $0
+        (list_push $0 (tup (@empty_bytes) (@why_json $4 $3 $6 (tup $1 at)) 0)))))
+fn why_add_owner([Report] Report)->[Report]:(list_push $0 $1)
 
 fn why_refuted({Bytes B} (* Bytes B))->{Bytes B}:(if (.1 $1) (map_put $0 (.0 $1) true) $0)
 fn why_assumed({Bytes Cert} (* Bytes B))->{Bytes Cert}:(map_put $0 (.0 $1) (@cert 0 1 "assumed"))

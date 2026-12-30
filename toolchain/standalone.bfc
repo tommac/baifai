@@ -1,0 +1,308 @@
+; One entry point for the strict command and the bounded short-form interpreter.
+; The driver and the short form have their own cli_main. Import only their named interfaces.
+type Write = (* S Bytes)
+type Answer = (* I [Write] S S)
+
+fn short_error(I S)->Answer:(tup $0 (list Write) "" (str_concat $1 "\n"))
+fn short_name(S)->B:
+  (& (@str_ends_with $0 ".b") (! (| (@str_starts_with $0 "-") (@str_starts_with $0 "@"))))
+fn short_header(S)->S:(@cat3 "# baifai " (@sha256_hex (str_to_bytes $0)) "\n")
+fn short_part(S [S])->Answer eff(fs.read diverge):
+  (if (== (list_len $1) 0) (@short_error 2 "usage: baifai part FILE.b NAME ..")
+    (match (@load $0)
+      ((e) (@short_error 2 e))
+      ((s) (if (@list_has_str_loop $1 0 "--complete") (@ctx_args s $1)
+        (match (@pg_show s $1)
+          ((e) (@short_error 1 e))
+          ((t) (tup 0 (list Write) (str_concat (@short_header s) t) "")))))))
+; Complete means closed over the short editor's named uses, not a proof of execution.
+; Follow each frontier once. A member selects its class, including its bases and initializer.
+type CtxPart = (* [S] I I I I S)
+type CtxLine = (* I I [(* I S B B)])
+fn ctx_root([S] S)->[S]:
+  (let ((k (@pg_class $1))) (@pg_add $0 (if (== k "") $1 k)))
+fn ctx_walk([CtxPart] [CtxLine] [S] [S] [S])->[S] eff(diverge):
+  (let ((used (fold $0 (list S) @pg_uses_of $1 $2 $4))
+        (more (fold (fold used (list S) @ctx_root) (list S) @pg_not $3)))
+    (if (== (list_len more) 0) $3 (@ctx_walk $0 $1 $2 (fold more $3 @pg_add) more)))
+; Keep executable top-level statements and sum constructors even when they have
+; no name of their own in the editor's graph.
+fn ctx_whole(B CtxPart [CtxLine])->B:
+  (| $0 (| (== (list_len (.0 $1)) 0) (== (@tx (.2 (@ln_at $2 (.3 $1))) 0) "one")))
+fn ctx_members([S] CtxPart [S])->[S]:
+  (if (@pg_any (.0 $1) $2) (@pg_known $0 $1) $0)
+fn ctx_view(S [S])->(+ S (* S [S] S)) eff(diverge):
+  (let ((r (@pg_read $0)?) (ps (.2 r)) (ls (.0 r))
+        (known (fold (@pg_flat ps (.3 r) false) (list S) @pg_known))
+        (lost (fold $1 (list S) @pg_not known)))
+    (if (> (list_len lost) 0) (err (str_concat "no declaration here: " (@join_strs lost 0 " " "")))
+      (let ((roots (fold ps (fold $1 (list S) @ctx_root) @ctx_start ls)) (whole (fold ps false @ctx_whole ls))
+            (need (if whole (fold ps (list S) @pg_known) (@ctx_walk ps ls known roots roots)))
+            (body (if whole $0 (@pg_list ps (.1 r) need))))
+        (if (| whole (>= (str_len body) (str_len $0)))
+          (ok (tup $0 (fold ps (list S) @pg_known) "file"))
+          (ok (tup body (fold ps (list S) @ctx_members need) "names"))))))
+; Retain initializers that can call code, even if only their side effects are read.
+; For example, x = alias.append(2) also changes the original aliased list.
+fn ctx_start([S] CtxPart [CtxLine])->[S]:
+  (let ((ts (.2 (@ln_at $2 (.3 $1)))) (head (@tx ts 0)))
+    (if (| (== head "@") (if (| (== (.5 $1) "def") (== (.5 $1) "class")) false
+          (fold (range (.3 $1) (ssub (.4 $1) (.3 $1))) false @ctx_line $2)))
+      (@pg_known $0 $1) $0))
+fn ctx_line(B I [CtxLine])->B:
+  (let ((ts (.2 (@ln_at $2 $1)))) (fold (range 1 (ssub (list_len ts) 1)) $0 @ctx_call ts))
+fn ctx_call(B I [(* I S B B)])->B:
+  (let ((p (get_or $2 (ssub $1 1) (tup 0 "" false false))))
+    (| $0 (& (== (@tx $2 $1) "(") (| (== (.0 p) 1) (| (== (.1 p) ")") (== (.1 p) "]"))))))
+; No partial source on a size refusal. The continuation pins the same byte stream.
+fn ctx_send(S [S] I S)->Answer eff(diverge):
+  (let ((sha (@sha256_hex (str_to_bytes $0))) (h (@cat3 "# baifai " sha "\n")))
+    (if (& (!= $3 "") (!= $3 sha)) (@short_error 1 "stale source: read the file again")
+      (match (@ctx_view $0 $1)
+        ((e) (@short_error 1 (@cat3 h "# incomplete " e)))
+        ((v) (let ((text (@cat5 h "# complete " (.2 v) "\n" (.0 v))) (n (str_len text)))
+          (if (<= n $2) (tup 0 (list Write) text "")
+            (@short_error 3 (@cat5 h "# incomplete " (.2 v) " omitted " (@cat5 (@join_strs (.1 v) 0 " " "") "\n# retry --limit " (i64_to_str n) " --source " sha)))))))))
+fn ctx_args(S [S])->Answer eff(diverge):
+  (let ((p (@ctx_at $1 0)) (q (sadd p 1)) (bound (== (get_or $1 q "") "--limit"))
+        (lim (if bound (match (@parse_i64_str (get_or $1 (sadd q 1) "")) ((_) -1) ((n) n)) 9223372036854775807))
+        (i (if bound (sadd q 2) q)) (ref (get_or $1 (sadd i 1) ""))
+        (pin (& (== (get_or $1 i "") "--source") (& (== (str_len ref) 64) (== (list_len $1) (sadd i 2))))))
+    (if (| (<= p 0) (| (< lim 0) (! (| pin (== (list_len $1) i)))))
+      (@short_error 2 "usage: baifai part FILE.b NAME .. --complete [--limit BYTES] [--source SHA256]")
+      (@ctx_send $0 (@cut_s $1 p) lim ref)))
+fn ctx_at([S] I)->I eff(diverge):
+  (if (>= $1 (list_len $0)) -1 (if (== (get_or $0 $1 "") "--complete") $1 (@ctx_at $0 (sadd $1 1))))
+
+; Compare the whole source under the same lock used by put for strict files.
+; The caller must send only declarations. No test or show line is silently discarded.
+fn short_merge(S S S)->Answer eff(diverge):
+  (let ((h (@short_header $1)))
+    (if (! (@str_starts_with $2 h)) (@short_error 1 "stale or missing header: read the file with part again")
+      (let ((patch (@s_slice $2 (str_len h) (str_len $2))))
+        (if (| (@str_contains patch "\n# uses\n") (== (@str_trim patch) ""))
+          (@short_error 1 "send the part header and changed declarations only")
+          (match (@pg_checked_change $1 patch)
+            ((e) (@short_error 1 e))
+            ((r)
+              (match (@y_program (.0 r))
+                ((e) (@short_error 1 e))
+                ((_) (tup 0 (if (== (.0 r) $1) (list Write) (list Write (tup $0 (str_to_bytes (.0 r))))) (str_concat (.1 r) "\n") "")))))))))
+fn short_put(S)->Answer eff(fs.read diverge):
+  (match (@load "-")
+    ((e) (@short_error 2 e))
+    ((patch)
+      (match (@locked_text $0)
+        ((_) (@short_error 2 "cannot lock or read this file"))
+        ((old) (match old
+          ((_) (@short_error 2 "put needs an existing .b file"))
+          ((s) (@short_merge $0 s patch)))))))
+
+fn short_command([S] S S)->Answer eff(fs.read diverge):
+  (let ((n (list_len $0)))
+    (if (match (fs_read "@env:BAIFAI_MAX_MEMORY") ((_) false) ((size) (! (@is_memory_size size))))
+      (@short_error 2 "BAIFAI_MAX_MEMORY must be a whole number of MiB")
+      (case $1
+        ("part" (@short_part $2 (@tail_args $0 3 (list S))))
+        ("put" (if (== n 3) (@short_put $2) (@short_error 2 "usage: baifai put FILE.b < CHANGE")))
+        (_ (if (| (| (== $1 "check") (== $1 "compile")) (!= n (if (== $1 "run") 3 2))) (@typed_args $0 $1 $2)
+             (let ((r (@run_free $2 "" 30000000))) (tup (.0 r) (list Write) (.1 r) "")))))))
+fn cli_main([S])->Answer eff(fs.read net rand diverge):
+  (let ((a (get_or $0 1 "")) (b (get_or $0 2 "")))
+    (if (@short_name a) (@short_command $0 "" a)
+      (if (& (case a (("run" "part" "put" "check" "compile") true) (_ false)) (@short_name b))
+        (@short_command $0 a b)
+        (@guest_command $0))))
+; The short compiler emits strict source. Assemble the same wire twice, then
+; demand a complete static check before invoking either generated entry point.
+fn typed_lower(S)->(+ S (* S I)) eff(diverge):
+  (let ((w (@y_lazily $0)?)) (@compile_counted $0 (@body (@short_library)) w))
+fn typed_build(S)->(+ S Bytes) eff(fs.read diverge):
+  (let ((wire (str_to_bytes (.0 (@lower_file $0 "" (@no_needs))?)))
+        (bf (@selfhost.compile_wire_to_bf wire)?)
+        (_ (@second_opinion "changed" wire bf)?)
+        (ck (@check_bf_named_json bf "short" false)?)
+        (p (@json_parse (str_to_bytes ck))?))
+    (if (== (@j_str_or (.0 p) (.1 p) "status" "") "complete") (ok bf)
+      (err "the short program is incomplete")))
+; Only the fixed wrapper's exit value decides the test verdict. Output is data.
+fn typed_tests(Bytes)->(+ S (* I S I)):
+  (let ((t (@eval_export $0 "cli_main" "[[\"short\"]]" false false 30000000 1000)?)
+        (p (@json_parse (str_to_bytes (.0 t)))?) (ns (.0 p))
+        (ks (@j_kids ns (.1 p) "tuple")) (code (@j_at ns (get_or ks 0 -1)))
+        (writes (@j_at ns (get_or ks 1 -1))) (out (@j_str_or ns (get_or ks 2 -1) "bytes" "!"))
+        (errors (@j_str_or ns (get_or ks 3 -1) "bytes" "!")))
+    (if (! (& (& (== (list_len ks) 4) (& (== (.0 code) 2) (| (== (.2 code) 0) (== (.2 code) 1))))
+              (& (& (== (.0 writes) 4) (== (list_len (.4 writes)) 0)) (== errors ""))))
+      (err "invalid short test reply")
+      (match (bytes_to_str (@hex_decode out)?)
+        ((_) (err "invalid short test text"))
+        ((s) (ok (tup (.2 code) s (@typed_left 30000000 (.2 t) (.3 t))?))))))
+; Vary returns a count and the indices of nullary functions on the first call.
+; Each generated call spends the remainder of the same invocation budget.
+fn typed_vary(Bytes S I)->(+ S (* S I)):
+  (if (<= $2 0) (err "short step limit")
+    (let ((v (@eval_export $0 "vary" $1 false false $2 1000)?)
+          (p (@json_parse (str_to_bytes (.0 v)))?) (nd (@j_at (.0 p) (.1 p))))
+      (if (== (.0 nd) 3) (ok (tup (.3 nd) (@typed_left $2 (.2 v) (.3 v))?))
+        (err "invalid short generator reply"))))
+fn typed_plain(B S S)->B:(| $0 (@str_starts_with $1 $2))
+fn typed_rounds(Bytes [S] I I I [S])->(+ S [S]) eff(diverge):
+  (if (>= $2 $3) (ok $5)
+    (let ((k (i64_to_str $2)) (n (if (fold $1 false @typed_plain (str_concat k ":")) "0" (if (<= $3 2) "100" (if (<= $3 6) "16" (if (<= $3 15) "4" "1")))))
+          (args (@cat5 "[" (@json_quote k) "," (@json_quote n) (@cat3 "," (@j_encode_str_arr (list S "short" "vary" k n)) "]")))
+          (r (@typed_vary $0 args $4)?) (s (@str_trim (.0 r))))
+      (@typed_rounds $0 $1 (+ $2 1) $3 (.1 r) (if (== s "") $5 (list_push $5 s)))))
+fn typed_generate(Bytes I)->(+ S [S]) eff(diverge):
+  (let ((r (@typed_vary $0 "[\"\",\"\",[]]" $1)?)
+        (meta (@str_split_char (.0 r) 32)) (n (@parse_i64_str (get_or meta 0 ""))?))
+    (if (< n 0) (err "invalid short generator count")
+      (@typed_rounds $0 meta 0 n (.1 r) (list S))))
+fn typed_diag(S S S)->S:
+  (@join_strs (list S "{\"code\":" (@json_quote $0) ",\"line\":" (@typed_line $1) ",\"message\":" (@json_quote $1)
+                      ",\"next_step\":" (@json_quote $2) "}") 0 "" "")
+fn typed_test_diag([S] S)->[S]:
+  (if (@str_starts_with $1 "line ")
+    (list_push $0 (@typed_diag "E_SHORT_TEST" $1 "Check the function against the original assertion.")) $0)
+fn typed_status(I)->S:(case $0 (0 "complete") (1 "failed") (2 "usage") (3 "limit") (_ "failed"))
+; The candidate is evidence for one suggested edit. It has no write authority.
+fn typed_fix(S)->(* S S) eff(fs.read diverge):
+  (let ((x (@short_repair $0)) (no (tup "" "")))
+    (if (== (.1 x) "") no
+      (match (@typed_lower (.0 x))
+        ((_) no)
+        ((src) (match (@typed_build (.0 src))
+          ((_) no)
+          ((bf) (match (@typed_tests bf)
+            ((_) no)
+            ((r) (if (== (.0 r) 0) x no)))))))))
+fn typed_repair_json(S (* S S))->S:
+  (if (== (.1 $1) "") "[]"
+    (@join_strs (list S "[{\"source_sha256\":" (@json_quote $0)
+      ",\"candidate_sha256\":" (@json_quote (@sha256_hex (str_to_bytes (.0 $1))))
+      ",\"candidate\":" (@json_quote (.0 $1)) ",\"change\":" (@json_quote (.1 $1)) "}]") 0 "" ""))
+; JSON mode, source digest, destination, exit, bytes, output, generated,
+; diagnostics, candidate, last stage and assertion count. The only write is a successful explicit compile.
+fn typed_reply(B S S I Bytes S [S] [S] (* S S) (* S I))->Answer:
+  (let ((ok1 (== $3 0)) (writes (if (& ok1 (!= $2 "")) (list Write (tup $2 $4)) (list Write)))
+        (text (if $0
+          (@join_strs (list S "{\"mode\":\"typed\",\"status\":" (@json_quote (@typed_status $3))
+            ",\"success\":" (if ok1 "true" "false") ",\"source_sha256\":" (@json_quote $1)
+            ",\"artifact_sha256\":" (@json_quote (if ok1 (@sha256_hex $4) ""))
+            ",\"output\":" (@json_quote $5) ",\"generated\":" (@j_encode_str_arr $6)
+            (@typed_stages (.0 $9) (.1 $9) $3)
+            ",\"diagnostics\":[" (@join_strs $7 0 "," "") "],\"repairs\":" (@typed_repair_json $1 $8)
+            ",\"proof_scope\":\"Typed checks and finite observations only. No proof of intent, termination, resource use or native equivalence.\"}\n") 0 "" "")
+          (@cat3 $5 (if (== (list_len $6) 0) "" (str_concat (@join_strs $6 0 "\n" "") "\n"))
+                    (if (== (.1 $8) "") "" (@cat3 "Suggested change: " (.1 $8) "\n"))))))
+    (tup $3 writes text ""))
+fn typed_error(B S I S S S (* S S))->Answer:
+  (@typed_reply $0 $1 "" $2 b"" (str_concat $4 "\n") (list S) (list S (@typed_diag $3 $4 $5)) $6 (tup $3 -1))
+fn typed_refusal(B S S S S I)->Answer:
+  (let ((problem (match (@json_parse (str_to_bytes $3))
+          ((_) (tup "" $3))
+          ((p) (tup (@j_str_or (.0 p) (.1 p) "code" "") (@j_str_or (.0 p) (.1 p) "message" $3)))))
+        (limit (| (== $3 "short step limit") (== (.0 problem) "E_RESOURCE")))
+        (code (if limit "E_RESOURCE" (if (== (.0 problem) "") $2 (.0 problem))))
+        (step (if limit "Reduce the work per call and retry with the same limits." "Check the typed program and its diagnostics."))
+        (msg (if (== $2 "E_SHORT_GENERATE") (str_concat "Generation stopped: " (.1 problem)) (.1 problem))))
+    (@typed_reply $0 $1 "" (if limit 3 1) b"" (@cat3 $4 msg "\n") (list S) (list S (@typed_diag code msg step)) (tup "" "") (tup $2 $5)))
+fn typed_run(B S S Bytes I)->Answer eff(diverge):
+  (match (@typed_tests $3)
+    ((e) (@typed_refusal $0 $1 "E_SHORT_RUN" e "" $4))
+    ((t)
+      (if (!= (.0 t) 0)
+        (let ((ds (fold (@str_split_char (.1 t) 10) (list S) @typed_test_diag)))
+          (@typed_reply $0 $1 "" 1 b"" (.1 t) (list S)
+            (if (> (list_len ds) 0) ds (list S (@typed_diag "E_SHORT_TEST" "a written test failed" "Check the test report."))) (tup "" "") (tup "E_SHORT_TEST" $4)))
+        (match (if (== $2 "") (@typed_generate $3 (.2 t)) (ok (+ S [S]) (list S)))
+          ((e) (@typed_refusal $0 $1 "E_SHORT_GENERATE" e (.1 t) $4))
+          ((gs) (@typed_reply $0 $1 $2 0 $3 (.1 t) gs (list S) (tup "" "") (tup (if (== $2 "") "check" "compile") $4)))))))
+; Last stage is set by control flow, never by a diagnostic or program output.
+; -1 denotes unavailable assertion evidence. The exit still governs all writes.
+fn typed_stages(S I I)->S:
+  (let ((stop (if (== $2 3) "limit" "failed"))
+        (low (case $0
+          (("E_SHORT_USAGE" "E_SHORT_READ") "not_run")
+          (("E_SHORT_LOWER" "E_SHORT_BUILD") stop)
+          (("E_SHORT_RUN" "E_SHORT_TEST" "E_SHORT_GENERATE" "check" "compile") "complete")
+          (_ "unknown")))
+        (written (case $0
+          (("E_SHORT_RUN" "E_SHORT_TEST") stop)
+          (("E_SHORT_GENERATE" "check" "compile") (if (== $1 0) "absent" "passed"))
+          (_ (if (== low "unknown") "unknown" "not_run"))))
+        (explore (case $0
+          ("E_SHORT_GENERATE" stop) ("check" "complete") ("compile" "skipped")
+          (_ (if (== low "unknown") "unknown" "not_run"))))
+        (action (if (!= $2 0) "review_diagnostics"
+          (if (== written "absent") "add_assertion"
+            (if (== $0 "compile") "verify_artifact" "inspect_observations")))))
+    (@join_strs (list S ",\"schema_version\":1,\"lowering\":{\"status\":" (@json_quote low)
+      "},\"written\":{\"status\":" (@json_quote written) ",\"assertions\":" (if (< $1 0) "null" (i64_to_str $1))
+      "},\"exploration\":{\"status\":" (@json_quote explore) "},\"next_action\":" (@json_quote action)) 0 "" ""))
+fn typed_usage(B S)->Answer:
+  (@typed_error $0 "" 2 "E_SHORT_USAGE" $1 "Use check FILE.b or compile FILE.b NEW.bf, optionally with --json." (tup "" ""))
+fn typed_file(B S S)->Answer eff(fs.read diverge):
+  (match (@load $1)
+    ((e) (@typed_error $0 "" 2 "E_SHORT_READ" e "Supply a readable UTF-8 source file." (tup "" "")))
+    ((s) (let ((sha (@sha256_hex (str_to_bytes s))))
+      (match (@typed_lower s)
+        ((e) (@typed_error $0 sha 1 "E_SHORT_LOWER" e "Check the syntax and types before compiling again." (@typed_fix s)))
+        ((src) (match (@typed_build (.0 src))
+          ((e) (@typed_refusal $0 sha "E_SHORT_BUILD" e "" -1))
+          ((bf) (@typed_run $0 sha $2 bf (.1 src)))))))))
+; The directory may be unreadable or contain names that are not UTF-8.
+; Never take either case as an empty listing. Also reject filesystem aliases.
+fn typed_new(S)->B eff(fs.read):
+  (if (| (| (@str_starts_with $0 "@") (@str_starts_with $0 "-"))
+         (| (! (@str_ends_with $0 ".bf")) (| (@str_contains $0 "\n") (@str_contains $0 "\r")))) false
+    (match (fs_read (str_concat "@lock:" $0))
+      ((_) false)
+      ((_) (match (fs_read (str_concat "@dir:" (@path_dir $0)))
+        ((_) false)
+        ((b) (match (bytes_to_str b)
+          ((_) false)
+          ((s) (if (@list_has_str_loop (@str_split_char s 10) 0 (@path_base $0)) false
+                 (match (fs_read $0) ((_) true) ((_) false))))))))))
+fn typed_left(I I I)->(+ S I):
+  (if (| (| (> $1 $0) (< $1 0)) (| (< $2 0) (> $2 (ssub $0 $1)))) (err "short step limit")
+    (ok (ssub (ssub $0 $1) $2)))
+fn typed_json(B S)->B:(| $0 (== $1 "--json"))
+fn typed_args([S] S S)->Answer eff(fs.read diverge):
+  (let ((emit (== $1 "compile")) (dest (get_or $0 3 ""))
+        (flags (@tail_args $0 (if emit 4 (if (== $1 "") 2 3)) (list S)))
+        (json (fold $0 false @typed_json)) (f (get_or flags 0 "")) (g (get_or flags 1 ""))
+        (valid (case (list_len flags)
+          (0 (! json))
+          (1 (| (== f "--typed") (== f "--json")))
+          (2 (| (& (== f "--typed") (== g "--json")) (& (== g "--typed") (== f "--json"))))
+          (_ false))))
+    (if (! valid) (if json (@typed_usage true "usage: baifai [run] FILE.b [--typed] [--json]") (@short_error 2 "usage: baifai FILE.b"))
+      (if emit
+        (if (@typed_new dest) (@typed_file json $2 dest)
+          (@typed_usage json "compile needs a new .bf destination"))
+        (@typed_file json $2 ""))))
+; Fatal settings, allocation and store failures arrive outside cli_main.
+; A crash has no trustworthy source or module digest. Never issue a write.
+fn cli_crash([S] S)->Answer eff(fs.read):
+  (let ((a (get_or $0 1 "")) (b (get_or $0 2 "")) (json (fold $0 false @typed_json))
+        (typed (| (@short_name a) (& (case a (("run" "check" "compile") true) (_ false)) (@short_name b)))))
+    (if (! (& json typed)) (@guest_crash $0 $1)
+      (if (@str_starts_with $1 "E_HEAP_LIMIT: ")
+        (@typed_error true "" 3 "E_RESOURCE" $1 "Reduce the input or work per call." (tup "" ""))
+        (if (@str_starts_with $1 "E_CLI: ") (@typed_usage true $1)
+          (if (@str_starts_with $1 "E_IO: ")
+            (@typed_error true "" 2 "E_IO" $1 "Check the destination and its parent." (tup "" ""))
+            (@typed_error true "" 101 "E_INTERNAL" $1 "Retain the input and report the compiler failure." (tup "" "")))))))
+; Surface a canonical one-based location when the short compiler supplies it.
+; Never decide an exit status or grant a repair from the text of a diagnostic.
+fn typed_line(S)->S:
+  (if (! (@str_starts_with $0 "line ")) "null"
+    (let ((parts (@str_split_char $0 58)) (head (get_or parts 0 "")))
+      (match (@parse_i64_str (@s_slice head 5 (str_len head)))
+        ((_) "null")
+        ((n) (if (& (> (list_len parts) 1) (& (> n 0) (== head (str_concat "line " (i64_to_str n)))))
+             (i64_to_str n) "null")))))
+
+!use "driver.bf" (@guest_command @serve_init @serve_line @guest_crash @cat3 @s_slice @str_starts_with @str_ends_with @str_trim @str_contains @tail_args @locked_text @is_memory_size @sha256_hex @cat5 @join_strs @json_parse @j_at @j_str_or @j_kids @j_encode_str_arr @json_quote @hex_decode @str_split_char @parse_i64_str @lower_file @no_needs @selfhost.compile_wire_to_bf @second_opinion @check_bf_named_json @eval_export @path_dir @path_base @list_has_str_loop)
+!use "short.bf" (@load @run_free @pg_show @pg_checked_change @y_program @y_lazily @compile_counted @body @short_repair @pg_read @pg_flat @pg_known @pg_not @pg_add @pg_uses_of @pg_list @pg_class @pg_any @cut_s @tx @ln_at)

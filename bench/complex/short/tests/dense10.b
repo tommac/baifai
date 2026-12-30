@@ -1,5 +1,4 @@
 !b dense10
-from functools import cache
 wrap(x m) = "({x[0]})" if x[1] < m else x[0]
 tidy(ts)
   k = []
@@ -12,17 +11,6 @@ tidy(ts)
     else
       k.append((t 9))
   k[0][0]
-best(xs)
-  @cache
-  def go(t)
-    if not t: return (0 0 [])
-    g = go(t[1:])
-    b = (g[0] + t[0] g[1] g[2])
-    if len(t) > 1 and t[0] == t[1]
-      g = go(t[2:])
-      b = min(b (g[0] g[1] + 1 [t[0]] + g[2]))
-    b
-  go(tuple(xs))
 picks(xs) = [[]] + [[m] + r for i m in enumerate(xs) for r in picks([x for x in xs[i+1:] if x > m])]
 marks(iv)
   d = Counter()
@@ -43,7 +31,6 @@ srt(xs key=lambda x: -x lim=2)
   xs.sort(key=key)
   xs[:lim]
 ? tidy(["a" "b" "+" "c" "*"]) == "(a+b)*c"
-? best([3 3 4]) == (4 1 [3])
 ? picks([1 3 2]) == [[] [1] [1 3] [1 2] [3] [2]]
 ? run([(1 3) (2 3)]) == [0 1 1 -2]
 ? back([("x" 1 "b")]) == [("x" "b" 1)]

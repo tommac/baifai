@@ -116,3 +116,31 @@ Prioritize missing operations by the number of complete entry points they unlock
 ## Release decision
 
 For each required property record the entry, reachable code, contract, semantic edition, assumptions, artifact, compiler, checker, loader, VM or native target, limits, proof statements, dependency versions and replay command. Identify unproved links. A required claim with missing, incompatible or stale evidence blocks that deployment. A confirmed false proof stops the release. Never infer whole-VM correctness from the count of passing tests or certified translations.
+
+## Worked example and regression checks
+
+Write the answer the caller requires as a postcondition. For example, this function must replace the sentinel `-1` with its second argument and preserve every other signed integer.
+
+```bfc
+!bf2 sentinel
+fn choose(I I)->I ! (== $ret (if (== $0 -1) $1 $0)):(if (!= -1 $0) $0 $1)
+```
+
+Save the declaration in `sentinel.bfc`. Run `baifai build-total sentinel.bfc sentinel.bf --json --full`. Inspect the contract, `total_proven`, certificate and [proof scope](AGENT_PROTOCOL.md#evidence-for-a-strict-build-or-edit) for the returned guest bytes. Without the postcondition, a constant implementation could meet a safety requirement and still give the wrong answer.
+
+For declarations with a postcondition the guest verifier tracks integer equality and inequality on immutable arguments, including a comparison written in the opposite order in the body. It keeps only decisions shared by all incoming paths at a join. It can decline a new comparison when the boolean fact store reaches its threshold. An unknown result leaves the proof obligation open.
+
+The verifier selects this reasoning from the original declaration. Internal transformations can move a postcondition into a body or produce a synthetic result check for safety alone. Neither changes which obligations the operator requested. At a direct guard the verifier can also use a complete comparison, including a single negated equality. It must never substitute one operand of a compound guard for the full condition.
+
+### What the evidence covers
+
+- The operator owns the input domain, result, helper definitions, tests, permissions and limits. For an operator-controlled pure edit, supply the [external pin](AGENT_PROTOCOL.md#pin-a-requirement-outside-the-workspace) and check both policy and artifact digests. A missing pin, refusal, or changed requirement grants nothing.
+- A proven postcondition relates the returned value to its arguments under the stated precondition, using the verifier's guest semantics and assumptions. Check the exact module, compiler and certificate identities. A proof of the wrong requirement cannot establish intent. Reject an impossible precondition.
+- A generated short-form call records an observation. A written assertion checks a particular execution. Neither one proves a universal property. The typed command cross-checks the assembly and checks the module before execution. It does not certify its result.
+- No inference here establishes a memory or time bound, the correctness of the checker itself, or equivalence to every native execution. [Translation checks](../verification/README.md) have their own inputs and assumptions.
+
+### Regression checks
+
+Run `make guarantees` and `make guarantees-faults` after the guest rebuild. The [branch suite](../tests/guarantee_branches.py) keeps the postcondition fixed while changing a branch. It requires a refusal and replays the witness on a separately assembled module without trusting the rejected proof. Other controls cover argument identity, recursion, joins, checked arithmetic, eager evaluation and contradictory premises.
+
+Use `make guarantees-trial` for the scripted paired edits. Both arms retain all tasks. A failure, a timeout or an omitted result cannot be counted as proof. Use `make guarantees-replay` with the locked companion for the independent replay steps. Local controls cannot substitute for an outside replication.

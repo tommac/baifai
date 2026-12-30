@@ -1,4 +1,4 @@
-`part` and `put` for .bfc files (toolchain/part.bfc). Only the command written in BAIFAI has them; tests/transcript.bfc runs every session (make silent-check).
+`part` and `put` for .bfc and .b files. Only the command written in BAIFAI has them; tests/transcript.bfc runs every session (make silent-check).
 
 === part shows a declaration, what it uses and who uses it
 --- t.bfc
@@ -178,12 +178,12 @@ new
 $ "$B" put no/n.bfc <new
 error[E_IO]: cannot lock 'no/n.bfc', so nothing was written
 [1]
-=== part and put read only the strict form, and never write through a link or over what cannot be read
+=== part and put reject unrelated extensions, and never write through a link or over what cannot be read
 --- t.bfc
 fn one()->I:1
---- u.b
+--- u.txt
 one = 1
-$ "$B" part u.b one; "$B" part; "$B" put u.b 1 2; "$B" put
+$ "$B" part u.txt one; "$B" part; "$B" put u.txt 1 2; "$B" put
 error: FILE has to be the source of a module in the strict form, X.bfc
 
 Usage: baifai part <FILE>... [WHAT]...
@@ -222,3 +222,72 @@ $ for i in 1 2 3 4 5 6 7 8 9; do echo "fn f$i()->I:$i" | "$B" put t.bfc >o$i & "
 9
 18
 [1]
+=== the same command runs a short file with no interpreter on the path
+--- math.b
+import math
+show math.isqrt(81)
+? math.isqrt(16) == 4
+$ PATH=/no-such-dir "$B" math.b
+9
+1 of 1 tests pass
+$ PATH=/no-such-dir "$B" run math.b
+9
+1 of 1 tests pass
+$ "$B" math.b --ignore-tests
+usage: baifai FILE.b
+[2]
+$ "$B" put math.b 1 2
+usage: baifai put FILE.b < CHANGE
+[2]
+=== a short file checks its examples and stops on its step limit
+--- bad.b
+? 2 + 2 == 5
+--- loop.b
+def never():
+    while True:
+        pass
+show never()
+$ "$B" bad.b
+line 1: the value is 4
+0 of 1 tests pass
+[1]
+$ "$B" loop.b
+no end after 30000000 steps
+[3]
+=== part gives a short declaration, its uses and its users, put checks the whole source
+--- demo.b
+square(x) = x * x
+twice(x) = square(x) + square(x)
+show twice(3)
+? twice(3) == 18
+$ "$B" part demo.b twice
+# baifai fc9ee890713193826632e07a8002e66de5b8d33b7ab864a71a9ae293bf5ae713
+twice(x) = square(x) + square(x)
+# uses
+square(x) = x * x
+$ "$B" part demo.b square >view; cat view
+# baifai fc9ee890713193826632e07a8002e66de5b8d33b7ab864a71a9ae293bf5ae713
+square(x) = x * x
+# used by twice
+$ cp demo.b old; head -1 view >hdr; { cat hdr; echo 'square(x) = '; } | "$B" put demo.b
+line 1: nothing stands below this line
+[1]
+$ { cat hdr; echo 'show 3'; } | "$B" put demo.b
+put takes declarations only: run examples separately
+[1]
+$ cmp old demo.b && { cat hdr; echo 'square(x) = x + 1'; } >patch && "$B" put demo.b <patch
+replaced square (-1 +1)
+$ cp demo.b saved; "$B" put demo.b <patch
+stale or missing header: read the file with part again
+[1]
+$ cmp saved demo.b && "$B" demo.b
+8
+line 4: the value is 8
+0 of 1 tests pass
+[1]
+$ mv old demo.b; ln -s demo.b link.b; "$B" put link.b <patch
+error[E_IO]: 'link.b' is a link: name the file it points to
+[1]
+$ "$B" demo.b
+18
+1 of 1 tests pass

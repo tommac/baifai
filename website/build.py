@@ -90,9 +90,10 @@ PAGES = {
     "docs/guide": ("How to read and write BAIFAI code", "Learn BAIFAI: the complete syntax with every form, type and operator, and example programs that the compiler has checked."),
     "docs/short": ("The short form", "An experimental form of BAIFAI that reads like Python without commas and types. Its programs are tested, not proven."),
     "docs/language": ("Language reference", "Types, instructions, effects, contracts and program identity."),
-    "docs/verification": ("Verification", "Prove a contract or find an input that breaks it."),
+    "docs/verification": ("Verification", "Check contracts, inspect failing inputs and identify unproven claims."),
     "docs/binary": ("Binary format", "The .bf container, section layout and node identities."),
     "docs/protocol": ("CLI and agent protocol", "Inspect programs, apply patches and evaluate changes."),
+    "challenge": ("BAIFAI Coding Challenge", "Fine-tune a model, benchmark your agent and submit reproducible results."),
     "agents": ("For agents", "Search BAIFAI documentation with Model Context Protocol (MCP), fetch citable sections and make a guarded edit."),
     "docs/versioning": ("Versioning", f"BAIFAI {VERSION} compatibility and format versions."),
     "adamant": ("Adamant", "Experimental bare-metal ARM64 cloud operating system for AI agents on AWS Graviton. Its decisions are written in BAIFAI, the rest in ARM64 assembly."),
@@ -148,10 +149,10 @@ def guide():
 
 def short():
     """The page on the short form, as committed, with what it leaves out: how far the form is and how to run it."""
-    title, text = published("docs/SHORT.md", "HEAD").replace("(SHORT_REFERENCE.md)", f"({GIT}/blob/main/docs/SHORT_REFERENCE.md)").split("\n", 1)
+    title, text = published("website/content/short.md", "HEAD").replace("(SHORT_REFERENCE.md)", f"({GIT}/blob/{RELEASE}/docs/SHORT_REFERENCE.md)").split("\n", 1)
     return f"""{title}
 
-**Experimental.** Programs in this form are tested, not proven. Where a proof counts, use the [compact form]({BASE}/docs/guide/). The compiler for it isn't in the download yet: in a [checkout]({GIT}) on a Mac with Apple silicon, `make short-run FILE=shop.b` builds it, compiles your program, makes up calls of its functions and prints what they give. Below, this command is called `b`.
+**Experimental.** For the 2.2.0 release, use the [source checkout]({GIT}/tree/v2.2.0) on Apple silicon. Run `make short-run FILE=shop.b`. This checks examples and explores calls. For a strict proof use the [compact form]({BASE}/docs/guide/).
 {text}"""
 
 def guide_page():
@@ -243,7 +244,7 @@ def shell(path, title, desc, body):
 </body></html>'''
 
 def library_news():
-    return f'<a href="/library/">A library of over 1,000 checked programs for AI training {icon("arrow")}</a>\n' if LIBRARY else ""
+    return f'<a href="/library/">1,105 core programs and 8,954 generated exercises for training {icon("arrow")}</a>\n' if LIBRARY else ""
 
 def home(report):
     tabs,panels = "", ""
@@ -253,7 +254,7 @@ def home(report):
     features = [
         ("cube","Content addressing","Every function has an identity derived from its instructions. Renaming an alias keeps that identity intact.","Binary format","docs/binary"),
         ("branch","Typed holes","Leave part of a program unfinished. The next agent can see which values are in scope and what type it must return.","Agent guide","agents"),
-        ("shield","Verification","Write down a property your function should satisfy. Ask the verifier for a proof or an input that breaks it.","Check a contract","docs/verification"),
+        ("shield","Verification","State the required result. A strict check can prove a property, find a failing input or leave a question open.","Check a contract","docs/verification"),
     ]
     cards = "".join(f'<article>{icon(i)}<h3>{t}</h3><p>{d}</p><a class="textlink" href="/{u}/">{l} {icon("arrow")}</a></article>' for i,t,d,l,u in features)
     # The overview describes the release that the site sends its readers to, not the newest report.
@@ -268,6 +269,13 @@ def home(report):
 </div>
 <img class="drawing" src="/assets/stack.svg" alt="" width="640" height="460" fetchpriority="high">
 </div></section>
+<nav class="wrap news" aria-label="BAIFAI Coding Challenge">
+<a href="/challenge/"><strong>Join the BAIFAI Coding Challenge</strong></a>
+<span>Can your agent pass 48 tests across three tasks?</span>
+<a href="/challenge/#one-command-setup">1. Install the kit</a>
+<a href="/challenge/#benchmark-your-agent">2. Run your agent</a>
+<a href="/challenge/#submit-a-result">3. Share results, including failures</a>
+</nav>
 <nav class="wrap news" aria-label="Latest developments">
 <time datetime="2026-12-25">Dec 25, 2026</time>
 {library_news()}<a href="/story/#self-evolving-meta-infrastructure">Stratified self-evolving meta-infrastructure {icon("arrow")}</a>
@@ -280,13 +288,13 @@ def home(report):
 </nav>
 <section class="wrap overview" aria-label="Executive overview">
 <article><strong>What BAIFAI is</strong>
-<p>BAIFAI (By AI, For AI) pairs a {opcodes}-opcode typed SSA binary graph (<code>.bf</code>) with compact S-expression (<code>.bfc</code>) and arity-prefix Polish (<code>!bf2p</code> / <code>.bfp</code>) surfaces, 32-byte SHA-256 content-addressed <code>NodeId</code>s, first-class typed holes, commuting CAS patches, and a {compiler:,}-byte self-hosting compiler targeting its register VM, freestanding C11, WebAssembly/JS, Go, WGSL, x86-64, and bare-metal ARM64.</p>
+<p>BAIFAI (By AI, For AI) pairs a {opcodes}-opcode typed SSA binary graph (<code>.bf</code>) with compact S-expression (<code>.bfc</code>) and arity-prefix Polish (<code>!bf2p</code> / <code>.bfp</code>) surfaces, 32-byte SHA-256 content-addressed <code>NodeId</code>s, first-class typed holes, guarded patches and a {compiler:,}-byte self-hosting compiler module. Target support varies by program and runtime.</p>
 <a class="textlink" href="/docs/language/">Language architecture {icon("arrow")}</a></article>
-<article><strong>Why agents ship faster</strong>
-<p>Agents inspect or patch individual functions by <code>NodeId</code> without replaying whole files, eliminate delimiter and bit-mask repairs with <code>!bf2p</code> and <code>bitstruct</code> layouts, and prove zero-crash totality (<code>baifai build-total</code>) or receive concrete counterexample inputs before deployment across bare-metal OS, server, and 4K simulation workloads.</p>
+<article><strong>What an agent can check</strong>
+<p>Inspect a function by <code>NodeId</code>, fill a typed hole and test the change. For supported contracts, <code>baifai build-total</code> checks termination, modeled traps and the declared result under its preconditions. A refusal may give a failing input or leave the property unproven.</p>
 <a class="textlink" href="/agents/#why-baifai-and-how-it-evolves">Agent workflow &amp; benefits {icon("arrow")}</a></article>
 <article><strong>Two-tier self-evolution</strong>
-<p>BAIFAI evolves on two stratified tiers: signed <code>EvolutionReceipt</code>s, Bayesian Thompson Sampling, and <code>GeneCapsule</code>s evolve language extensions, while Tier-1 totality-proven BAIFAI policy capsules (metabolic tax, triage, study scope, onboarding guides, and discovery) evolve the meta-infrastructure itself—advancing their pinned <code>program_id</code> only when they beat the incumbent on paired token benchmarks under immutable Tier-0 safety floors.</p>
+<p>BAIFAI records language experiments and evaluates Tier-1 totality-proven BAIFAI policy capsules. A proposed improvement needs paired measurements and signed evidence. Fixed safety checks can block promotion even when a trial saves tokens.</p>
 <a class="textlink" href="/story/#self-evolving-meta-infrastructure">How BAIFAI evolves {icon("arrow")}</a></article>
 </section>
 <section class="wrap demo" aria-labelledby="demo-title">

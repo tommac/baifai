@@ -1,0 +1,9 @@
+| Iteration | Evidence | Recommendation and test | Status |
+|---|---|---|---|
+| Distinguish a trial prompt from a compilable example | On 14d5e1e eight of nine raw profiles passed the strict build. The frozen first prompt ended in a bare operator. Moving it into a separate comment preserved the declaration and gave nine compilable source renderings. | Add a checked source literal carrying the format, exported declaration and expected type separately from hint text. Reject a trailing bare operator, a comment-only declaration and a wrong format. Changing only the hint must keep the program ID. | Source rendering implemented and exercised. Typed literal proposed, unsigned. Signed population, policy pins and benchmark unchanged. |
+
+The original `schema --guide first` gave `E_COMPACT_SYNTAX` at column 21 when used as code. Adding a semicolon on the same line still failed at column 20. The strict build of the separate-line form gave program `91cea994f7ca`. The old command refused `--source` with exit 2. The new command preserves the raw prompt for replay and accepts `schema --guide first --source`.
+
+`tests/guide.py` compares raw and JSON source bytes, checks the compiler and artifact digests of each strict build and keeps the original failing input. It also refuses an unknown profile, no profile and conflicting options. These checks cover the emitted programs under guest compiler `e1ecab698581`. They establish neither a new trial result nor general correctness of the checker or native backend.
+
+Visible `o200k_base` tokens (tiktoken 0.12.0), including the final newline, were 14 for the rejected prompt, 14 for the rejected inline comment and 15 for the successful source. The guide file went from 17,212 to 17,193. These counts cover the named texts only. Provider totals are unavailable.

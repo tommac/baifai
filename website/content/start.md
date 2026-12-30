@@ -12,7 +12,7 @@ This unpacks a folder `baifai` where you are. The PATH setting applies to this s
 
 On a Mac, use this command rather than a browser: macOS blocks the program after a browser download, because it isn't signed with an Apple certificate. The [releases page](https://github.com/tommac/baifai/releases/latest) has checksums.
 
-You can also build the BAIFAI compiler and the command yourself, with Rust, Python and Make: see [Build from source](https://github.com/tommac/baifai#build-from-source).
+Use the [2.2.0 build instructions](https://github.com/tommac/baifai/tree/v2.2.0#build-from-source) for the released sources. Development builds use a different bootstrap process.
 
 ## 2. Give your agent the guide
 

@@ -1,7 +1,8 @@
 #!/usr/bin/env python3
 """The gate before GitHub's main: every check there is, and a receipt for exactly the tree that passed.
 
-    python3 -B tests/gate.py [PART ...]      all parts, or only these; only a run of all parts gives a receipt. refusals:1/3 is a third of a part
+    python3 -B tests/gate.py [PART ...]      all parts, or only these; only a run of all parts gives a receipt. refusals:1/3 is a third of a part.
+                                             Parts named here use what target/ holds: name compiler and backend as well to build it anew
     python3 -B tests/gate.py --list          the parts, and what each one runs
     python3 -B tests/gate.py --linux         push this commit to a test branch, and wait for GitHub's checks on Linux
     python3 -B tests/gate.py --may SHA       may this commit go to GitHub's main? .githooks/pre-push asks this
@@ -9,7 +10,7 @@
 `make gate` runs all parts. The tree must be committed, because the receipt names it. The receipts lie in the folder that all worktrees of this
 repository share, so a commit that passed in one of them may be pushed from any. A test harness, not part of the product.
 """
-import concurrent.futures as cf, hashlib, json, os, pathlib, re, shutil, subprocess, sys, threading, time
+import concurrent.futures as cf, fcntl, hashlib, json, os, pathlib, re, shutil, subprocess, sys, threading, time
 
 ROOT = pathlib.Path(__file__).resolve().parent.parent
 LOGS = ROOT / "target/gate"
@@ -35,11 +36,13 @@ PARTS = {
     "refusals": f"python3 -B tests/refusals.py {FREE} {RUST}",
     "programs": "make target/short/short && python3 -B tests/programs.py",
     "slips": f"python3 -B tests/controls.py {FREE} {RUST} && python3 -B tests/slips.py {FREE} {RUST} -n 17000",
+    "engines": "python3 -B tests/engines.py -n 400",
+    "pythons": "make pythons-check",
     "commands": "make cli-check WRITERS=10",
     "dripstone": "make dripstone-check",
     "native": "make backend-check",
     "files": "make files-check",
-    "linux": "make zero-linux && python3 -B tests/gate.py --container",
+    "linux": "make zero-linux && python3 -B tests/gate.py --container && python3 -B tests/engines.py --linux -n 200",
     "machine": "python3 -B os/verify.py",
 }
 
@@ -64,10 +67,20 @@ def run(name, command):
     return code == 0, took
 
 
+def turn():
+    """One gate at a time on this Mac: two at once take more than twice as long, and what has a time limit fails."""
+    path = receipt("turn"); path.parent.mkdir(exist_ok=True); held = open(path, "a+")
+    try: fcntl.flock(held, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except BlockingIOError:
+        held.seek(0); print(f"waiting until another gate has ended: {held.read().strip()}", flush=True); fcntl.flock(held, fcntl.LOCK_EX)
+    held.truncate(0); held.write(f"{ROOT}, since {time.strftime('%H:%M')}\n"); held.flush(); return held   # free again when this program ends, however it ends
+
+
 def gate(only):
     PARTS.update({n: f"{PARTS['refusals']} --shard {n[9:]}" for n in only if re.fullmatch(r"refusals:\d+/\d+", n)})
     if unknown := set(only) - set(BUILD) - set(PARTS): sys.exit(f"no such part: {', '.join(sorted(unknown))}")
-    tree = committed(); LOGS.mkdir(parents=True, exist_ok=True); start, seconds, failed = time.time(), {}, []
+    tree = committed(); LOGS.mkdir(parents=True, exist_ok=True); held = None if only else turn(); start, seconds, failed = time.time(), {}, []
+    if unbuilt := [name for name in BUILD if only and name not in only]: print(f"not built anew, so what target/ holds is checked: {', '.join(unbuilt)}", flush=True)
     for name, command in BUILD.items():
         if only and name not in only: continue
         ok, seconds[name] = run(name, command)

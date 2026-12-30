@@ -203,9 +203,14 @@ fn fing(I I I I I)->I ~ 0:
     (let ((m (ushr (wadd $3 $4) 1)) (c (@cmp $0 (@raw.ld8 (wadd $1 (wmul m 16))) $2)))
       (if (== c 0) m (if (< c 0) (@fing $0 $1 $2 (wadd m 1) $4) (@fing $0 $1 $2 $3 m)))))
 fn look(I I I)->I:(@find (@kid (@ty $0) 0) (@at $1) $2 0 (@len $1))
-; A map of more than 32 pairs is a tree: its place is odd, the byte after the root. A node is its number of pairs u32, its height u32 (0: a leaf)
-; and the pairs: key and value, or the least key in a lower node and the address of that node. A change copies the nodes on one way down.
-fn node(I I)->I:(let ((p (@alloc (wadd 8 (wmul $0 16)))) (_a (@raw.st4 p $0)) (_b (@raw.st4 (wadd p 4) $1))) p)
+; Odd place: one byte past a version cell, including for the root. A cell has four words.
+; It either holds [buffer, (room << 32) + edits left, -, -] or [other cell + edit, index, key, value].
+; The edit takes the other version to this one. 1 replaces a pair, 2 inserts, 3 removes.
+; A buffer has count and height (two u32), then pairs. Above the leaves a pair holds the
+; least key below it and a child cell. An edit spends one credit from the whole family,
+; even on a branch. Thus no read follows more than 16 links. There is no tag on a flat row.
+fn node(I I)->I:
+  (let ((c (@alloc 32)) (p (@alloc 520)) (_a (@setp c p 0x2000000010)) (_b (@raw.st4 p $0)) (_c (@raw.st4 (wadd p 4) $1))) c)
 fn npair(I I)->I:(wadd $0 (wadd 8 (wmul $1 16)))
 fn setp(I I I)->I:(let ((_a (@raw.st8 $0 $1)) (_b (@raw.st8 (wadd $0 8) $2))) 0)
 fn tree(I)->I:(if (== (band $0 1) 0) 0 (wsub (@at $0) 1))
@@ -213,54 +218,74 @@ fn treed(I I)->I:(@seq 0 $0 (wadd $1 1))
 ; which pair of an upper node leads to the key that `find` answered $0 for
 fn lead(I)->I:(if (>= $0 0) $0 (wsub -2 $0))
 fn seek(I I I)->I ~ 0:
-  (let ((i (@find $0 (wadd $1 8) $2 0 (@raw.ld4 $1))))
-    (if (== (@raw.ld4 (wadd $1 4)) 0) (if (< i 0) 0 (wadd (@npair $1 i) 8)) (let ((j (@lead i))) (if (< j 0) 0 (@seek $0 (@raw.ld8 (wadd (@npair $1 j) 8)) $2)))))
+  (let ((p (@raw.ld8 $1)))
+    (if (!= (band p 3) 0) (@seekold $0 $1 $2 p)
+      (let ((i (@find $0 (wadd p 8) $2 0 (@raw.ld4 p))))
+        (if (== (@raw.ld4 (wadd p 4)) 0) (if (< i 0) 0 (wadd (@npair p i) 8)) (let ((j (@lead i))) (if (< j 0) 0 (@seek $0 (@raw.ld8 (wadd (@npair p j) 8)) $2)))))))
+; Probing an old version after an edit need not rotate the path twice. A leaf's
+; displaced pair answers its own key. Higher up an unchanged separator selects
+; exactly the same slot in both versions, only the child at that slot can differ.
+fn seekold(I I I I)->I ~ 0:
+  (let ((p (@raw.ld8 (band $3 -4))) (op (band $3 3)) (i (@raw.ld8 (wadd $1 8)))
+        (a (if (!= (band p 3) 0) -1
+             (if (== (@raw.ld4 (wadd p 4)) 0)
+               (if (== op 3) (if (== (@raw.ld8 (@npair p i)) $2) 0 -1)
+                 (if (== (@raw.ld8 (wadd $1 16)) $2) (wadd $1 24) -1))
+               (if (!= op 1) -1
+                 (if (!= (@raw.ld8 (wadd $1 16)) (@raw.ld8 (@npair p i))) -1
+                   (let ((j (@lead (@find $0 (wadd p 8) $2 0 (@raw.ld4 p)))))
+                     (if (< j 0) 0 (@seek $0 (@raw.ld8 (if (== j i) (wadd $1 24) (wadd (@npair p j) 8))) $2)))))))))
+    (if (== a -1) (let ((_a (@nundo $1 $3))) (@seek $0 $1 $2)) a))
 ; address of the value, or 0
 fn mget(I I I)->I:
   (if (== (band $1 1) 0) (let ((i (@look $0 $1 $2))) (if (< i 0) 0 (wadd (@at $1) (wadd 8 (wmul i 16))))) (@seek (@kid (@ty $0) 0) (@tree $1) $2))
-; node $0 with other contents in pair $1
+; Child replacement is the common case at every level above the leaf.
 fn nrep(I I I I)->I:
-  (let ((n (@raw.ld4 $0)) (q (@alloc (wadd 8 (wmul n 16)))) (_a (@raw.copy q $0 (wadd 8 (wmul n 16)))) (_b (@setp (@npair q $1) $2 $3))) q)
-; node $0 with one more pair before pair $1. A full one becomes two: 2072 keeps the second, or 0.
+  (let ((p (@raw.ld8 $0)) (r (@raw.ld8 (wadd $0 8))))
+    (if (== (band r 0xffffffff) 0) (@nedit $0 1 $1 $2 $3)
+      (let ((c (@alloc 32)) (a (@npair p $1)) (_a (@raw.st8 c p)) (_b (@raw.st8 (wadd c 8) (wsub r 1)))
+            (_c (@raw.cp16 (wadd $0 16) a)) (_d (@raw.st8 (wadd $0 8) $1)) (_e (@raw.st8 $0 (wadd c 1)))
+            (_f (@raw.st8 a $2)) (_g (@raw.st8 (wadd a 8) $3))) c)))
+; 2072 keeps the right node after a split, or 0. An append to a full node shares the left one.
 fn nins(I I I I)->I:
-  (let ((n (@raw.ld4 $0)) (h (@raw.ld4 (wadd $0 4))) (k (wmul $1 16)))
-    (if (if (== n 32) (== $1 32) false) (let ((q (@node 1 h)) (_a (@setp (wadd q 8) $2 $3)) (_b (@sg 2072 q))) $0)
-      (let ((q (@node (wadd n 1) h)) (_a (@raw.copy (wadd q 8) (wadd $0 8) k)) (_b (@setp (@npair q $1) $2 $3)) (_c (@raw.copy (wadd (@npair q $1) 16) (@npair $0 $1) (wsub (wmul n 16) k))) (_d (@sg 2072 0)))
-        (if (< n 32) q
-          (let ((a (@node 16 h)) (_e (@raw.copy (wadd a 8) (wadd q 8) 256)) (b (@node 17 h)) (_f (@raw.copy (wadd b 8) (@npair q 16) 272)) (_g (@sg 2072 b))) a)))))
-; node $1 with value $3 at key $2; 2072 keeps a second node, or 0, 2080 whether the key is new
+  (let ((p (@raw.ld8 $0)) (n (@raw.ld4 p)) (h (@raw.ld4 (wadd p 4))))
+    (if (< n 32) (let ((_a (@sg 2072 0))) (@nedit $0 2 $1 $2 $3))
+      (if (== $1 32)
+        (let ((b (@node 1 h)) (_a (@setp (wadd (@raw.ld8 b) 8) $2 $3)) (_b (@sg 2072 b))) $0)
+        (let ((l (if (< $1 16) 15 16)) (a (@node l h)) (b (@node (wsub 32 l) h)) (u (@raw.ld8 a)) (v (@raw.ld8 b))
+              (_a (@raw.copy (wadd u 8) (wadd p 8) (wmul l 16))) (_b (@raw.copy (wadd v 8) (@npair p l) (wmul (wsub 32 l) 16)))
+              (_c (if (< $1 16) (@nchange u 2 $1 $2 $3) (@nchange v 2 (wsub $1 16) $2 $3))) (_d (@sg 2072 b))) a))))
+; 2080 says whether the key is new.
 fn nput(I I I I)->I ~ 0:
-  (let ((i (@find $0 (wadd $1 8) $2 0 (@raw.ld4 $1))))
-    (if (== (@raw.ld4 (wadd $1 4)) 0)
+  (let ((p (@nview $1)) (i (@find $0 (wadd p 8) $2 0 (@raw.ld4 p))))
+    (if (== (@raw.ld4 (wadd p 4)) 0)
       (if (>= i 0) (let ((_a (@sg 2072 0)) (_b (@sg 2080 0))) (@nrep $1 i $2 $3)) (let ((_b (@sg 2080 1))) (@nins $1 (wsub -1 i) $2 $3)))
-      (let ((j (let ((l (@lead i))) (if (< l 0) 0 l))) (c (@nput $0 (@raw.ld8 (wadd (@npair $1 j) 8)) $2 $3)) (s (@g 2072)) (q (@nrep $1 j (@raw.ld8 (wadd c 8)) c)))
-        (if (== s 0) q (@nins q (wadd j 1) (@raw.ld8 (wadd s 8)) s)))))
+      (let ((j (@max 0 (@lead i))) (c (@nput $0 (@raw.ld8 (wadd (@npair p j) 8)) $2 $3)) (s (@g 2072)) (q (@nrep $1 j (@nfirst c) c)))
+        (if (== s 0) q (@nins q (wadd j 1) (@nfirst s) s)))))
 ; the map with $2 pairs or one more that has $4 at key $3 in tree $1
 fn tput(I I I I I)->I:
   (let ((c (@nput $0 $1 $3 $4)) (s (@g 2072)) (n (wadd $2 (@g 2080))))
     (if (== s 0) (@treed n c)
-      (let ((r (@node 2 (wadd (@raw.ld4 (wadd c 4)) 1))) (_a (@setp (wadd r 8) (@raw.ld8 (wadd c 8)) c)) (_b (@setp (wadd r 24) (@raw.ld8 (wadd s 8)) s))) (@treed n r))))
+      (let ((r (@node 2 (wadd (@raw.ld4 (wadd (@raw.ld8 c) 4)) 1))) (p (@raw.ld8 r)) (_a (@setp (wadd p 8) (@nfirst c) c)) (_b (@setp (wadd p 24) (@nfirst s) s))) (@treed n r))))
 fn mput(I I I I)->I:
   (let ((n (@len $1)) (t (@tree $1)) (kt (@kid (@ty $0) 0)))
     (if (!= t 0) (@tput kt t n $2 $3)
-      (let ((i (@look $0 $1 $2)) (p (@at $1)))
-        (if (>= i 0)
-          (let ((q (@alloc (wmul n 16))) (_a (@raw.copy q p (wmul n 16))) (_b (@raw.st8 (wadd q (wadd 8 (wmul i 16))) $3))) (@seq 0 n q))
-          (if (== n 32) (let ((l (@node 32 0)) (_a (@raw.copy (wadd l 8) p 512))) (@tput kt l n $2 $3))
+      (if (& (>= n 8) (<= n 32))
+        (let ((l (@node n 0)) (_a (@raw.copy (wadd (@raw.ld8 l) 8) (@at $1) (wmul n 16)))) (@tput kt l n $2 $3))
+        (let ((i (@look $0 $1 $2)) (p (@at $1)))
+          (if (>= i 0)
+            (let ((q (@alloc (wmul n 16))) (_a (@raw.copy q p (wmul n 16))) (_b (@raw.st8 (wadd q (wadd 8 (wmul i 16))) $3))) (@seq 0 n q))
             (let ((k (wmul 16 (wsub -1 i))) (q (@alloc (wadd 16 (wmul n 16)))) (_a (@raw.copy q p k)) (_b (@raw.st8 (wadd q k) $2)) (_c (@raw.st8 (wadd q (wadd k 8)) $3))
                   (_d (@raw.copy (wadd q (wadd k 16)) (wadd p k) (wsub (wmul n 16) k)))) (@seq 0 (wadd n 1) q)))))))
 ; node $0 without pair $1; 0: nothing is left
-fn ndrop(I I)->I:
-  (let ((n (@raw.ld4 $0)))
-    (if (== n 1) 0
-      (let ((q (@node (wsub n 1) (@raw.ld4 (wadd $0 4)))) (k (wmul $1 16)) (_a (@raw.copy (wadd q 8) (wadd $0 8) k)) (_b (@raw.copy (@npair q $1) (@npair $0 (wadd $1 1)) (wsub (wmul (wsub n 1) 16) k)))) q)))
-; node $1 without key $2: 0 if nothing is left, the node itself if it does not have the key
+fn ndrop(I I)->I:(if (== (@raw.ld4 (@raw.ld8 $0)) 1) 0 (@nedit $0 3 $1 0 0))
+; node $1 without key $2, 0 if empty, the node itself if the key was absent
 fn ndel(I I I)->I ~ 0:
-  (let ((i (@find $0 (wadd $1 8) $2 0 (@raw.ld4 $1))))
-    (if (== (@raw.ld4 (wadd $1 4)) 0) (if (< i 0) $1 (@ndrop $1 i))
+  (let ((p (@nview $1)) (i (@find $0 (wadd p 8) $2 0 (@raw.ld4 p))))
+    (if (== (@raw.ld4 (wadd p 4)) 0) (if (< i 0) $1 (@ndrop $1 i))
       (let ((j (@lead i)))
         (if (< j 0) $1
-          (let ((c (@raw.ld8 (wadd (@npair $1 j) 8))) (d (@ndel $0 c $2))) (if (== d c) $1 (if (== d 0) (@ndrop $1 j) (@nrep $1 j (@raw.ld8 (wadd d 8)) d))))))))
+          (let ((c (@raw.ld8 (wadd (@npair p j) 8))) (d (@ndel $0 c $2))) (if (== d c) $1 (if (== d 0) (@ndrop $1 j) (@nrep $1 j (@nfirst d) d))))))))
 fn mdel(I I I)->I:
   (let ((n (@len $1)) (t (@tree $1)))
     (if (!= t 0)
@@ -271,12 +296,12 @@ fn mdel(I I I)->I:
 fn mkeys(I)->I:(let ((n (@len $0)) (q (@buf n n 8)) (t (@tree $0)) (_a (if (== t 0) (@keys q (@at $0) n) (@nkeys t q)))) (@seq 1 n q))
 ; the keys below node $0, written from $1 on; where they end
 fn nkeys(I I)->I ~ 0:
-  (let ((n (@raw.ld4 $0))) (if (== (@raw.ld4 (wadd $0 4)) 0) (let ((_a (@keys $1 (wadd $0 8) n))) (wadd $1 (wmul n 8))) (@nkeyl (wadd $0 8) $1 n)))
+  (let ((p (@nview $0)) (n (@raw.ld4 p))) (if (== (@raw.ld4 (wadd p 4)) 0) (let ((_a (@keys $1 (wadd p 8) n))) (wadd $1 (wmul n 8))) (@nkeyl (wadd p 8) $1 n)))
 fn nkeyl(I I I)->I ~ 0:(if (<= $2 0) $1 (@nkeyl (wadd $0 16) (@nkeys (@raw.ld8 (wadd $0 8)) $1) (wsub $2 1)))
 ; the pairs of map $0 in one row
 fn row(I)->I:(let ((t (@tree $0))) (if (== t 0) (@at $0) (let ((p (@alloc (wmul (@len $0) 16))) (_a (@npairs t p))) p)))
 fn npairs(I I)->I ~ 0:
-  (let ((n (@raw.ld4 $0))) (if (== (@raw.ld4 (wadd $0 4)) 0) (let ((_a (@raw.copy $1 (wadd $0 8) (wmul n 16)))) (wadd $1 (wmul n 16))) (@npairl (wadd $0 8) $1 n)))
+  (let ((p (@nview $0)) (n (@raw.ld4 p))) (if (== (@raw.ld4 (wadd p 4)) 0) (let ((_a (@raw.copy $1 (wadd p 8) (wmul n 16)))) (wadd $1 (wmul n 16))) (@npairl (wadd p 8) $1 n)))
 fn npairl(I I I)->I ~ 0:(if (<= $2 0) $1 (@npairl (wadd $0 16) (@npairs (@raw.ld8 (wadd $0 8)) $1) (wsub $2 1)))
 fn keys(I I I)->I ~ 0:(if (<= $2 0) 0 (let ((_a (@raw.st8 $0 (@raw.ld8 $1)))) (@keys (wadd $0 8) (wadd $1 16) (wsub $2 1))))
 
@@ -335,12 +360,15 @@ fn gcu(I I)->I ~ 0:
         (let ((p (@alloc 16)) (_a (@raw.st8 (@fwd $1) p)) (k (@raw.ld8 $1)) (_b (@raw.st8 p k)) (_c (@raw.st8 (wadd p 8) (@gcv (@kid $0 k) (@raw.ld8 (wadd $1 8)))))) p))))
 fn gcw(I I)->I:(let ((c (wsub (@at $1) 1))) (if (@old c) (bor (band $1 -0x400000000) (wsub (wadd (@gcc (@kid $0 0) c (@len $1)) 1) (@raw.base))) $1))
 fn gcx(I I)->I ~ 0:(@treed (@len $1) (@gcn (@kid $0 0) (@kid $0 1) (@tree $1)))
-; node $2 of a tree with keys of type $0 and values of type $1
+; Forward by cell. Copy only the pairs of this version before visiting any of them.
+; Never trace an undo link or unused room, which may name otherwise dead versions.
 fn gcn(I I I)->I ~ 0:
   (if (== (@old $2) false) $2
-    (let ((n (@raw.ld8 (@fwd $2))) (k (@raw.ld4 $2)))
+    (let ((f (@fwd $2)) (n (@raw.ld8 f)))
       (if (!= n 0) n
-        (let ((p (@alloc (wadd 8 (wmul k 16)))) (_a (@raw.st8 (@fwd $2) p)) (_b (@raw.copy p $2 (wadd 8 (wmul k 16)))) (_c (if (== (@raw.ld4 (wadd p 4)) 0) (if (& (@nump $0) (@nump $1)) 0 (@gcl $0 $1 (wadd p 8) (wmul k 2))) (@gcnl $0 $1 (wadd p 8) k)))) p))))
+        (let ((o (@nview $2)) (k (@raw.ld4 o)) (z (wadd 8 (wmul k 16))) (c (@alloc 32)) (p (@alloc z))
+              (_a (@raw.st8 f c)) (_b (@setp c p (wadd (shl k 32) 16))) (_c (@raw.copy p o z))
+              (_d (if (== (@raw.ld4 (wadd p 4)) 0) (if (& (@nump $0) (@nump $1)) 0 (@gcl $0 $1 (wadd p 8) (wmul k 2))) (@gcnl $0 $1 (wadd p 8) k)))) c))))
 fn gcnl(I I I I)->I ~ 0:
   (if (<= $3 0) 0 (let ((_a (@raw.st8 $2 (@gcv $0 (@raw.ld8 $2)))) (_b (@raw.st8 (wadd $2 8) (@gcn $0 $1 (@raw.ld8 (wadd $2 8)))))) (@gcnl $0 $1 (wadd $2 16) (wsub $3 1))))
 fn gct(I I I)->I ~ 0:
@@ -1579,7 +1607,42 @@ fn tuned.mvals(I I I)->I:
 ; the values of the $1 pairs at $0 whose key is not less than $2, to $3, not past $4; where they end
 fn vleaf(I I I I I)->I:(let ((i (@lbp $0 $2 0 $1)) (m (@min (wsub $1 i) (ushr (wsub $4 $3) 3))) (_c (@keys $3 (wadd $0 (wadd 8 (wmul i 16))) m))) (wadd $3 (wmul m 8)))
 fn vwalk(I I I I)->I ~ 0:
-  (let ((n (@raw.ld4 $0))) (if (== (@raw.ld4 (wadd $0 4)) 0) (@vleaf (wadd $0 8) n $1 $2 $3) (let ((i (@lbp (wadd $0 8) $1 0 n))) (@vwalkl $0 $1 $2 $3 (if (> i 0) (wsub i 1) 0) n))))
+  (let ((p (@nview $0)) (n (@raw.ld4 p))) (if (== (@raw.ld4 (wadd p 4)) 0) (@vleaf (wadd p 8) n $1 $2 $3) (let ((i (@lbp (wadd p 8) $1 0 n))) (@vwalkl p $1 $2 $3 (if (> i 0) (wsub i 1) 0) n))))
+; Only a freshly returned node uses this shortcut.
+fn nfirst(I)->I:(@raw.ld8 (wadd (@raw.ld8 $0) 8))
+; Only right shifts need to run backwards. The two backends copy forwards.
+fn nshift(I I I)->I ~ 0:
+  (if (<= $1 0) 0 (let ((_a (@raw.cp16 (wadd $0 $2) $0))) (@nshift (wsub $0 $2) (wsub $1 1) $2)))
+fn nchange(I I I I I)->I:
+  (let ((a (@npair $0 $2)) (n (@raw.ld4 $0)))
+    (if (== $1 1) (@setp a $3 $4)
+      (if (== $1 2)
+        (let ((_a (@nshift (@npair $0 (wsub n 1)) (wsub n $2) 16)) (_b (@raw.st4 $0 (wadd n 1)))) (@setp a $3 $4))
+        (let ((_a (@nshift (wadd a 16) (wsub (wsub n 1) $2) -16))) (@raw.st4 $0 (wsub n 1))))))
+; Move the buffer and credits from $0 to $1. Save any displaced pair in the spare
+; words first. The shift uses only raw moves, then no more calls until both cells are valid.
+fn nflip(I I I I I I I)->I:
+  (let ((p (@raw.ld8 $0)) (a (@npair p $3)) (n (@raw.ld4 p)) (inv (if (== $2 1) 1 (wsub 5 $2)))
+        (_a (if (== $2 2) 0 (@raw.cp16 (wadd $0 16) a)))
+        (_b (if (== $2 2) (@nshift (wsub (wadd p (shl n 4)) 8) (wsub n $3) 16)
+              (if (== $2 3) (@raw.copy a (wadd a 16) (shl (wsub (wsub n 1) $3) 4)) 0)))
+        (_c (if (== $2 3) (@raw.st4 p (wsub n 1))
+              (let ((_d (@raw.st8 a $4)) (_e (@raw.st8 (wadd a 8) $5))) (@raw.st4 p (wadd n (wsub $2 1))))))
+        (_f (@raw.st8 $1 p)) (_g (@raw.st8 (wadd $1 8) $6)) (_h (@raw.st8 $0 (wadd $1 inv))) (_i (@raw.st8 (wadd $0 8) $3))) p)
+; Read any version by reversing the links to it. No allocation, no credit spent.
+fn nview(I)->I:
+  (let ((w (@raw.ld8 $0))) (if (== (band w 3) 0) w (@nundo $0 w)))
+; Reverse one edge on the way back, without spending a credit or allocating.
+fn nundo(I I)->I ~ 0:
+  (let ((c (band $1 -4)) (w (@raw.ld8 c)) (op (band $1 3)) (_a (if (== (band w 3) 0) w (@nundo c w)))
+        (i (@raw.ld8 (wadd $0 8))) (r (@raw.ld8 (wadd c 8))))
+    (if (== op 3) (@nflip c $0 op i 0 0 r) (@nflip c $0 op i (@raw.ld8 (wadd $0 16)) (@raw.ld8 (wadd $0 24)) r)))
+; $0 has its pairs. A collected buffer may be full before the node is.
+fn nedit(I I I I I)->I:
+  (let ((p (@raw.ld8 $0)) (n (@raw.ld4 p)) (r (@raw.ld8 (wadd $0 8))))
+    (if (| (== (band r 0xffffffff) 0) (& (== $1 2) (>= n (ushr r 32))))
+      (let ((c (@node n (@raw.ld4 (wadd p 4)))) (q (@raw.ld8 c)) (_a (@raw.copy (wadd q 8) (wadd p 8) (wmul n 16))) (_b (@nchange q $1 $2 $3 $4))) c)
+      (let ((c (@alloc 32)) (_a (@nflip $0 c $1 $2 $3 $4 (wsub r 1)))) c)))
 fn vwalkl(I I I I I I)->I ~ 0:(if (if (>= $4 $5) true (>= $2 $3)) $2 (@vwalkl $0 $1 (@vwalk (@raw.ld8 (wadd (@npair $0 $4) 8)) $1 $2 $3) $3 (wadd $4 1) $5))
 
 ; Many changes of one map. A record: 8 bytes of the key that order most of them, key, value.

@@ -1,15 +1,15 @@
 !b text_patterns
 # a pattern that the compiler doesn't know
 half(p) = p + p[:0]
-? re.fullmatch(r"(Assets|Income)(:[A-Za-z0-9]+)*" "Assets") == ["Assets" "Assets" ""]
-? re.match(r"(Assets|Income)(:[A-Za-z0-9]+)*" "Assets") == ["Assets" "Assets" ""]
-? re.search(r"(Assets|Income)(:[A-Za-z0-9]+)*" "Assets") == ["Assets" "Assets" ""]
+? re.fullmatch(r"(Assets|Income)(:[A-Za-z0-9]+)*" "Assets") == ["Assets" "Assets" none]
+? re.match(r"(Assets|Income)(:[A-Za-z0-9]+)*" "Assets") == ["Assets" "Assets" none]
+? re.search(r"(Assets|Income)(:[A-Za-z0-9]+)*" "Assets") == ["Assets" "Assets" none]
 ? re.fullmatch(r"(Assets|Income)(:[A-Za-z0-9]+)*" "Income:a:b2") == ["Income:a:b2" "Income" ":b2"]
 ? re.match(r"(Assets|Income)(:[A-Za-z0-9]+)*" "Income:a:b2") == ["Income:a:b2" "Income" ":b2"]
 ? re.search(r"(Assets|Income)(:[A-Za-z0-9]+)*" "Income:a:b2") == ["Income:a:b2" "Income" ":b2"]
 ? re.fullmatch(r"(Assets|Income)(:[A-Za-z0-9]+)*" "Assets:") == none
-? re.match(r"(Assets|Income)(:[A-Za-z0-9]+)*" "Assets:") == ["Assets" "Assets" ""]
-? re.search(r"(Assets|Income)(:[A-Za-z0-9]+)*" "Assets:") == ["Assets" "Assets" ""]
+? re.match(r"(Assets|Income)(:[A-Za-z0-9]+)*" "Assets:") == ["Assets" "Assets" none]
+? re.search(r"(Assets|Income)(:[A-Za-z0-9]+)*" "Assets:") == ["Assets" "Assets" none]
 ? re.fullmatch(r"(Assets|Income)(:[A-Za-z0-9]+)*" "assets") == none
 ? re.match(r"(Assets|Income)(:[A-Za-z0-9]+)*" "assets") == none
 ? re.search(r"(Assets|Income)(:[A-Za-z0-9]+)*" "assets") == none
@@ -26,11 +26,11 @@ half(p) = p + p[:0]
 ? re.match(r"[+-]?(0|[1-9][0-9]*)(\.[0-9]+)?" "-12.50") == ["-12.50" "12" ".50"]
 ? re.search(r"[+-]?(0|[1-9][0-9]*)(\.[0-9]+)?" "-12.50") == ["-12.50" "12" ".50"]
 ? re.fullmatch(r"[+-]?(0|[1-9][0-9]*)(\.[0-9]+)?" "007") == none
-? re.match(r"[+-]?(0|[1-9][0-9]*)(\.[0-9]+)?" "007") == ["0" "0" ""]
-? re.search(r"[+-]?(0|[1-9][0-9]*)(\.[0-9]+)?" "007") == ["0" "0" ""]
-? re.fullmatch(r"[+-]?(0|[1-9][0-9]*)(\.[0-9]+)?" "+0") == ["+0" "0" ""]
-? re.match(r"[+-]?(0|[1-9][0-9]*)(\.[0-9]+)?" "+0") == ["+0" "0" ""]
-? re.search(r"[+-]?(0|[1-9][0-9]*)(\.[0-9]+)?" "+0") == ["+0" "0" ""]
+? re.match(r"[+-]?(0|[1-9][0-9]*)(\.[0-9]+)?" "007") == ["0" "0" none]
+? re.search(r"[+-]?(0|[1-9][0-9]*)(\.[0-9]+)?" "007") == ["0" "0" none]
+? re.fullmatch(r"[+-]?(0|[1-9][0-9]*)(\.[0-9]+)?" "+0") == ["+0" "0" none]
+? re.match(r"[+-]?(0|[1-9][0-9]*)(\.[0-9]+)?" "+0") == ["+0" "0" none]
+? re.search(r"[+-]?(0|[1-9][0-9]*)(\.[0-9]+)?" "+0") == ["+0" "0" none]
 ? re.fullmatch(r"a.*?b|\s+$" "a1b2b") == ["a1b2b"]
 ? re.match(r"a.*?b|\s+$" "a1b2b") == ["a1b"]
 ? re.search(r"a.*?b|\s+$" "a1b2b") == ["a1b"]
@@ -67,12 +67,12 @@ half(p) = p + p[:0]
 ? re.fullmatch(r"x{2,3}?|y{,2}z|\{\}" "{}") == ["{}"]
 ? re.match(r"x{2,3}?|y{,2}z|\{\}" "{}") == ["{}"]
 ? re.search(r"x{2,3}?|y{,2}z|\{\}" "{}") == ["{}"]
-? re.fullmatch(r"(?P<k>\w+)=(?:'(.*)'|(\d+))" "a='b c'") == ["a='b c'" "a" "b c" ""]
-? re.match(r"(?P<k>\w+)=(?:'(.*)'|(\d+))" "a='b c'") == ["a='b c'" "a" "b c" ""]
-? re.search(r"(?P<k>\w+)=(?:'(.*)'|(\d+))" "a='b c'") == ["a='b c'" "a" "b c" ""]
-? re.fullmatch(r"(?P<k>\w+)=(?:'(.*)'|(\d+))" "n=12") == ["n=12" "n" "" "12"]
-? re.match(r"(?P<k>\w+)=(?:'(.*)'|(\d+))" "n=12") == ["n=12" "n" "" "12"]
-? re.search(r"(?P<k>\w+)=(?:'(.*)'|(\d+))" "n=12") == ["n=12" "n" "" "12"]
+? re.fullmatch(r"(?P<k>\w+)=(?:'(.*)'|(\d+))" "a='b c'") == ["a='b c'" "a" "b c" none]
+? re.match(r"(?P<k>\w+)=(?:'(.*)'|(\d+))" "a='b c'") == ["a='b c'" "a" "b c" none]
+? re.search(r"(?P<k>\w+)=(?:'(.*)'|(\d+))" "a='b c'") == ["a='b c'" "a" "b c" none]
+? re.fullmatch(r"(?P<k>\w+)=(?:'(.*)'|(\d+))" "n=12") == ["n=12" "n" none "12"]
+? re.match(r"(?P<k>\w+)=(?:'(.*)'|(\d+))" "n=12") == ["n=12" "n" none "12"]
+? re.search(r"(?P<k>\w+)=(?:'(.*)'|(\d+))" "n=12") == ["n=12" "n" none "12"]
 ? re.findall(r"[0-9]+" "a12b345") == ["12" "345"]
 ? re.findall(r"([1-9]?)([UDLR])" "3UD12L") == [("3" "U") ("" "D") ("2" "L")]
 ? re.findall(r"<(\w+)>" "<a><bc>") == ["a" "bc"]
@@ -93,7 +93,7 @@ parts(s)
 year(s)
   m = re.fullmatch(r"([0-9]{4})(-[0-9]{2})?" s)
   need m "no date"
-  int(m[1]) + int(m.group(2)[1:] or "0")
+  int(m[1]) + int((m.group(2) or "0")[-2:])
 ok(s) = re.fullmatch(P s) != none
 ? parts("ab12c") == [("ab#" "12") ("c" "0")]
 ? year("2024-07") == 2031

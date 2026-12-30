@@ -421,6 +421,37 @@ def check_icons():
     print("Checked favicon sizes, ICO frames, opaque touch icon and link preview picture.")
 
 
+def check_challenge(pages, by_id):
+    route = "/challenge/"
+    path = OUT/"challenge/index.html"
+    assert path in pages, "missing challenge page"
+    doc = pages[path]
+    for section in ("one-command-setup", "benchmark-your-agent", "fine-tune-a-model",
+                    "leaderboard", "independently-trained-models", "submit-a-result"):
+        assert section in doc.ids and route+"#"+section in by_id, section
+    assert route in by_id and "BAIFAI Coding Challenge" in by_id[route]
+    for source in ("index.html", "agents/index.html", "docs/index.html"):
+        assert any(url in (route, BASE+route) for url in pages[OUT/source].links), source
+    for source in ("llms.txt", "llms-full.txt"):
+        assert BASE+route in (OUT/source).read_text(), source
+    assert BASE+route in {el.text for el in ET.parse(OUT/"sitemap.xml").iterfind(".//{*}loc")}
+    assert any(row[1] == route for row in json.loads((OUT/"search.json").read_text()))
+    # Reviewing these pins is part of replacing a practice release.
+    revision = "021a5fb3bd29fa3c3caf4f52081e21e20f48d1d2"
+    dataset = "https://huggingface.co/datasets/Baifai/baifai-code-library"
+    files = dataset+"/resolve/"+revision+"/"
+    assert {dataset, files+"BAIFAI-LoRA.ipynb?download=true", files+"BAIFAI-Challenge-Kit.zip?download=true",
+            "https://github.com/tommac/baifai/issues/new?template=agent-trial.yml"} <= set(doc.links)
+    content = unescape(path.read_text())
+    for item in (files+"BAIFAI-Challenge-Kit.zip -o kit.zip", "releases/download/v2.2.0",
+                 "4f2289ef4d3b70204b11b46f0b3c59350073b6c733a032e260f9c9c60def0be8  sums",
+                 "03e49801cfcd4d4a37f915fcc9d87a27bb9ea7f2a6551ffa2f6073e9910ab26b  kit.zip",
+                 "f703ab59306b376bb2ac77df6dd0e02f6f19fbdc", "python3 -I check.py reference",
+                 "Practice runs are unranked", "An independent rerun is required"):
+        assert item in content, item
+    print("Checked challenge discovery, release pins, practice boundaries and submission links.")
+
+
 def check_discovery(pages):
     # Match the loader in baifaiWbServer/direct/catalog.go, including byte limits.
     raw = (OUT/"agents/catalog.json").read_bytes()
@@ -439,6 +470,7 @@ def check_discovery(pages):
                                           "/examples/#hello","/docs/language/"} <= ids
     assert service["documentation"] == BASE+"/agents/#connect-with-mcp"
     by_id = {d["id"]: d["text"] for d in catalog}
+    check_challenge(pages, by_id)
     assert len(by_id["/"].encode()) >= 1500
     # The opcode count is that of the published manifest, which is the release's.
     opcodes = len(json.loads((OUT/"docs/language.json").read_text())["opcodes"])
