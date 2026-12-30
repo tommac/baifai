@@ -873,7 +873,7 @@ def check(calls, here, seed, proofs, linux):
     back = both("compact", "@.bf", "--out", "@.bfc", here=here, out="bfc"); again = both("assemble", "@.bfc", "@.2.bf", here=here) if fourth else reply(FREE, "assemble", "a.bfc", "a.2.bf", here=here)
     if again.get("program_id", made) != made["program_id"]: raise Wrong(f"compact: written back it is another program, or none: {json.dumps(again)[:300]}")
     if fourth: count += asked(calls, tried, here, random.Random(seed))
-    fns = functions(calls); count["functions"] = len(fns); return count + in_time([f for f in fns if quick(f, seed)], here, seed) if proofs else count
+    fns = functions(calls); count["functions"] = len(fns); return count + in_time(prove, [f for f in fns if quick(f, seed)], here, seed) if proofs else count
 
 
 # ---- the same program in another spelling ----
@@ -1083,7 +1083,7 @@ def rows(tried, made):
 
 def acted(calls, here, seed, linux):
     r, made, count = random.Random(seed), {}, collections.Counter(programs=1, acting=1); tried = acting(calls, made); bytes_ = shower("Y", made); count["calls"] = len(tried); count["traps"] = sum(t[3] is not None for t in tried)
-    if not linux: count += mocked(tried, made, bytes_, here, seed); permitted(functions(calls), here, r)
+    if not linux: count += mocked(tried, made, bytes_, here, seed); count += in_time(permitted, functions(calls), here, r)
     # The same calls on real files, for what doesn't depend on the clock or on chance
     proc = r.random() < .5; calls = [(f, args) for f, args in calls if not f.eff & {"clock", "rand"}]; tried = acting(calls, made := {}, (ECHO, TOUCH) if proc else ()); needs = set().union(*(t[0].eff for t in tried)) if tried else set()
     if not needs: return count
@@ -1204,10 +1204,10 @@ def container(place, jobs):
     said = done.stdout.splitlines(); return said.count("ran"), [x for x in said if x != "ran"] if said else [f"- {done.stderr[-500:]}"]
 
 
-def in_time(fns, here, seed):
-    """What `prove` finds. Both provers follow each way through a function to its end, so a few small programs take minutes:
+def in_time(look, fns, here, seed):
+    """What `prove` or `permitted` finds. Both provers follow each way through a function to its end, so a few small programs take minutes:
     evolution/ledger/2026-12-27-two-ways-that-meet-are-walked-twice.md. These are counted, and many of them are a fault."""
-    try: return prove(fns, here, seed)
+    try: return look(fns, here, seed) or collections.Counter()
     except Wrong as slow:
         if re.search(r"build-total: no end after \d+ seconds$", str(slow)): return collections.Counter({"proofs without an end": 1})
         raise
