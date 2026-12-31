@@ -36,6 +36,17 @@ The VM allows no program I/O and checks contracts. The written run and explorati
 
 The generator uses the program's calls, words and numbers. Without examples it tries to construct inputs for eligible functions. A nullary function needs one call. Each parameterized function gets 100 rounds for 1–2 targets, 16 for 3–6, 4 for 7–15 and 1 for larger groups. A group may yield several lines or no new observation. The search is finite and does not infer an expected answer from a result.
 
+Top-level mutations and the bindings that depend on them can require a common block. For example, the two lengths below observe different points in the same update.
+
+    values = [3]
+    alias = values
+    earlier = len(values)
+    alias.append(2)
+    ? earlier == 1
+    ? len(values) == 2
+
+An assigned result such as `x = alias.append(2)`, a change through a helper or an alias in a container can still give `E_SHORT_LOWER`. Preserve the original assertion. Dropping an assignment is safe only if its value and binding are unnecessary and all required effects still occur in order. Success covers the written and explored cases for this compiled artifact. It gives no general equivalence guarantee for mutations.
+
 A typed map has a single value type. For `{"id":"a","rating":5}`, a refusal can say `int and text differ (map values at 'id' and 'rating' need one type)`. The extra detail requires the first value and the rejected value to be direct integer and text literals in either order. Their keys must be distinct text literals of 1–32 ASCII letters, digits, underscores or periods. The command keeps the refusal and never converts a map to a record. Use explicit records only when the required semantics allow them.
 
 When the required map values are tagged alternatives, declare one type for both tags. These tags are part of the data and affect equality.
