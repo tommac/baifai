@@ -1029,6 +1029,34 @@ def set_rendering():
     print("5 set displays and 6 wrong answers checked")
 
 
+def json_quoting():
+    """A top-level string needs quoting before any attempt to expand indent."""
+    # 1c54b156b4, python_calls. Keep the original size, signs and surrounding failures.
+    large = "187525063145160756953418530284332514941346527618280836433"
+    text = """import json
+def checked(o, i, sep=None):
+    try:
+        return json.dumps(o, indent=i, separators=sep)
+    except Exception as e:
+        return type(e).__name__
+"""
+    calls = [f"json.dumps((''), indent=({large}))", f"json.dumps('x', indent=-{large})",
+             "json.dumps('a\\x7fb', indent=0.5)", "json.dumps(['\\x7f', '⌘'])",
+             "json.dumps('⌘', ensure_ascii=False, indent=[])",
+             "json.dumps(['x', ['y']], indent=2)", "json.dumps({'7': [1]}, indent='.')",
+             "json.dumps([0, 1], separators=(',', ':'))", "json.dumps('\\\\\\n\\t\"', indent={})",
+             f"checked(0, {large})", f"checked([1], -{large})", "checked({}, 0.5)",
+             "checked(None, [])", "checked('x', 0.5, [])", "checked('x', 0.5, ['x'])",
+             "checked('x', 0.5, False)", "checked('x', 0.5, [1, 2])"]
+    want = python(text, calls)
+    with tempfile.TemporaryDirectory() as td:
+        code, got = free(Path(td), text, calls)
+        if not want or code or got != want:
+            raise AssertionError(("json.dumps", code, want, got))
+    print(f"{len(calls)} JSON calls checked with text, separators and invalid indents")
+
+
+
 def sheet_spelling(check_types):
     """Keep the two meanings of the same unprefixed text distinct."""
     # Seed 2a9ba3e1a2, program 193, call 13. Keep the expression independent of generator changes.
@@ -1169,6 +1197,7 @@ def main():
         return 0
     set_rendering()
     failure_rendering()
+    json_quoting()
     sheet_spelling(not o.free and o.only is None)
     if not o.free and o.only is None: late_locals()
     count = collections.Counter(); bad = []; calls = 0

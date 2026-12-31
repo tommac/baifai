@@ -6,7 +6,7 @@ m__quoted(s, ascii)
     o = ord(c)
     if c in '"\\': r.append('\\' + c)
     elif o in {8: 1, 9: 1, 10: 1, 12: 1, 13: 1}: r.append('\\' + {8: 'b', 9: 't', 10: 'n', 12: 'f', 13: 'r'}[o])
-    elif o < 32 or ascii and 126 < o < 65536 and o != 127: r.append('\\u' + '{:04x}'.format(o))
+    elif o < 32 or ascii and 126 < o < 65536: r.append('\\u' + '{:04x}'.format(o))
     elif ascii and o > 65535: r.append('\\u{:04x}\\u{:04x}'.format(55296 + (o - 65536 >> 10), 56320 + (o - 65536 & 1023)))
     else: r.append(c)
   ''.join(r) + '"'
@@ -16,9 +16,10 @@ m__number(o)
   repr(o)
 m__dumps(obj, *, skipkeys=False, ensure_ascii=True, check_circular=True, allow_nan=True, cls=None, indent=None, separators=None, default=None, sort_keys=False)
   if cls is not None: raise TypeError("json.dumps with a class of its own isn't there yet")
+  cs, ks = ((", " if indent is None else ","), ": ") if separators is None else separators
+  if isinstance(obj, str): return m__quoted(obj, ensure_ascii)
   if indent is not None and not isinstance(indent, str): indent = ' ' * indent
   open = []
-  cs, ks = separators or ((', ' if indent is None else ','), ': ')
   def key(k)
     if isinstance(k, str): return m__quoted(k, ensure_ascii)
     if k is None or isinstance(k, (bool, int, float)): return '"' + go(k, '') + '"'
