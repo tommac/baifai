@@ -8,6 +8,7 @@ import sys
 import tempfile
 
 import short_arguments
+import short_capture
 import short_context
 import short_match
 import short_typed
@@ -64,6 +65,7 @@ def check(command, reference=None):
     command = Path(command).resolve()
     short_typed.check(command)
     short_arguments.check(command)
+    short_capture.check(command)
     short_context.check(command)
     short_match.check(command)
     edits(command)

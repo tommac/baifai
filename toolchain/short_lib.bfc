@@ -619,7 +619,16 @@ fn l_xholds((* I I I [I]) [I] I)->B:
   (let ((n (list_len $1)) (edge (!= (@l_xword $1 (@l_xd $2 1) (.1 $0)) (@l_xword $1 $2 (.1 $0)))))
     (case (.0 $0) (6 (| (== $2 0) (& (== (.1 $0) 1) (== (@l_xg $1 (@l_xd $2 1) 0) 10)))) (7 (| (== $2 n) (& (| (== (.1 $0) 2) (& (== (.1 $0) 0) (== $2 (@l_xd n 1)))) (== (@l_xg $1 $2 0) 10)))) (8 edge) (10 (& (& (> $2 0) (< $2 n)) (== (@l_xg $1 $2 -1) (@l_xg $1 (@l_xd $2 1) -2)))) (11 (@l_xahead $0 $1 (@l_xu $2 (.1 $0)) n)) (12 (!= (@l_xg (.3 $0) $2 0) (.2 $0))) (_ (! edge))))
 fn l_xstack([(* I [I])] I (* I [I]))->[(* I [I])]:(if (>= $1 (list_len $0)) (list_push $0 $2) (match (list_set $0 $1 $2) ((_) $0) ((v) v)))
-fn l_xnote([I] I I)->[I]:(match (list_set $0 $1 $2) ((_) $0) ((v) v))
+; The last slot of each thread follows all start/end pairs. Only closing a
+; capture changes it. Closing the whole match leaves the last group alone.
+fn l_xnote([I] I I)->[I]:
+  (let ((tail (@l_xd (list_len $0) 1)))
+    (if (>= $1 tail) $0
+      (match (list_set $0 $1 $2)
+        ((_) $0)
+        ((v) (if (& (> $1 1) (== (band $1 1) 1))
+          (match (list_set v tail (sdiv_or $1 2 0)) ((_) v) ((r) r))
+          v)))))
 ; follows the steps that take no character: steps, stack, its height, steps seen at this place, threads, text, place, fuel. l_xgo does one of them.
 fn l_xinto(I I)->I:(@l_xu $0 (if (== $1 1) 4294967297 $1))
 fn l_xround(I I I)->I:(if (< $0 4294967296) (@l_xu $0 $1) (@l_xd (@l_xu $0 $2) 4294967296))
@@ -663,7 +672,7 @@ fn l_xready([(* I I I [I])] [I])->[(* I I I [I])]:(if (fold $0 false @l_xlong) (
 fn l_xready1((* I I I [I]) [I])->(* I I I [I]):(if (== (.0 $0) 12) (tup 12 (.1 $0) (.2 $0) (map (range 0 (@l_xu (list_len $1) 1)) @l_xready2 (@l_xsteps (.3 $0)) $1 (.1 $0))) $0)
 fn l_xready2(I [(* I I I [I])] [I] I)->I:(if (< $0 $3) 0 (if (== (list_len (@l_xfind0 $1 0 $2 (@l_xd $0 $3) 0 -1)) 0) 0 1))
 fn l_xfind0([(* I I I [I])] I [I] I I I)->[I]:
-  (let ((n (list_len $2))) (@l_xrun $0 $2 (list_new (* I [I])) (map_new I ()) (list_new I) $3 (if (== $4 2) n $3) (== $4 1) $5 (@l_rep (list I -1) (@l_xu (@l_xm $1 2) 2)) (@l_xu (clamp (@l_xd n $3) 0 1000000000) 1)))
+  (let ((n (list_len $2))) (@l_xrun $0 $2 (list_new (* I [I])) (map_new I ()) (list_new I) $3 (if (== $4 2) n $3) (== $4 1) $5 (@l_rep (list I -1) (@l_xu (@l_xm $1 2) 3)) (@l_xu (clamp (@l_xd n $3) 0 1000000000) 1)))
 ; all matches as findall has them: an empty one may follow another match, but not an empty one at the same place
 fn l_xall([(* I I I [I])] I [I] I I [[I]] I)->[[I]] ~ $6:
   (if (<= $6 0) $5 (let ((m (@l_xfind0 $0 $1 $2 $3 2 $4)) (z (@l_xg m 1 0))) (if (== (list_len m) 0) $5 (@l_xall $0 $1 $2 z (if (== (@l_xg m 0 0) z) z -1) (list_push $5 m) (- $6 1)))))
@@ -679,15 +688,15 @@ fn l_xgroupsn1([(+ () S)] I [I] Bytes [I])->[(+ () S)]:
   (let ((a (@l_xg $2 (@l_xm $1 2) -1)) (z (@l_xg $2 (@l_xu (@l_xm $1 2) 1) -1))) (list_push $0 (if (| (< a 0) (< z 0)) (none (+ () S)) (some (+ () S) (@l_xpart $3 $4 a z)))))
 fn l_xgroupsn([I] Bytes [I])->[(+ () S)]:(fold (range 0 (sdiv_or (list_len $0) 2 0)) (list_new (+ () S)) @l_xgroupsn1 $0 $1 $2)
 fn l_xgroupsn2([[(+ () S)]] [I] Bytes [I])->[[(+ () S)]]:(list_push $0 (@l_xgroupsn $1 $2 $3))
-fn l_xplacedn([(* [(+ () S)] I I)] [I] Bytes [I])->[(* [(+ () S)] I I)]:(list_push $0 (tup (@l_xgroupsn $1 $2 $3) (@l_xg $1 0 0) (@l_xg $1 1 0)))
+fn l_xplacedn([(* [(+ () S)] [I])] [I] Bytes [I])->[(* [(+ () S)] [I])]:(list_push $0 (tup (@l_xgroupsn $1 $2 $3) $1))
 fn l_re_one_n((* [(* I I I [I])] I) S I)->(+ () [(+ () S)]):
   (let ((x $0) (b (str_to_bytes $1)) (t (@l_xcodes b)) (m (@l_xfind (.0 x) (.1 x) (.0 t) 0 $2 -1))) (if (== (list_len m) 0) (none (+ () [(+ () S)])) (some (+ () [(+ () S)]) (@l_xgroupsn m b (.1 t)))))
-fn l_re_one_at_n((* [(* I I I [I])] I) S I)->(+ () (* [(+ () S)] I I)):
-  (let ((x $0) (b (str_to_bytes $1)) (t (@l_xcodes b)) (m (@l_xfind (.0 x) (.1 x) (.0 t) 0 $2 -1))) (if (== (list_len m) 0) (none (+ () (* [(+ () S)] I I))) (some (+ () (* [(+ () S)] I I)) (tup (@l_xgroupsn m b (.1 t)) (@l_xg m 0 0) (@l_xg m 1 0)))))
+fn l_re_one_at_n((* [(* I I I [I])] I) S I)->(+ () (* [(+ () S)] [I])):
+  (let ((x $0) (b (str_to_bytes $1)) (t (@l_xcodes b)) (m (@l_xfind (.0 x) (.1 x) (.0 t) 0 $2 -1))) (if (== (list_len m) 0) (none (+ () (* [(+ () S)] [I]))) (some (+ () (* [(+ () S)] [I])) (tup (@l_xgroupsn m b (.1 t)) m))))
 fn l_re_all_n((* [(* I I I [I])] I) S)->[[(+ () S)]]:
   (let ((x $0) (b (str_to_bytes $1)) (t (@l_xcodes b))) (fold (@l_xspans (.0 x) (.1 x) (.0 t)) (list_new [(+ () S)]) @l_xgroupsn2 b (.1 t)))
-fn l_re_all_at_n((* [(* I I I [I])] I) S)->[(* [(+ () S)] I I)]:
-  (let ((x $0) (b (str_to_bytes $1)) (t (@l_xcodes b))) (fold (@l_xspans (.0 x) (.1 x) (.0 t)) (list_new (* [(+ () S)] I I)) @l_xplacedn b (.1 t)))
+fn l_re_all_at_n((* [(* I I I [I])] I) S)->[(* [(+ () S)] [I])]:
+  (let ((x $0) (b (str_to_bytes $1)) (t (@l_xcodes b))) (fold (@l_xspans (.0 x) (.1 x) (.0 t)) (list_new (* [(+ () S)] [I])) @l_xplacedn b (.1 t)))
 fn l_xspans([(* I I I [I])] I [I])->[[I]]:(@l_xall (@l_xready $0 $2) $1 $2 0 -1 (list_new [I]) (@l_xu (@l_xm (clamp (list_len $2) 0 1000000000) 2) 3))
 ; The pattern comes as its steps: the compiler works them out for a pattern that is written in the program, l_x for any other.
 ; re.match, re.fullmatch and re.search (mode 0, 1, 2): the texts of the whole match and its groups; a group that took no part is ""
