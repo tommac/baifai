@@ -844,6 +844,8 @@ show square(7)
 - Schema 1 separates `lowering.status`, `written.status`, `written.assertions` and `exploration.status`. Zero assertions give `absent` after completion. Exploration limit after passing assertions still exits 3 without artifact digest or proof. `next_action` is advisory.
 - For a proof, state the required result in a compact source contract and use strict `build-total`.
 - In typed code, a top-level write can affect earlier aliases and later reads. Prefer a separate mutation statement. An assigned mutation result or an unsupported shared update can fail during lowering. A slice copies the outer list but may share its elements. A helper reading a top-level binding in a shared initializer can also cause a refusal.
+- In `? actual == expected`, the equality decides the test even when `actual` is true. An explicit default argument is evaluated on a successful lookup too. This applies to short `get`, `pop`, `setdefault` and `next`. The compact operator `get_or` retains its own behavior.
+- A generator can stop early in `next`, `any` and `all`. Typed lowering can issue `E_SHORT_LOWER` where evaluating the remaining elements could change a failure or reusing the generator would restart it. Keep the assertion and failure order intact.
 - Assigned `None` is a value. Unassigned reads fail, including after zero loop iterations.
 - `match` can name a local (`match = re.fullmatch(r"([a-z]+)" s)`). For patterns use `match x` with indented cases.
 - In the interpreter, `m.lastindex` identifies the last capture to close, even after a repeat.
