@@ -421,6 +421,19 @@ def check_icons():
     print("Checked favicon sizes, ICO frames, opaque touch icon and link preview picture.")
 
 
+def check_published_setup():
+    """Keep the release installer independent from the public practice kit."""
+    start = (OUT/"start/index.html").read_text()
+    for item in ("releases/download/v2.3.0", "Apple silicon", "x86-64 Linux",
+                 "65ccf85598bda0ab8e0d0b36c5fe4d527fd5c2b878102a4b79b8b30edb73b363  sums"):
+        assert item in start, item
+    assert "releases/download/v2.2.0" not in start
+    assert "Its checker rejects 2.3.0" in (OUT/"challenge/index.html").read_text()
+    assert "baifai check shop.b --json" in (OUT/"docs/short.txt").read_text()
+    assert "2.2.0 checkout" not in (OUT/"llms.txt").read_text()
+    assert "2.2.0 short form requires" not in (OUT/"agents/catalog.json").read_text()
+
+
 def check_challenge(pages, by_id):
     route = "/challenge/"
     path = OUT/"challenge/index.html"
@@ -471,6 +484,7 @@ def check_discovery(pages):
     assert service["documentation"] == BASE+"/agents/#connect-with-mcp"
     by_id = {d["id"]: d["text"] for d in catalog}
     check_challenge(pages, by_id)
+    check_published_setup()
     assert len(by_id["/"].encode()) >= 1500
     # The opcode count is that of the published manifest, which is the release's.
     opcodes = len(json.loads((OUT/"docs/language.json").read_text())["opcodes"])

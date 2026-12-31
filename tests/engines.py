@@ -1206,6 +1206,27 @@ def formatter_guard():
             raise Wrong(f"formatter: wrong refusals or wrote a module: {got}, {missing}")
 
 
+def direct_and_fold():
+    """Both commands refuse the fold. Both must still prove the direct caller in the same trial."""
+    seed = "141130f531/159"
+    fns = [f for f in functions(Chance(seed).calls) if f.name in ("f2", "f3", "f4")]
+    if len(fns) != 3: raise Wrong("missing fold attribution fixture")
+    with tempfile.TemporaryDirectory(prefix="step-owner-") as d:
+        here = pathlib.Path(d)
+        (here / "t.bfc").write_text("\n".join(["!bf2 proofs", *map(declare, fns)]) + "\n")
+        helper = "__comb.fold.f2.i.b.L_i__i"
+        if helper_owners(fns, here, {helper}) != {helper: {"f4"}}:
+            raise Wrong("a direct call was blamed for the fold")
+        # Missing helper evidence cannot license dropping any program from the comparison.
+        try: helper_owners(fns, here, {helper + ".missing"})
+        except Wrong as exc:
+            if "no node for" not in str(exc): raise
+        else: raise Wrong("a nonexistent helper was accepted")
+        if prove(fns, here, seed)["proven"] != 2: raise Wrong("lost the direct proof")
+        if (here / "t.bfc").read_text().splitlines()[1:] != [declare(f) for f in fns if f.name in ("f2", "f3")]:
+            raise Wrong("the two proven functions must be f2 and f3")
+
+
 def shared_step():
     """Both folds must be named even if they share a single generated helper."""
     fns = {f.name: declare(f) for f in functions(Edge("3eb40b30fb/244").calls)}
@@ -1321,18 +1342,46 @@ def in_time(fns, here, seed):
         raise
 
 
+def helper_owners(left, here, helpers):
+    """Follow the actual generated node. A direct call to a step has no edge to the fold."""
+    if not helpers: return {}
+    built = both("assemble", "t.bfc", "@.owners.bf", here=here, out="owners.bf")
+    if not built.get("program_id"): raise Wrong("refusal attribution: no comparison module")
+    graph = both("graph", "@.owners.bf", here=here)
+    if graph.get("program_id") != built["program_id"] or graph["partial"]:
+        raise Wrong("refusal attribution: stale or incomplete graph")
+    ids = graph["aliases"]
+    users = collections.defaultdict(set)
+    for node in graph["nodes"]:
+        for dep in node["dependencies"]: users[dep].add(node["node_id"])
+    owners = {}
+    for name in helpers:
+        if name not in ids: raise Wrong(f"refusal attribution: no node for {name}")
+        seen, pending = set(), [ids[name]]
+        while pending:
+            ident = pending.pop()
+            if ident not in seen:
+                seen.add(ident)
+                pending.extend(users[ident])
+        owners[name] = {f.name for f in left if ids[f.name] in seen}
+        if not owners[name]: raise Wrong(f"refusal attribution: no caller of {name}")
+    return owners
+
+
 def prove(left, here, seed):
     """What the strict gate accepts of these functions, by both commands, and whether it is true.
     The two explain a refusal in their own ways, but the same functions fall: those named, and all that need them."""
-    def fall(said):
-        named = {d.get("alias") or "" for d in said["diagnostics"]}; steps = {f for name in named if name.startswith("__comb") for f in re.findall(r"(?<!\w)f\d+(?!\w)", name)}
-        return {f.name for f in left for own in [{g.name for g in functions([(f, ())])}] if own & named or own - {f.name} & steps}
+    def fall(named, owners):
+        direct = {f.name for f in left if any(g.name in named for g in functions([(f, ())]))}
+        return direct.union(*(owners[name] for name in named if name in owners))
     while left:
         (here / "t.bfc").write_text("\n".join(["!bf2 proofs", *map(declare, left)]) + "\n"); a, b = (reply(c, "build-total", "t.bfc", f"{s}.t.bf", here=here) for s, c in (("a", FREE), ("b", RUST)))
         if a["success"] != b["success"]: raise Wrong(f"build-total: BAIFAI says {a['success']}, Rust says {b['success']}: {json.dumps((b if a['success'] else a)['diagnostics'])[:600]}")
         if a["success"]: break
-        gone = fall(a)
-        if gone != fall(b): raise Wrong(f"build-total: refused only by the BAIFAI prover: {sorted(gone - fall(b))}, only by the Rust one: {sorted(fall(b) - gone)}")
+        first, second = ({d.get("alias") or "" for d in said["diagnostics"]} for said in (a, b))
+        owners = helper_owners(left, here, {name for name in first | second if name.startswith("__comb.")})
+        gone, other = fall(first, owners), fall(second, owners)
+        if gone != other: raise Wrong(f"build-total: refused only by the BAIFAI prover: {sorted(gone - other)}, only by the Rust one: {sorted(other - gone)}")
         if not gone: raise Wrong(f"build-total: refused, but no function is named: {json.dumps(a)[:600]}")
         left = [f for f in left if f.name not in gone]
     for f in left:
@@ -1436,9 +1485,10 @@ def main():
         entry_trap()
         formatter_guard()
         shared_step()
+        direct_and_fold()
         # Keep the byte list hidden behind a local name and the inlined calls
         # whose literal remainders made the two safety checks disagree.
-        for case in ("238608f343/243", "small-guard-check/11", "3eb40b30fb/244", "d1fa5b35db/145", "2a9ba3e1a2/386"):
+        for case in ("238608f343/243", "small-guard-check/11", "3eb40b30fb/244", "d1fa5b35db/145", "2a9ba3e1a2/386", "141130f531/159"):
             seed, wrong, count, _ = one((case, False, ""))
             if wrong or count.get("refused") or count.get("proofs without an end"): sys.exit(f"{seed}: {wrong or dict(count)}")
     if a.linux and subprocess.run(["docker", "image", "inspect", gate.IMAGE], stdin=subprocess.DEVNULL, capture_output=True).returncode: return print("no container here, only GitHub's machines run this")

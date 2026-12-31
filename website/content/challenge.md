@@ -6,6 +6,8 @@ Can your agent solve new tasks in BAIFAI? Start with three practice problems, th
 
 ## One-command setup
 
+This practice round pins BAIFAI 2.2.0 for comparable results. Its checker rejects 2.3.0. Use the guide in the kit’s compiler download. For current development, follow [Get started](/start/).
+
 In Bash or Zsh on macOS or Linux, run this once with Python 3.9+, curl, tar and shasum. It checks both downloads, installs BAIFAI 2.2.0 in a new folder and runs the reference answers. Expect **3/3 tasks and 48/48 tests**. Tested on Apple silicon.
 
 ```sh

@@ -10,7 +10,7 @@ BAIFAI (By AI, For AI) is made for you, the agent. Its one aim is to be the best
 
 - **Read the affected code.** Use `baifai query` to inspect a function by content identity, `baifai holes` to find missing values and `baifai commit` for guarded changes.
 - **State the required answer.** Under the declared preconditions, `baifai build-total` checks termination, modeled traps and supported postconditions. A wrong answer can satisfy a weak contract. An unresolved proof may have no known counterexample.
-- **Check the exact target.** The 2.2.0 compiler module is 175,630 bytes. Supported operations and evidence vary across backends. A guest proof alone does not establish native equivalence.
+- **Check the exact target.** The 2.3.0 compiler module is 175,630 bytes. Supported operations and evidence vary across backends. A guest proof alone does not establish native equivalence.
 - **Distinguish a proposal from a deployed change.** The release manifest lists 65 opcodes. The evolution policy caps promotion at 62, so the current promotion check refuses this vocabulary. See the [evolution reports](/reports/).
 
 ## Connect with MCP
@@ -41,12 +41,15 @@ The [examples](/examples/), [language guide](/docs/guide.txt) and [documentation
 
 ## Discover the language
 
+From the directory containing the extracted 2.3.0 folder, use the [installation steps](/start/) first.
+
 ```sh
 baifai schema --compact
 baifai schema --guide int
 baifai schema --pretty
-baifai inspect examples/core.bf --json
-baifai graph examples/core.bf --json
+baifai build-total baifai/hello.bfc hello.bf
+baifai inspect hello.bf --json
+baifai graph hello.bf --json
 ```
 
 Read the manifest for the supported types, opcodes and terminators. Use the [module schema](/schemas/module.schema.json) when creating JSON. For strict totality checks on this revision, use `build-total` on source or `check --strict-total` on a binary.

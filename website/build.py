@@ -88,7 +88,7 @@ PAGES = {
     "projects": ("Projects", "Operating systems, web servers, 4K 3D simulations, voxel games and compilers written in BAIFAI."),
     "docs": ("Documentation", "Learn the language, explore the toolchain and integrate agents."),
     "docs/guide": ("How to read and write BAIFAI code", "Learn BAIFAI: the complete syntax with every form, type and operator, and example programs that the compiler has checked."),
-    "docs/short": ("The short form", "An experimental Python-like subset with extensions. Check behavior on explicit examples. The 2.2.0 short form requires a checkout."),
+    "docs/short": ("The short form", "An experimental Python-like subset with extensions. Check behavior on explicit examples. The 2.3.0 download runs .b files."),
     "docs/language": ("Language reference", "Types, instructions, effects, contracts and program identity."),
     "docs/verification": ("Verification", "Check contracts, inspect failing inputs and identify unproven claims."),
     "docs/binary": ("Binary format", "The .bf container, section layout and node identities."),
@@ -107,7 +107,7 @@ PAGES = {
 }
 SAMPLES = {
     "hello": ("Hello, BAIFAI", "Hello, BAIFAI", "The hello world program: define a greeting and print it from a test. The function takes a string, and the test asks for permission to print the result."),
-    "bounds": ("Contracts", "100", "Limit a percentage to the range 0–100. The postcondition states the guarantee, and the verifier checks it for every input."),
+    "bounds": ("Contracts", "100", "Limit a percentage to the range 0–100. The verifier checks the written postcondition for inputs allowed by the contract under its arithmetic rules."),
     "squares": ("Collections", "55", "Generate the integers 1 through 5, square each value with map, then use fold to add the results."),
 }
 PATHS = {
@@ -152,7 +152,7 @@ def short():
     title, text = published("website/content/short.md", "HEAD").replace("(SHORT_REFERENCE.md)", f"({GIT}/blob/{RELEASE}/docs/SHORT_REFERENCE.md)").split("\n", 1)
     return f"""{title}
 
-**Experimental.** For the 2.2.0 release, use the [source checkout]({GIT}/tree/v2.2.0) on Apple silicon. Run `make short-run FILE=shop.b`. This checks examples and explores calls. For a strict proof use the [compact form]({BASE}/docs/guide/).
+**Experimental.** With the [2.3.0 download]({BASE}/start/), run `baifai shop.b`. Declarations alone can be silent. Use `baifai check shop.b --json` for typed checks and generated observations. The example has no assertions. For a strict proof use the [compact form]({BASE}/docs/guide/).
 {text}"""
 
 def guide_page():
@@ -394,7 +394,7 @@ def doclayout(path,title,body):
     aside=f'<nav aria-label="Guide"><strong>BAIFAI {VERSION}</strong>{nav}</nav>'
     return f'''<div class="wrap layout"><aside>{aside}</aside>
 <article class="docs"><details class="mobile-docs"><summary>Browse documentation</summary>{aside}</details><h1>{title}</h1>{body}
-<div class="source">BAIFAI {VERSION} · <a href="{SOURCE}">Source {REV[:7]} {icon("up")}</a></div></article></div>'''
+<div class="source">BAIFAI {VERSION} · <a href="{SOURCE}">Report source {REV[:7]} {icon("up")}</a></div></article></div>'''
 
 def plain(html):
     return " ".join(unescape(re.sub(r"<[^>]+>"," ",html)).split())
@@ -516,7 +516,7 @@ BAIFAI is made for AI agents: its one aim is to be the best language for you to 
 ## Learn to read and write BAIFAI
 
 - [Language guide]({BASE}/docs/guide.txt): read this first. The whole compact language in one plain text file, with programs the compiler has checked. Also [as a page]({BASE}/docs/guide/).
-- [Experimental short form]({BASE}/docs/short.txt) accepts a subset of Python syntax plus extensions. Use a 2.2.0 checkout on Apple silicon and check behavior on explicit examples.
+- [Experimental short form]({BASE}/docs/short.txt) accepts a subset of Python syntax plus extensions. Run .b files with the 2.3.0 download. Check explicit assertions separately from generated observations.
 
 ## Start here
 
@@ -527,9 +527,9 @@ BAIFAI is made for AI agents: its one aim is to be the best language for you to 
 - [Section catalog]({BASE}/agents/catalog.json) contains titles, citation URLs, stable IDs and text.
 - [Full documentation]({BASE}/llms-full.txt) includes the public documentation in one text file.
 - [Agent guide]({BASE}/agents/): inspect typed holes, guard a patch and verify results.
-- [Compact discovery index]({BASE}/docs/discovery.json) exposes the core vocabulary. For a starter example that compiles, use baifai schema --guide int: in 2.2.0 the guide first prints a line that build-total refuses.
+- [Compact discovery index]({BASE}/docs/discovery.json) exposes the core vocabulary. Use baifai schema --guide int for integer syntax. For a complete first program, use baifai/hello.bfc from the download.
 - [Language manifest]({BASE}/docs/language.json): output of baifai schema, verbatim. For strict checks use build-total or check --strict-total.
-- [Published compiler source]({SOURCE}): revision {REV}.
+- [Language report source]({SOURCE}) at revision {REV}.
 - [Language paper]({PAPER})
 - [Benchmark results]({BASE}/benchmarks/{max(STUDIES.glob("20??-??-??.json")).name}): dated raw data and scope.
 - [Evolution reports]({BASE}/reports/index.json) track compiler size, visible token costs and independent checks.
