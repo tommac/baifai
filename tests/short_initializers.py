@@ -241,6 +241,14 @@ def observation_bindings(command):
             ('w=2\nv="{w}"\n? v=="2"\n? w==2', ""),
             ('w=2\nv=f(1)\nf(x)=w\n? v==2\n? w==2', ""),
             ('? 1==1\nv="hey"\n? v=="hey"', ""),
+            ('? 1==1\np="ok"\nf(x)=p\n? f(1)=="ok"', ""),
+            ('? 1==1\np="ok"\nf(x)=p\n? f(1)=="no"', "E_SHORT_TEST"),
+            ('? 1==1\nv=2\nf(x)=g(x)\ng(y)=v\n? f(1)==2', ""),
+            ('? f(1)==2\nv=2\nf(x)=g(x)\ng(y)=v', "E_SHORT_LOWER"),
+            ('f(x)=g(x)\n? f(1)=="2"\nv=2\ng(y)="{v}"', "E_SHORT_LOWER"),
+            ('? f(1)=="2"\nv=2\nf(x)="{v}"', "E_SHORT_LOWER"),
+            ('? 1==1\nv=2\nu=v\nf(x)=v\n? f(1)==2', "E_SHORT_LOWER"),
+            ('? 1==1\nv=[2]\nf(x)=v\n? f(1)==[2]', "E_SHORT_LOWER"),
         ]:
             raw = (text + "\n").encode()
             src.write_bytes(raw)
