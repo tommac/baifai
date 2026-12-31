@@ -47,6 +47,10 @@ Top-level mutations and the bindings that depend on them can require a common bl
 
 An assigned result such as `x = alias.append(2)`, a change through a helper or an alias in a container can still give `E_SHORT_LOWER`. Preserve the original assertion. Dropping an assignment is safe only if its value and binding are unnecessary and all required effects still occur in order. Success covers the written and explored cases for this compiled artifact. It gives no general equivalence guarantee for mutations.
 
+A shallow copy can retain references to the original elements. For `a = [[3]]`, `b = a[:]`, appending to `b` does not extend `a`. Appending to `b[0]` must also change `a[0]`. The same risk applies to concatenation, copying a map, and assignments within branches and loops. When the compiler cannot preserve the update it can return `E_SHORT_LOWER`. Keep the original check on the shared element.
+
+A helper in a shared initializer can read a top-level binding outside the ordered computation or call back into that computation. A snapshot taken before a write can also read the final value through a helper. Typed lowering conservatively refuses these cases, even for some scalar results. Direct reads can retain their position in the ordered computation. Pass the required binding as an explicit argument when that preserves the original order, sharing and effects. Retest the unchanged requirement. A refusal produces no new module or successful check.
+
 A typed map has a single value type. For `{"id":"a","rating":5}`, a refusal can say `int and text differ (map values at 'id' and 'rating' need one type)`. The extra detail requires the first value and the rejected value to be direct integer and text literals in either order. Their keys must be distinct text literals of 1–32 ASCII letters, digits, underscores or periods. The command keeps the refusal and never converts a map to a record. Use explicit records only when the required semantics allow them.
 
 When the required map values are tagged alternatives, declare one type for both tags. These tags are part of the data and affect equality.

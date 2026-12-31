@@ -842,7 +842,7 @@ show square(7)
 - `--json` gives [typed diagnostics](https://github.com/tommac/baifai/blob/v2.3.0/docs/SHORT_REFERENCE.md#typed-command) (`line` from 1 or `null`, checked repairs). `baifai FILE.b --json` selects typed mode. Omit `--full` for `.b`. Exits 0 success, 1 refusal or failed check, 2 usage or file error, 3 limit. Checks and exploration share 30 million VM steps, depth 1,000.
 - Schema 1 separates `lowering.status`, `written.status`, `written.assertions` and `exploration.status`. Zero assertions give `absent` after completion. Exploration limit after passing assertions still exits 3 without artifact digest or proof. `next_action` is advisory.
 - For a proof, state the required result in a compact source contract and use strict `build-total`.
-- In typed code, a top-level write can affect earlier aliases and later reads. Prefer a separate mutation statement. An assigned mutation result or an unsupported shared update can fail during lowering.
+- In typed code, a top-level write can affect earlier aliases and later reads. Prefer a separate mutation statement. An assigned mutation result or an unsupported shared update can fail during lowering. A slice copies the outer list but may share its elements. A helper reading a top-level binding in a shared initializer can also cause a refusal.
 - Assigned `None` is a value. Unassigned reads fail, including after zero loop iterations.
 - `match` can name a local (`match = re.fullmatch(r"([a-z]+)" s)`). For patterns use `match x` with indented cases.
 - In the interpreter, `m.lastindex` identifies the last capture to close, even after a repeat.
