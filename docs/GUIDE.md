@@ -844,6 +844,7 @@ show square(7)
 - For a proof, state the required result in a compact source contract and use strict `build-total`.
 - Assigned `None` is a value. Unassigned reads fail, including after zero loop iterations.
 - `match` can name a local (`match = re.fullmatch(r"([a-z]+)" s)`). For patterns use `match x` with indented cases.
+- In the interpreter, `m.lastindex` identifies the last capture to close, even after a repeat.
 - Typed maps need one value type. Conflicts may name both literal keys. Before switching to records, preserve lookup, mutation and missing-key behavior.
 - Use distinct parameters. Both modes refuse duplicate arguments, including `f(1 x=3)` for `f(x y=2)`.
 - Untyped `f(x=1, **{"x": 2})` raises `TypeError` before calling `f`. Dictionary unpack keeps the last value.
