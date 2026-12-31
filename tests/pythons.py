@@ -652,7 +652,36 @@ class Late(BaseException): pass
 MARK = "== the end of call "
 
 
-def python(text, calls, seconds=2):
+def ordered_fields(namespace):
+    """Only in a second Python run, give generated dataclasses the short form's ascending integer sets."""
+    import dataclasses, inspect
+
+    class Ascending(set):
+        def __repr__(self):
+            return "{" + ", ".join(map(str, sorted(self))) + "}"
+
+    def display(native, names):
+        def render(obj):
+            # Format a copy. Never replace the set used by the program, or edit brace-shaped text.
+            fields = vars(obj)
+            changes = {n: Ascending(v) for n in names if type(v := fields.get(n)) is set and len(v) > 1
+                       and all(type(x) is int for x in v)}
+            if not changes: return native(obj)
+            copy = object.__new__(type(obj))
+            vars(copy).update(fields, **changes)
+            return native(copy)
+        return render
+
+    for cls in namespace.values():
+        if type(cls) is not type or cls.__module__ != "p" or not dataclasses.is_dataclass(cls): continue
+        names = [f.name for f in dataclasses.fields(cls) if f.repr and f.type is set]
+        native = cls.__dict__.get("__repr__")
+        # CPython creates the default repr with exec. Leave user methods alone.
+        if names and inspect.isfunction(native) and inspect.unwrap(native).__code__.co_filename == "<string>":
+            cls.__repr__ = display(native, names)
+
+
+def python(text, calls, seconds=2, *, ascending=False):
     """What Python prints: a line for each call, `fails: KIND: TEXT` for a failure, and what the functions print themselves. None if it takes too long."""
     out = io.StringIO(); g = {"__name__": "p"}
     def late(*_): raise Late()
@@ -660,6 +689,7 @@ def python(text, calls, seconds=2):
     try:
         with contextlib.redirect_stdout(out):
             exec(compile(text, "p.b", "exec"), g)
+            if ascending: ordered_fields(g)
             for i, c in enumerate(calls):
                 try: print(shown(eval(c, g)))
                 except RecursionError: return None
@@ -741,11 +771,19 @@ def alike(want, got, way, text=""):
     return g[2] == w[2] and (g[3] == w[3] or not WORDS) or w[2] in ("UnboundLocalError", "NameError") and g[2] == "NameError"
 
 
-def first_other(want, got, calls, way, text=""):
+def first_other(want, got, calls, way, text="", ordered=None):
     """The first call that gives something else, with what Python gives and what it gave, or None; and the known limits that were met on the way."""
     met = []
     for i, c in enumerate(calls):
-        mark = f'"{MARK}{i}"\n'; w, _, want = want.partition(mark); g, there, got = got.partition(mark); w = w.rstrip("\n"); g = g.rstrip("\n")
+        mark = f'"{MARK}{i}"\n'; w, _, want = want.partition(mark); g, there, got = got.partition(mark)
+        if ordered is not None:
+            exact, end, ordered = ordered.partition(mark)
+            if not end: raise AssertionError(("missing ascending set reference", i))
+            if exact != w:
+                if not there or exact != g: return (i, exact, g), met
+                met.append("ascending integer set in a dataclass")
+                continue
+        w = w.rstrip("\n"); g = g.rstrip("\n")
         if there and alike(w, g, way, text + c): continue
         why = known(way, w, g, text + c)
         if not why: return (i, w, g), met
@@ -765,7 +803,6 @@ KNOWN = [(w, re.compile(a), re.compile(b), c) for w, a, b, c in (
     ("", r"E_HEAP_LIMIT", r"", "one text of more than 256 MiB"),
     ("", r"^[^\n]*\d{4301}", r"", "Python refuses to write a number of more than 4,300 digits"),
     ("", r"NotImplementedError: isidentifier\(\) knows only", r"isidentifier", "isidentifier of other letters than those of ASCII is refused"),
-    ("", r"\{-\d+, ", r"\bset\(|\{", "the text of a set with a number below 0: Python has another order"),
     ("", r"" if sys.version_info < (3, 14) else r"(?!)", r"\\B[^\n]*, ''\)", "\\B is in an empty text since Python 3.14"))]
 
 
@@ -777,10 +814,15 @@ def judge(d, text, calls, ways=("free", "typed"), sheet=False):
     want = python(text, calls); faults, became = [], {}
     if want is None or len(want) > 200000: return [], {"free": "too long"}
     if "free" in ways:
+        # Only Program.klass generates dataclasses, in programs without types.
+        ordered = None
+        if "@dataclasses.dataclass" in text and ": set" in text:
+            ordered = python(text, calls, ascending=True)
+            if ordered is None: raise AssertionError("ascending set reference did not finish")
         code, got = free(d, text, calls)
         if REFUSED.match(got) and not want.startswith(got[:20]) and "\n" not in got.strip(): became["free"] = "refused: " + reason(got)
         else:
-            became["free"] = "ran"; x, met = first_other(want, got, calls, "free", text); became.update({f"free limit {i}": m for i, m in enumerate(met)})
+            became["free"] = "ran"; x, met = first_other(want, got, calls, "free", text, ordered); became.update({f"free limit {i}": m for i, m in enumerate(met)})
             if x and x[2].startswith("no end"): became["free"] = "no end"
             elif x: faults.append(("free", *x))
     if "typed" in ways:
@@ -886,6 +928,30 @@ def one(job):
         faults, became = judge(d, p.text, p.calls, ways, p.sheet); small = None
         if faults and cut: small = smaller(d, p.text, p.calls, faults[0], cut)
     return i, faults, became, len(p.calls), small
+
+
+def set_rendering():
+    """Seed 9d6d9d6f34/20 and the former negative-number exception. Keep plain strings exact."""
+    text = "import dataclasses\n@dataclasses.dataclass\nclass C1:\n    a2: set\n    a3: int\n"
+    calls = ["str(C1(set([100, 1, 1000000000000000]), 5))", "repr(C1({-7, 1, 1000}, 9))",
+             "str(C1(set(), 2))", "'{1000, 1}'"]
+    expected = ["C1(a2={1, 100, 1000000000000000}, a3=5)", "C1(a2={-7, 1, 1000}, a3=9)",
+                "C1(a2=set(), a3=2)", "{1000, 1}"]
+    exact = "".join(f'{quoted(s)}\n"{MARK}{i}"\n' for i, s in enumerate(expected))
+    raw = python(text, calls)
+    if raw is None or python(text, calls, ascending=True) != exact:
+        raise AssertionError(("integer set reference", raw, exact))
+    with tempfile.TemporaryDirectory() as td:
+        code, got = free(Path(td), text, calls + ["str(set([1, 1000]))"])
+    if code or got != exact + f'"{{1, 1000}}"\n"{MARK}{len(calls)}"\n':
+        raise AssertionError(("set display", code, got))
+    if first_other(raw, exact, calls, "free", text, exact)[0]:
+        raise AssertionError("ascending set rejected")
+    for a, b in [("1, 100,", "100, 1,"), ("1, 100,", "1, 1, 100,"), ("1, 100,", "1, 101,"),
+                 ("a3=5", "a3=6"), ("a3=9", "a3=8"), ('"{1000, 1}"', '"{1, 1000}"')]:
+        if not first_other(raw, exact.replace(a, b, 1), calls, "free", text, exact)[0]:
+            raise AssertionError(("accepted wrong set display", a, b))
+    print("5 set displays and 6 wrong answers checked")
 
 
 def sheet_spelling(check_types):
@@ -1026,6 +1092,7 @@ def main():
     if o.print:
         for i in which: p = Program(f"{seed}/{i}"); print(source(p.text, p.calls))
         return 0
+    set_rendering()
     sheet_spelling(not o.free and o.only is None)
     if not o.free and o.only is None: late_locals()
     count = collections.Counter(); bad = []; calls = 0

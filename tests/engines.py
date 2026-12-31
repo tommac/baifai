@@ -1227,6 +1227,34 @@ def direct_and_fold():
             raise Wrong("the two proven functions must be f2 and f3")
 
 
+def projected_inputs():
+    """Projecting out an unused argument is insufficient to identify separate calls."""
+    with tempfile.TemporaryDirectory(prefix="call-inputs-") as d:
+        here = pathlib.Path(d)
+        for op in ("%", "/"):
+            for trial, arg, operand, expected in (
+                ("distinct", "1", "$0", "E_TOTAL_UNPROVEN"),
+                ("same", "0", "$0", ""),
+                ("trap", "2", "$1", "E_COUNTEREXAMPLE"),
+            ):
+                # Either 0 % 2 - 1 % 2 or 0 / 2 - 2 / 2 gives -1.
+                second = "1" if op == "%" and trial == "trap" else arg
+                src = (f"!bf2 proofs\nfn step(I I)->I:({op} {operand} 2)\n"
+                       f"fn outer(I)->I:(/ 9 (+ 1 (- (@step $0 0) (@step $0 {second}))))\n")
+                (here / "input.bfc").write_text(src)
+                for side, command in (("guest", FREE), ("host", RUST)):
+                    image = here / f"{side}-{ord(op)}-{trial}.bf"
+                    r = reply(command, "build-total", "input.bfc", image.name, here=here)
+                    ds = [diag for diag in r["diagnostics"] if diag["severity"] == "error"]
+                    if (r["success"] is not (not expected) or image.exists() != (not expected)
+                            or [(x["alias"], x["code"]) for x in ds] != ([("outer", expected)] if expected else [])):
+                        raise Wrong(f"{side} {op} {trial}: wrong result for a projected input")
+                    if trial == "trap" and ds[0]["details"].get("underlying_code") != "E_DIV_ZERO":
+                        raise Wrong(f"{side} {op}: lost the division trap")
+                if not expected and (here / f"guest-{ord(op)}-{trial}.bf").read_bytes() != (here / f"host-{ord(op)}-{trial}.bf").read_bytes():
+                    raise Wrong("identical calls produced different artifacts")
+
+
 def sampled_fold():
     """A sampled caller can depend on a step that was too slow as a separate root."""
     seed = "3d777068b2/236"
@@ -1517,9 +1545,10 @@ def main():
         shared_step()
         direct_and_fold()
         sampled_fold()
+        projected_inputs()
         # Keep the byte list hidden behind a local name and the inlined calls
         # whose literal remainders made the two safety checks disagree.
-        for case in ("238608f343/243", "small-guard-check/11", "3eb40b30fb/244", "d1fa5b35db/145", "2a9ba3e1a2/386", "141130f531/159", "3d777068b2/236"):
+        for case in ("238608f343/243", "small-guard-check/11", "3eb40b30fb/244", "d1fa5b35db/145", "2a9ba3e1a2/386", "141130f531/159", "3d777068b2/236", "eac1b3fab1/265"):
             seed, wrong, count, _ = one((case, False, ""))
             if wrong or count.get("refused") or count.get("proofs without an end"): sys.exit(f"{seed}: {wrong or dict(count)}")
     if a.linux and subprocess.run(["docker", "image", "inspect", gate.IMAGE], stdin=subprocess.DEVNULL, capture_output=True).returncode: return print("no container here, only GitHub's machines run this")

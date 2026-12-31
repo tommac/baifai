@@ -721,7 +721,7 @@ fn safe(I I I)->I ! (| (!= $1 0) (== $ret $2)):(sdiv_or $0 $1 $2)
 test zero:(assert (== (@safe 9 0 42) 42))
 ```
 
-To require the exact quotient too, specify both exceptional cases and the ordinary result. The guest prover can carry an equality across a return for a checked arithmetic operation on the same ordered arguments and literals. Each occurrence must be safe. Without a declared result contract, reusing this equality requires at least one function parameter. Two literals alone can leave a safe division unproven.
+To require the exact quotient too, specify both exceptional cases and the ordinary result. The guest prover can carry an equality across a return for a checked arithmetic operation on the same ordered arguments and literals. Each occurrence must be safe. Without a declared result contract, reusing this equality requires at least one function parameter. Two literals alone can leave a safe division unproven. Inlining can also hide a difference between arguments a helper ignores. For safety alone, matching projected operands of an inlined division or remainder no longer establishes that two calls have the same result. Bind a single result for reuse when that preserves the required calls, effects and checks.
 
 ```bfc
 !bf2 exact_division
