@@ -1211,18 +1211,41 @@ fn top_rest([Ln] I [Ln] [I] [S])->[Ln]:(let ((k (get_or $3 $1 0))) (if (| (>= k 
 fn own_value([Ln] S [Ln])->[Ln]:(let ((n (.1 (@ln_at $2 0))) (t (list Tk (tup 1 $1 true true)))) (list_push (@cat (list_push $0 (tup 0 n t)) $2) (tup 2 n (@cat (list Tk (tup 1 "return" true true)) t))))
 fn top_values([S] S [Ln] [I])->[S]:(if (| (fold (range 0 (list_len $2)) false @named_there $2 $3 $1) (fold (range 0 (list_len $2)) false @in_top_if $2 $3 $1)) (@add $0 $1) $0)
 fn in_top_if(B I [Ln] [I] S)->B:(| $0 (& (== (get_or $3 $1 0) 2) (& (== (@top_name $2 $1) "if") (@has (@given_in (list_new S) $1 $2 false) $4))))
+; The initializer is run in order. Materializing a result separately must
+; not make a later binding visible earlier, directly or through a helper.
+; Text interpolation can read names without any name token.
+fn init_text(B Tk [S])->B:
+  (if (| $0 (! (@init_dynamic $1))) $0 (fold (@in_braces (.1 $1)) false @top_reads $2 (list_new S)))
+fn init_forward((* [S] I) I [Ln] [I] [Fu] [S] [S])->(* [S] I):
+  (let ((k (get_or $3 $1 0)))
+    (if (| (> (.1 $0) 0) (& (!= k 1) (!= k 2))) $0
+      (let ((l (@ln_at $2 $1)) (ts (.2 l)) (seen (@top_bound (.0 $0) $1 $2 $3))
+            (a (if (& (== k 1) (== (.0 l) 0)) 2 0))
+            (late (fold $5 (list_new S) @less (if (== a 2) (.0 $0) seen)))
+            (bad (if (== (list_len late) 0) late (@top_blocked (list_new S) (list_len $4) $4 $2 late)))
+            (us (fold (range a (- (list_len ts) a)) (list_new S) @line_uses1 ts)))
+        (tup seen (if (| (fold us false @top_reads late bad) (fold ts false @init_text $6)) (.1 l) 0)))))
 fn top_code([Ln])->(+ S [Ln]):
   (let ((ls (fold $0 (list_new Ln) @each_own)) (r (range 0 (list_len ls))) (ks (fold r (list_new I) @top_kind ls))
         (fs (if (fold r false @top_calls ls ks) (@top_effects ls r) (list_new Fu)))
         (ds (fold r (fold r (list_new S) @top_changed ls ks fs) @twice ls ks))
         (cs (@top_shared ds ls ks r (list_len ls))))
-    (if (& (== (list_len cs) 0) (! (@has_i ks 3))) (ok ls) (let ((b (fold r (list_new Ln) @top_body ls ks cs)) (vs (fold cs (list_new S) @top_values ls ks)) (p (@top_conflict b fs ls ks r cs)))
-      (if (>= p 0) (err (@j3 "line " (@n2s p) ": a helper in a shared initializer reads a top-level binding. Pass that value as an argument."))
-        (ok (fold vs (fold r (list_new Ln) @top_rest ls ks cs) @own_value b))))))
+    (if (@has_i ks 3) (err "typed mode cannot preserve a main guard")
+      (let ((init (fold r (list_new Ln) @init_line ls ks)) (stop (fold init 0 @init_exit))
+            (order (fold r (tup false 0) @init_order ls ks)))
+        (if (> (.1 order) 0) (err (@bad (.1 order) "typed mode cannot preserve an initializer after a test or show"))
+        (if (> stop 0) (err (@bad stop "typed mode cannot preserve a return or output from initialization"))
+          (if (== (list_len init) 0) (ok ls)
+            (let ((b (fold r (list_new Ln) @top_body ls ks cs)) (vs (fold cs (list_new S) @top_values ls ks)) (p (@top_conflict b fs ls ks r cs))
+                  (q (fold r (tup (list_new S) 0) @init_forward ls ks fs (fold r (list_new S) @top_bound ls ks) cs)))
+              (if (>= p 0) (err (@j3 "line " (@n2s p) ": a helper in a shared initializer reads a top-level binding. Pass that value as an argument."))
+                (if (> (.1 q) 0) (err (@bad (.1 q) "typed mode cannot preserve a later binding or an interpolated shared value"))
+                  (ok (@init_required (fold vs (fold r (list_new Ln) @top_rest ls ks cs) @own_value b) init)))))))))))
 ; An initializer can call a function that changes one of its arguments.
 fn top_calls(B I [Ln] [I])->B:
   (let ((k (get_or $3 $1 0))) (if (| $0 (& (!= k 1) (!= k 2))) $0
-    (let ((ts (.2 (@ln_at $2 $1)))) (fold (range 0 (list_len ts)) false @top_call ts))))
+    (let ((ts (.2 (@ln_at $2 $1)))) (| (fold (range 0 (list_len ts)) false @top_call ts) (fold ts false @init_has_text)))))
+fn init_has_text(B Tk)->B:(| $0 (@init_dynamic $1))
 fn top_call(B I [Tk])->B:(| $0 (& (== (@tx $2 (+ $1 1)) "(") (& (@is_name $2 $1) (!= (@tx $2 (- $1 1)) "."))))
 fn top_effects([Ln] [I])->[Fu]:
   (let ((fs (fold $1 (list_new Fu) @fus1 $0)) (k (range 0 (list_len fs)))) (fold k (fold k (fold k fs @fu_given $0) @fu_free $0) @fu_rounds $0))
@@ -4302,6 +4325,14 @@ fn top([Ln] I Top)->(+ S Top) eff(diverge):
     (if (>= $1 (list_len $0)) (ok $2)
       (if (!= (.0 l) 0) (err (@bad n (@j3 "this line belongs to nothing: no function or block begins with '" (@tx (.2 (@ln_at $0 (- $1 1))) 0) "' above it")))
         (case (if (| (& (@has (list S "one" "import" "from") w) (! (.2 (@tk ts 1)))) (& (@has (list S "show" "rec") w) (@begins $0 $1))) "" w)
+          ("\0init"
+            (if (!= (.0 (@tk ts 0)) 5) (err (@bad n "reserved token"))
+              (let ((b (@below $0 $1 (.0 s))?) (t (str_concat "t_" (@n2s (list_len (.1 $2))))) (d (@nd (.0 b) "fn" t (list I (.2 b)) 0 n)))
+                ; Side-by-side lowering can append helper functions after the
+                ; block. Check all of them without adding any user assertions.
+                (let ((steps (list_push (.1 $2) (tup (.2 d) 4 "")))
+                      (rest (@top $0 (.1 b) (tup (@def (@with_nodes s (.0 d)) t (.2 d)) steps))?))
+                  (if (== (list_len (.1 rest)) (list_len steps)) (ok rest) (err (@bad n "unexpected check after initialization")))))))
           (("import" "from") (if (== (.0 (@tk ts 1)) 1) (@top $0 nx $2) (err (@bad n "expected a name behind `import`"))))
           ("rec" (@top $0 nx (tup (tup (.0 s) (.1 s) (map_put (.2 s) (@tx ts 1) (@tparts (@j3 "(" (@name_list ts 2 (list_len ts)) ")"))) (.3 s) (.4 s) (.5 s) (.6 s) (.7 s)) (.1 $2))))
           ("one" (@top $0 nx (tup (tup (.0 s) (.1 s) (@variants ts 3 (@tx ts 1) (.2 s) (list_new S)) (.3 s) (.4 s) (.5 s) (.6 s) (.7 s)) (.1 $2))))
@@ -4333,10 +4364,10 @@ fn report(St I [(* I I S)])->St:
       (2 (@j5 "(match (@t_" n ") ((e) (str_concat \"fails: \" e)) ((v) (@" (.1 a) " v)))"))
       (1 (@j7 "(let ((e (@l_error (@t_" n ")))) (if " (if (== (.2 t) "") "(& (!= e \"\") (! (@l_over e)))" (@j3 "(& (>= (@l_find e \"" (.2 t) "\") 0) (! (@l_over e)))")) (@j3 " \"\" (if (== e \"\") " at "doesn't fail\" ") (@j3 "(str_concat " at "fails: \" e))))") ""))
       (_ (@j7 "(match (@t_" n ") ((e) (str_concat " at "fails: \" e)) ((v) (if " (if (== k 3) "(.1 v)" "v") (@j3 " \"\" " (if (== k 3) (@j5 "(str_concat " at "the value is \" (@" (.1 a) " (.0 v)))") (str_concat at "is false\"")) ")))")))) 
-      (if (== k 2) "" (@j5 "\ntest test_" n ":(assert (== (@r_" n ") \"\"))")))))
+      (if (| (== k 2) (== k 4)) "" (@j5 "\ntest test_" n ":(assert (== (@r_" n ") \"\"))")))))
 fn main_all(S I)->S:(@j3 $0 (@j3 " (@r_" (@n2s $1) ")") "")
 fn main_one(S I)->S:(@j5 $0 (@j3 " (\"" (@n2s $1) "\" (@r_") (@n2s $1) "))" "")
-fn is_check(I (* I I S))->I:(if (== (.1 $1) 2) $0 (+ $0 1))
+fn is_check(I (* I I S))->I:(if (| (== (.1 $1) 2) (== (.1 $1) 4)) $0 (+ $0 1))
 ; ---- calls that the program makes up like those of its tests ----
 ; $1 with the pieces $2 for %0, %1 ..
 fn fill(S [S])->S:(let ((b (str_to_bytes $0)) (r (fold (range 0 (bytes_len b)) (tup "" 0) @fill1 b $1))) (str_concat (.0 r) (@cut b (.1 r) (bytes_len b))))
@@ -4444,7 +4475,7 @@ fn calls_in(St [I] I {S [I]} I)->{S [I]} ~ $4:
   (if (| (<= $4 0) (>= $2 (list_len $1))) $3
     (let ((k (get_or $1 $2 -1)) (n (@node $0 k)) (o (get_or $3 (.1 n) (list_new I))) (own (& (& (== (.0 n) "call") (>= (get_or (.1 $0) (.1 n) -1) 0)) (& (> (list_len (.2 n)) 0) (! (fold (.2 n) false @is_kw (.0 $0)))))))
       (@calls_in $0 $1 (+ $2 1) (@calls_in $0 (.2 n) 0 (if (& own (< (list_len o) 6)) (map_put $3 (.1 n) (list_push o k)) $3) (- $4 1)) (- $4 1))))
-fn test_node([I] (* I I S))->[I]:(list_push $0 (.0 $1))
+fn test_node([I] (* I I S))->[I]:(if (== (.1 $1) 4) $0 (list_push $0 (.0 $1)))
 fn as_fn(Ps S S I)->Ps:(let ((x (@nd (.0 $0) "expr" "" (list I (.2 $0)) 0 $3)) (b (@nd (.0 x) "block" "" (list I (.2 x)) 0 $3))) (@nd (.0 b) "fn" (if (== $2 "") $1 (@j3 $1 " " $2)) (list I (.2 b)) 0 $3))
 ; the values of call $1 as a function of the name $2: state, its name, its type
 fn seed(St I S)->(+ S (* St S S)) eff(diverge):
@@ -4545,17 +4576,52 @@ fn pattern_node({I U} Nd [Nd])->{I U}:(if (> (list_len (@patterns_of (list_new S
 fn patterns_of([S] Nd [Nd])->[S]:(let ((a (@node0 $2 (get_or (.2 $1) 0 -1)))) (if (& (== (.0 $1) "call") (& (== (@cut (str_to_bytes (.1 $1)) 0 3) "re.") (== (.0 a) "str"))) (@add $0 (.1 a)) $0))
 ; the program's answer to `vary K N`: N rounds with the calls of function K; to `vary` alone: how many functions there are
 fn vary(St [(* I I S)])->St eff(diverge):
-  (let ((cs (@calls_in $0 (fold $1 (list_new I) @test_node) 0 (map_new S [I]) 999999)) (ns (.0 $0)) (new (== (list_len $1) 0)) (fs (if new (fold (range 0 (list_len ns)) (list_new S) @not_called ns cs $0) (list_new S))) (r (if new (@from_nothing $0 fs 0 0) (@vary1 $0 (map_keys cs) 0 cs 0))) (gs (fold ns (map_new S [S]) @compared ns)) (ws (fold (map_keys gs) (fold (range 0 (list_len ns)) (list S "") @words_of ns (fold ns (fold ns (map_new I U) @message) @pattern_node ns)) @together gs)) (is (fold ns (list S "0" "1" "2") @numbers_of)))
+  (let ((roots (fold $1 (list_new I) @test_node)) (cs (@calls_in $0 roots 0 (map_new S [I]) 999999)) (ns (.0 $0)) (new (== (list_len roots) 0)) (fs (if new (fold (range 0 (list_len ns)) (list_new S) @not_called ns cs $0) (list_new S))) (r (if new (@from_nothing $0 fs 0 0) (@vary1 $0 (map_keys cs) 0 cs 0))) (gs (fold ns (map_new S [S]) @compared ns)) (ws (fold (map_keys gs) (fold (range 0 (list_len ns)) (list S "") @words_of ns (fold ns (fold ns (map_new I U) @message) @pattern_node ns)) @together gs)) (is (fold ns (list S "0" "1" "2") @numbers_of)))
     (@put_out (@links (.0 r) 0 (.1 r)) (@fill "fn vary(S S [S])->S:(let ((c (@l_vcount $1)) (w (fold (range 4 (ssub (list_len $2) 4)) (fold (list S%5) (list S%0) @l_vgen) @l_vrest $2)) (n (list I%1)) (s (@l_set (list S%2))) (x (tup w n s))) (case $0 (\"\" \"%3\")%4 (_ \"\")))"
       (list S (@all_quoted ws 0 "") (fold is "" @spaced) (fold is "" @quoted) (fold (range 0 (.1 r)) (@n2s (.1 r)) @plain_at (.0 r)) (if new (fold (range 0 (.1 r)) "" @main_vary2 (@weights $0 fs)) (fold (range 0 (.1 r)) "" @main_vary (.1 r))) (@all_quoted (fold ns (list_new S) @patterns_of ns) 0 "")))))
+; A later literal may feed later observations. Require a fresh name,
+; no inputs, and no reference from any earlier line or any other binding
+; or helper, including a helper declared below the observation.
+fn init_read(B Tk S)->B:(| $0 (| (@init_text false $1 (list S $2)) (& (== (.0 $1) 1) (== (.1 $1) $2))))
+fn init_observation([Ln] I)->B:
+  (let ((l (@ln_at $0 $1)) (w (@tx (.2 l) 0)))
+    (& (== (.0 l) 0) (| (== w "?") (& (== w "show") (! (@makes_own $0 $1 0))))))
+fn init_use(B I [Ln] I S)->B:
+  (if (| $0 (== $1 $3) (& (> $1 $3) (@init_observation $2 $1))) $0
+    (fold (.2 (@ln_at $2 $1)) false @init_read $4))
+; Text can read a later name even without an explicit format prefix.
+fn init_brace(B I)->B:(| $0 (== $1 123))
+fn init_dynamic(Tk)->B:
+  (if (== (.0 $0) 3) (fold (str_to_bytes (.1 $0)) false @init_brace) false)
+fn init_literal(B I [Tk])->B:
+  (let ((t (@tk $2 $1)) (w (@tx $2 $1)) (p (@tk $2 (- $1 1))))
+    (if (| (! $0) (< $1 2)) $0
+      (if (| (== (.0 t) 2) (& (== (.0 t) 3) (! (@init_dynamic t)))) true
+        (& (== (.0 t) 4) (@has (list S "(" ")" "[" "]" "{" "}" ":" ",") w)
+          (| (! (@has (list S "(" "[") w)) (.2 t) (@has (list S "=" "(" "[" "{" ":" ",") (.1 p)))))))
+fn init_independent([Ln] I)->B:
+  (let ((ts (.2 (@ln_at $0 $1))))
+    (if (! (fold (range 0 (list_len ts)) true @init_literal ts)) false
+      (! (fold (range 0 (list_len $0)) false @init_use $0 $1 (@tx ts 0)))))
+; The generated initializer runs before observations. Reject other
+; interleaving until the read can be tied to its source position.
+fn init_order((* B I) I [Ln] [I])->(* B I):
+  (let ((l (@ln_at $2 $1)) (k (get_or $3 $1 0)))
+    (if (| (> (.1 $0) 0) (> (.0 l) 0)) $0
+      (if (& (.0 $0) (| (== k 1) (== k 2)))
+        (if (== k 2) (tup true (.1 l)) (if (@init_independent $2 $1) $0 (tup true (.1 l))))
+        (if (@init_observation $2 $1) (tup true 0) $0))))
 fn quoted(S S)->S:(@j4 $0 " \"" $1 "\"")
 ; texts of the program, written as the strict form has them
 fn all_quoted([S] I S)->S eff(diverge):(if (>= $1 (list_len $0)) $2 (@all_quoted $0 (+ $1 1) (@quoted $2 (@as_text (get_or $0 $1 "")))))
 fn spaced(S S)->S:(@j3 $0 " " $1)
 ; the whole program runs all its tests, or the one whose number it is given
 fn main(St [(* I I S)] S)->St:
-  (let ((r (range 0 (list_len $1))))
-    (@put_out (fold r $0 @report $1) (@j7 "fn cli_main([S])->(* I [(* S Bytes)] Bytes Bytes):(let ((w (get_or $0 1 \"\")) (r (if (== w \"vary\") (tup 0 (@vary (get_or $0 2 \"\") (get_or $0 3 \"\") $0)) (if (== w \"\") (@l_report (list S" (fold r $2 @main_all) ") " (@n2s (fold $1 0 @is_check)) ") (@l_report (list S (case w" (if (== (list_len $1) 0) " (\"0\" \"\")" (fold r "" @main_one)) " (_ \"\"))) 0))))) (tup (.0 r) (list (* S Bytes)) (str_to_bytes (.1 r)) b\"\"))")))
+  (let ((n (list_len $1)) (last (- n 1)) (init (== (.1 (get_or $1 last (tup -1 0 ""))) 4))
+        (count (if init last n)) (r (range 0 count))
+        (cmd (@j7 "(if (== w \"vary\") (tup 0 (@vary (get_or $0 2 \"\") (get_or $0 3 \"\") $0)) (if (== w \"\") (@l_report (list S" (fold r $2 @main_all) ") " (@n2s (fold $1 0 @is_check)) ") (@l_report (list S (case w" (if (== count 0) " (\"0\" \"\")" (fold r "" @main_one)) " (_ \"\"))) 0)))"))
+        (run (if init (@j5 "(let ((e (@r_" (@n2s last) "))) (if (== e \"\") " cmd " (tup 1 (str_concat e \"\\n\"))))") cmd)))
+    (@put_out (fold (range 0 n) $0 @report $1) (@j3 "fn cli_main([S])->(* I [(* S Bytes)] Bytes Bytes):(let ((w (get_or $0 1 \"\")) (r " run ")) (tup (.0 r) (list (* S Bytes)) (str_to_bytes (.1 r)) b\"\"))")))
 fn rec_type(S S {S [S]} {S S} St)->S:
   (let ((v (get_or $2 $1 (list_new S))) (k (@bat (str_to_bytes $1) 1)))
     (if (@boxed $4 $1) (@j7 $0 "type " $1 "_c = (*" (fold v "" @cell_text $1 $4) ")\ntype " (@j5 $1 " = [" $1 "_c]\n" ""))
@@ -4594,7 +4660,12 @@ fn made_else1(St [(* I I S)] S)->(+ S (* St S)) eff(diverge):
   (let ((ls (@asks_list (.0 $0))) (a (if ls (@made (@call_noted $0 "\0lists" "") $1) (err (+ S (* St S)) $2))))
     (match a ((e) (let ((g (| (| (>= (@l_find e " for type ?") 0) (>= (@l_find $2 " for type ?") 0)) (| (>= (@l_find $2 "go through a value of type ?") 0) (>= (@l_find $2 "after 'in' stands") 0)))) (b (if g (@made (@call_noted $0 "\0guess" "") $1) (err (+ S (* St S)) $2))))
       (match b ((e2) (if (& (& g (! (@has_key (.4 $0) "\0guess"))) (@bool_int e2)) (@made_numb (@call_noted $0 "\0guess" "") $1 e2 9) (if (& g ls) (match (@made (@call_noted (@call_noted $0 "\0lists" "") "\0guess" "") $1) ((_) (err (+ S (* St S)) e2)) ((v) (ok (+ S (* St S)) v))) (err (+ S (* St S)) e2)))) ((v) (ok (+ S (* St S)) v))))) ((v) (ok (+ S (* St S)) v))))
-fn made(St [(* I I S)])->(+ S (* St S)) eff(diverge):(if (> (list_len $1) 0) (@infer_all (match (@make_tests $0 $1 0 (list_new I)) ((e) (if (< (@find_in (str_to_bytes e) 0 (str_to_bytes "?")) 0) (err (+ S St) e) (match (@infer_all (@call_noted $0 "\0again" "") false) ((_) (err (+ S St) e)) ((t) (match (@make_tests (.0 t) $1 0 (list_new I)) ((_) (err (+ S St) e)) ((u) (ok (+ S St) u))))))) ((v) (ok (+ S St) v)))? false) (@infer_all (tup (.0 $0) (.1 $0) (.2 $0) (.3 $0) (map_put (.4 $0) "\0search" (tup "" "")) (.5 $0) (.6 $0) (.7 $0)) true))
+; A check of the initializer alone supplies no user test. Keep checking
+; every function, just as in a module with no user calls at all.
+fn made(St [(* I I S)])->(+ S (* St S)) eff(diverge):
+  (if (& (== (list_len $1) 1) (== (.1 (get_or $1 0 (tup -1 0 ""))) 4))
+    (@infer_all (@make_tests (tup (.0 $0) (.1 $0) (.2 $0) (.3 $0) (map_put (.4 $0) "\0search" (tup "" "")) (.5 $0) (.6 $0) (.7 $0)) $1 0 (list_new I))? true)
+    (if (> (list_len $1) 0) (@infer_all (match (@make_tests $0 $1 0 (list_new I)) ((e) (if (< (@find_in (str_to_bytes e) 0 (str_to_bytes "?")) 0) (err (+ S St) e) (match (@infer_all (@call_noted $0 "\0again" "") false) ((_) (err (+ S St) e)) ((t) (match (@make_tests (.0 t) $1 0 (list_new I)) ((_) (err (+ S St) e)) ((u) (ok (+ S St) u))))))) ((v) (ok (+ S St) v)))? false) (@infer_all (tup (.0 $0) (.1 $0) (.2 $0) (.3 $0) (map_put (.4 $0) "\0search" (tup "" "")) (.5 $0) (.6 $0) (.7 $0)) true)))
 ; ---- texts side by side: one text in Python, two values in the short form ----
 ; a program is in Python's spelling if its functions have `def`, with a colon or commas in its brackets, and no values stand there side by side, but for texts
 fn py_line((* B B B) I [Ln])->(* B B B):
@@ -4711,10 +4782,23 @@ fn one_text(S S)->S:
 ; Keep the source-only interface for the checkout compiler.
 fn compile(S S S)->(+ S S) eff(diverge):
   (let ((c (@compile_counted $0 $1 $2)?)) (ok (.0 c)))
+; A class body runs at definition time. Unsupported statements cannot be
+; allowed to become uncalled functions named after their first token.
+fn class_header(S I [Ln])->S:
+  (let ((l (@ln_at $2 $1)) (ts (.2 l)) (w (@tx ts 0)) (n (.1 l)))
+    (if (!= $0 "") $0
+      (if (& (== (.0 (@tk ts 0)) 1) (== w "class") (== (.0 (@tk ts 1)) 1))
+        (@bad n "typed mode cannot preserve class body execution")
+        (if (| (> (.0 l) 0) (== w "def") (@makes_own $2 $1 0)) ""
+          (if (>= (@top_at ts 0 ";") 0) (@bad n "typed mode cannot preserve this top-level statement sequence")
+            (if (& (!= (@tx ts 1) "=") (@has (list S "assert" "need" "raise" "fail" "try" "except" "finally" "with" "del" "ret" "return" "say" "emit" "yield" "break" "continue" "match" "case") w))
+              (@bad n (@j3 "typed mode cannot preserve top-level '" w "'")) ""))))))
 ; Count the same assertion nodes that main emits, after late binding.
 ; Display expressions are not assertions even if their output looks like a test report.
 fn compile_counted(S S S)->(+ S (* S I)) eff(diverge):
-  (let ((sbs (@side_by_side (@top_code (@defaults_t (fold (@lexed $0 (list_new Ln))? (list_new Ln) @tidy)))?)) (ls (.0 sbs)) (h (.2 (@ln_at ls 0))))
+  (let ((lines (@lexed $0 (list_new Ln))?) (issue (fold (range 0 (list_len lines)) "" @class_header lines))
+        (_ (if (== issue "") (ok (+ S B) true) (err (+ S B) issue))?)
+        (sbs (@side_by_side (@top_code (@defaults_t (fold lines (list_new Ln) @tidy)))?)) (ls (.0 sbs)) (h (.2 (@ln_at ls 0))))
     ; the line `!b NAME` may be left out
     (let ((hd (@head_of (@ln_at ls 0) (@meaning))?) (nm (if (& hd (| (> (list_len h) 2) (== (@tx h 0) "b"))) (@tx h (- (list_len h) 1)) "main")))
       (let ((s0 (tup (@cat (list Nd (tup "own" (fold (range 0 (list_len ls)) "" @own_ones ls) (list I (fold (range 0 (list_len ls)) 0 @asks_place1 ls) (fold (range 0 (list_len ls)) 0 @has_match1 ls)) 0)) (.1 sbs)) (map_new S I) (map_new S [S]) (map_new S S) (fold (@split_words $2) (if (fold ls false @says_inf) (map_put (fold (@l_split $0 "\n") (map_new S (* S S)) @kinds_named) "\0inf" (tup "" "")) (fold (@l_split $0 "\n") (map_new S (* S S)) @kinds_named)) @lacking) (list_new S) 0 0)) (t0 (@top ls (if hd 1 0) (tup s0 (list_new (* I I S))))?) (ap (@split_fns (.0 t0))) (lf (@left_fns ap (map_keys (.1 ap)) 0)) (al (@with_nodes lf (@al_bare (.0 lf)))) (nu (fold (range 0 (list_len (.0 lf))) "" @none_used lf (fold (.0 lf) (map_new I B) @stat_calls (.0 lf)))) (_ (if (== nu "") (ok (+ S B) true) (err (+ S B) nu))?) (seen (@scan (@scan al 0 true) 0 false)) (tt (tup (@with_sub al (fold (map_keys (.2 seen)) (map_new S S) @part_types (.2 seen) (.3 seen))) (.1 t0))))
@@ -4722,6 +4806,21 @@ fn compile_counted(S S S)->(+ S (* S I)) eff(diverge):
           (let ((nn (if (== nm "b") "main" nm)) (r1 (@finish_late (tup (@call_noted (.0 tt) "\0types" "") (.1 tt)) nn $1 999)?) (t1 (.0 (.0 r1))) (t2 (tup (.0 t1) (.1 t1) (.2 t1) (.3 t1) (map_del (.4 t1) "\0types") (.5 t1) (.6 t1) (.7 t1))) (r0 (@finish_late (tup (@with_nodes t2 (@al_all (.0 t2) (map_keys (.1 t2)) (.1 t2) (.1 (.1 r1)))) (.1 (.0 r1))) nn $1 999)?) (t (.0 r0)) (r (.1 r0))
                 (src (if (.0 r) (.1 (@finish (tup (@call_noted (.0 t) "\0order" "") (.1 t)) nn $1)?) (.1 r))))
             (ok (tup src (fold (.1 t) 0 @is_check))))))))
+; Retain the eager block even when its results are never read. This
+; internal runner has no user spelling. It earns no assertion credit.
+fn init_line([Ln] I [Ln] [I])->[Ln]:
+  (let ((k (get_or $3 $1 0)) (l (@ln_at $2 $1)))
+    (if (| (== k 1) (== k 2)) (list_push $0 (tup (+ 2 (.0 l)) (.1 l) (.2 l))) $0))
+; Returning from the synthetic function would wrongly resume execution
+; at the first assertion. Keep the original line for an early refusal.
+fn init_exit_token(B Tk)->B:
+  (| $0 (& (== (.0 $1) 1) (@has (list S "ret" "return" "yield" "emit" "say") (.1 $1))))
+fn init_exit(I Ln)->I:
+  (if (& (== $0 0) (fold (.2 $1) false @init_exit_token)) (.1 $1) $0)
+fn init_required([Ln] [Ln])->[Ln]:
+  (if (== (list_len $1) 0) $0
+    (let ((n (.1 (@ln_at $1 0))) (h (tup 0 n (list Tk (tup 5 "\0init" true true)))))
+      (list_push (@cat (list_push $0 h) $1) (tup 2 n (list Tk (tup 1 "return" true true) (tup 1 "true" true true))))))
 ; on the line $1 a place that isn't there isn't made
 fn lacking({S (* S S)} S)->{S (* S S)}:(if (== (@bat (str_to_bytes $1) 0) 61) (map_put $0 "\0py" (tup (@cut (str_to_bytes $1) 1 (str_len $1)) "")) (map_put $0 (str_concat "\0lacks" $1) (tup "" "")))
 ; is line $1 in Python's spelling?
