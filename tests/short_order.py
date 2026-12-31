@@ -158,6 +158,20 @@ def check_consumers(command):
         many.extend([f"b{i}=[{i}]", f"m[1]=b{i}"])
     many.extend(["m[1]=a", "v=m[1]", "v.append(2)", "return a"])
     pair("source limit", "\n".join(many), "== [2]", "== []", "too many possible sources")
+    for label, init, store, take in [
+        ("list", "[[1]]", "m.append", "m.pop()"),
+        ("map", "{0:[1]}", "m[1]=", "m.pop(1)"),
+    ]:
+        lines = ["m=" + init, "a=[]"]
+        for i in range(32):
+            lines.extend([f"b{i}=[{i}]", f"{store}(b{i})"])
+        lines.extend([store + "(a)", "v=" + take, "v.append(2)", "return a"])
+        pair("remove from " + label, "\n".join(lines), "== [2]", "== []", "too many possible sources")
+    for depth in (8, 10, 13):
+        wrap = "[" * depth + "a" + "]" * depth
+        read = "m" + "[0]" * depth
+        pair(f"depth {depth}", f"a=[]\nm={wrap}\nv={read}\nv.append(2)\nreturn a",
+             "== [2]", "== []", "second name" if depth == 8 else "too many possible sources")
     pair("disjoint", "m={0:[1]}\na=[]\nm[3]=a\nv=m[0]\nv.append(2)\nreturn a", "== []", "== [2]")
 
     command = Path(command).resolve()
