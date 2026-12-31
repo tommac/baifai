@@ -1225,7 +1225,7 @@ fn init_forward((* [S] I) I [Ln] [I] [Fu] [S] [S])->(* [S] I):
             (bad (if (== (list_len late) 0) late (@top_blocked (list_new S) (list_len $4) $4 $2 late)))
             (us (fold (range a (- (list_len ts) a)) (list_new S) @line_uses1 ts)))
         (tup seen (if (| (fold us false @top_reads late bad) (fold ts false @init_text $6)) (.1 l) 0)))))
-fn top_code([Ln])->(+ S [Ln]):
+fn top_code([Ln])->(+ S (* [Ln] I)):
   (let ((ls (fold $0 (list_new Ln) @each_own)) (r (range 0 (list_len ls))) (ks (fold r (list_new I) @top_kind ls))
         (fs (if (fold r false @top_calls ls ks) (@top_effects ls r) (list_new Fu)))
         (ds (fold r (fold r (list_new S) @top_changed ls ks fs) @twice ls ks))
@@ -1233,14 +1233,13 @@ fn top_code([Ln])->(+ S [Ln]):
     (if (@has_i ks 3) (err "typed mode cannot preserve a main guard")
       (let ((init (fold r (list_new Ln) @init_line ls ks)) (stop (fold init 0 @init_exit))
             (order (fold r (tup false 0) @init_order ls ks)))
-        (if (> (.1 order) 0) (err (@bad (.1 order) "typed mode cannot preserve an initializer after a test or show"))
         (if (> stop 0) (err (@bad stop "typed mode cannot preserve a return or output from initialization"))
-          (if (== (list_len init) 0) (ok ls)
+          (if (== (list_len init) 0) (ok (tup ls 0))
             (let ((b (fold r (list_new Ln) @top_body ls ks cs)) (vs (fold cs (list_new S) @top_values ls ks)) (p (@top_conflict b fs ls ks r cs))
                   (q (fold r (tup (list_new S) 0) @init_forward ls ks fs (fold r (list_new S) @top_bound ls ks) cs)))
               (if (>= p 0) (err (@j3 "line " (@n2s p) ": a helper in a shared initializer reads a top-level binding. Pass that value as an argument."))
                 (if (> (.1 q) 0) (err (@bad (.1 q) "typed mode cannot preserve a later binding or an interpolated shared value"))
-                  (ok (@init_required (fold vs (fold r (list_new Ln) @top_rest ls ks cs) @own_value b) init)))))))))))
+                  (ok (tup (@init_required (fold vs (fold r (list_new Ln) @top_rest ls ks cs) @own_value b) init) (.1 order)))))))))))
 ; An initializer can call a function that changes one of its arguments.
 fn top_calls(B I [Ln] [I])->B:
   (let ((k (get_or $3 $1 0))) (if (| $0 (& (!= k 1) (!= k 2))) $0
@@ -4599,17 +4598,28 @@ fn init_literal(B I [Tk])->B:
       (if (| (== (.0 t) 2) (& (== (.0 t) 3) (! (@init_dynamic t)))) true
         (& (== (.0 t) 4) (@has (list S "(" ")" "[" "]" "{" "}" ":" ",") w)
           (| (! (@has (list S "(" "[") w)) (.2 t) (@has (list S "=" "(" "[" "{" ":" ",") (.1 p)))))))
-fn init_independent([Ln] I)->B:
+; A fresh scalar can also feed a later helper when no earlier line
+; mentions that helper or any other function defined after the binding.
+; Keep later writes, rebinding and all earlier direct references out.
+fn init_def_used(B Fu [Ln] I)->B:
+  (if (| $0 (<= (.1 $1) $3)) $0
+    (fold (range 0 $3) false @init_use $2 $3 (.0 $1)))
+fn init_depends(B I [Ln] I S [I])->B:
+  (if (& (> $1 $3) (== (get_or $5 $1 0) 0)) $0 (@init_use $0 $1 $2 $3 $4))
+fn init_independent([Ln] I [I])->B:
   (let ((ts (.2 (@ln_at $0 $1))))
     (if (! (fold (range 0 (list_len ts)) true @init_literal ts)) false
-      (! (fold (range 0 (list_len $0)) false @init_use $0 $1 (@tx ts 0)))))
+      (let ((r (range 0 (list_len $0))) (name (@tx ts 0)))
+        (if (! (fold r false @init_use $0 $1 name)) true
+          (if (| (!= (list_len ts) 3) (fold r false @init_depends $0 $1 name $2)) false
+            (! (fold (fold r (list_new Fu) @fus1 $0) false @init_def_used $0 $1)))))))
 ; The generated initializer runs before observations. Reject other
 ; interleaving until the read can be tied to its source position.
 fn init_order((* B I) I [Ln] [I])->(* B I):
   (let ((l (@ln_at $2 $1)) (k (get_or $3 $1 0)))
     (if (| (> (.1 $0) 0) (> (.0 l) 0)) $0
       (if (& (.0 $0) (| (== k 1) (== k 2)))
-        (if (== k 2) (tup true (.1 l)) (if (@init_independent $2 $1) $0 (tup true (.1 l))))
+        (if (== k 2) (tup true (.1 l)) (if (@init_independent $2 $1 $3) $0 (tup true (.1 l))))
         (if (@init_observation $2 $1) (tup true 0) $0))))
 fn quoted(S S)->S:(@j4 $0 " \"" $1 "\"")
 ; texts of the program, written as the strict form has them
@@ -4798,14 +4808,17 @@ fn class_header(S I [Ln])->S:
 fn compile_counted(S S S)->(+ S (* S I)) eff(diverge):
   (let ((lines (@lexed $0 (list_new Ln))?) (issue (fold (range 0 (list_len lines)) "" @class_header lines))
         (_ (if (== issue "") (ok (+ S B) true) (err (+ S B) issue))?)
-        (sbs (@side_by_side (@top_code (@defaults_t (fold lines (list_new Ln) @tidy)))?)) (ls (.0 sbs)) (h (.2 (@ln_at ls 0))))
+        (ordered (@top_code (@defaults_t (fold lines (list_new Ln) @tidy)))?) (sbs (@side_by_side (.0 ordered))) (ls (.0 sbs)) (h (.2 (@ln_at ls 0))))
     ; the line `!b NAME` may be left out
     (let ((hd (@head_of (@ln_at ls 0) (@meaning))?) (nm (if (& hd (| (> (list_len h) 2) (== (@tx h 0) "b"))) (@tx h (- (list_len h) 1)) "main")))
       (let ((s0 (tup (@cat (list Nd (tup "own" (fold (range 0 (list_len ls)) "" @own_ones ls) (list I (fold (range 0 (list_len ls)) 0 @asks_place1 ls) (fold (range 0 (list_len ls)) 0 @has_match1 ls)) 0)) (.1 sbs)) (map_new S I) (map_new S [S]) (map_new S S) (fold (@split_words $2) (if (fold ls false @says_inf) (map_put (fold (@l_split $0 "\n") (map_new S (* S S)) @kinds_named) "\0inf" (tup "" "")) (fold (@l_split $0 "\n") (map_new S (* S S)) @kinds_named)) @lacking) (list_new S) 0 0)) (t0 (@top ls (if hd 1 0) (tup s0 (list_new (* I I S))))?) (ap (@split_fns (.0 t0))) (lf (@left_fns ap (map_keys (.1 ap)) 0)) (al (@with_nodes lf (@al_bare (.0 lf)))) (nu (fold (range 0 (list_len (.0 lf))) "" @none_used lf (fold (.0 lf) (map_new I B) @stat_calls (.0 lf)))) (_ (if (== nu "") (ok (+ S B) true) (err (+ S B) nu))?) (seen (@scan (@scan al 0 true) 0 false)) (tt (tup (@with_sub al (fold (map_keys (.2 seen)) (map_new S S) @part_types (.2 seen) (.3 seen))) (.1 t0))))
         (if (== (map_len (.1 (.0 tt))) 0) (err "line 1: the program has no functions")
           (let ((nn (if (== nm "b") "main" nm)) (r1 (@finish_late (tup (@call_noted (.0 tt) "\0types" "") (.1 tt)) nn $1 999)?) (t1 (.0 (.0 r1))) (t2 (tup (.0 t1) (.1 t1) (.2 t1) (.3 t1) (map_del (.4 t1) "\0types") (.5 t1) (.6 t1) (.7 t1))) (r0 (@finish_late (tup (@with_nodes t2 (@al_all (.0 t2) (map_keys (.1 t2)) (.1 t2) (.1 (.1 r1)))) (.1 (.0 r1))) nn $1 999)?) (t (.0 r0)) (r (.1 r0))
                 (src (if (.0 r) (.1 (@finish (tup (@call_noted (.0 t) "\0order" "") (.1 t)) nn $1)?) (.1 r))))
-            (ok (tup src (fold (.1 t) 0 @is_check))))))))
+            ; Report ill-typed writes before a possible order violation.
+            ; A pending order refusal can never yield source or an artifact.
+            (if (> (.1 ordered) 0) (err (@bad (.1 ordered) "typed mode cannot preserve an initializer after a test or show"))
+              (ok (tup src (fold (.1 t) 0 @is_check)))))))))
 ; Retain the eager block even when its results are never read. This
 ; internal runner has no user spelling. It earns no assertion credit.
 fn init_line([Ln] I [Ln] [I])->[Ln]:
