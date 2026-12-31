@@ -1255,6 +1255,41 @@ def projected_inputs():
                     raise Wrong("identical calls produced different artifacts")
 
 
+def inlined_guards():
+    """1c54b156b4/6. Keep both calls, the checked division in the postcondition and the two real traps."""
+    body = "(case $0 (1 $0) (2 $0) (3 $0) (_ -9223372036854775807))"
+    other = "(if (== 1 $0) $0 (if (== $0 2) $0 (if (== 3 $0) $0 -9223372036854775807)))"
+    post = "(let ((x (/ $0 $ret))) true)"
+    with tempfile.TemporaryDirectory(prefix="inlined-guards-") as d:
+        here = pathlib.Path(d)
+        for name, expr, result, add, rhs, expected in (
+            ("case", body, post, 1, "$0", "E_TOTAL_UNPROVEN"),
+            ("branches", other, post, 1, "$0", "E_TOTAL_UNPROVEN"),
+            ("bounded", body.replace("-9223372036854775807", "4"), post, 1, "$0", ""),
+            ("nonzero", body, "(!= $ret 0)", 1, "$0", ""),
+            ("zero", body, post, 0, "$0", "E_DIV_ZERO"),
+            ("overflow", body, post, 1, "3", "E_OVERFLOW"),
+        ):
+            src = (f"!bf2 proofs\nfn pick(I)->I ! {result}:{expr}\n"
+                   f"fn outer(I)->I:(/ 9 (+ {add} (- (@pick $0) (@pick {rhs}))))\n")
+            (here / "input.bfc").write_text(src)
+            for side, command in (("guest", FREE), ("host", RUST)):
+                image = here / f"{side}-{name}.bf"
+                r = reply(command, "build-total", "input.bfc", image.name, here=here)
+                ds = [diag for diag in r["diagnostics"] if diag["severity"] == "error"]
+                if r["success"] is not (not expected) or image.exists() != (not expected):
+                    raise Wrong(f"{side} {name}: stale or wrong inlined-guard verdict")
+                code = "E_COUNTEREXAMPLE" if expected in ("E_DIV_ZERO", "E_OVERFLOW") else expected
+                if [(x["alias"], x["code"]) for x in ds] != ([("outer", code)] if code else []):
+                    raise Wrong(f"{side} {name}: wrong inlined-guard diagnostic")
+                if code == "E_COUNTEREXAMPLE":
+                    evidence = ds[0]["details"]
+                    if evidence.get("underlying_code") != expected or evidence.get("counterexample") != [MIN]:
+                        raise Wrong(f"{side} {name}: lost trap at MIN")
+            if not expected and (here / f"guest-{name}.bf").read_bytes() != (here / f"host-{name}.bf").read_bytes():
+                raise Wrong(f"{name}: different inlined-guard artifacts")
+
+
 def sampled_fold():
     """A sampled caller can depend on a step that was too slow as a separate root."""
     seed = "3d777068b2/236"
@@ -1546,9 +1581,10 @@ def main():
         direct_and_fold()
         sampled_fold()
         projected_inputs()
+        inlined_guards()
         # Keep the byte list hidden behind a local name and the inlined calls
         # whose literal remainders made the two safety checks disagree.
-        for case in ("238608f343/243", "small-guard-check/11", "3eb40b30fb/244", "d1fa5b35db/145", "2a9ba3e1a2/386", "141130f531/159", "3d777068b2/236", "eac1b3fab1/265"):
+        for case in ("238608f343/243", "small-guard-check/11", "3eb40b30fb/244", "d1fa5b35db/145", "2a9ba3e1a2/386", "141130f531/159", "3d777068b2/236", "eac1b3fab1/265", "1c54b156b4/6"):
             seed, wrong, count, _ = one((case, False, ""))
             if wrong or count.get("refused") or count.get("proofs without an end"): sys.exit(f"{seed}: {wrong or dict(count)}")
     if a.linux and subprocess.run(["docker", "image", "inspect", gate.IMAGE], stdin=subprocess.DEVNULL, capture_output=True).returncode: return print("no container here, only GitHub's machines run this")
