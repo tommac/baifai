@@ -1160,15 +1160,45 @@ fn top_changed([S] I [Ln] [I] [Fu])->[S]:
 fn top_shared([S] [Ln] [I] [I] I)->[S] ~ $4:
   (if (| (<= $4 0) (== (list_len $0) 0)) $0
     (let ((cs (fold $3 $0 @top_link $1 $2))) (if (== (list_len cs) (list_len $0)) $0 (@top_shared cs $1 $2 $3 (- $4 1)))))
-; A value read before a change must be captured at that line. Initializers
-; can also store a reference inside a collection before mutating it there.
+; Keep earlier reads in order. Even a fresh outer value can still share
+; the elements of its inputs, including through a slice or concatenation.
 fn top_link([S] I [Ln] [I])->[S]:
   (let ((k (get_or $3 $1 0))) (if (& (!= k 1) (!= k 2)) $0
     (let ((ts (.2 (@ln_at $2 $1))) (cs (@root_line $0 $1 $2)) (w (@plain_name $2 $1 $3)))
-      (if (== w "") cs
+      (if (== w "") (if (== k 2) (fold (range 0 (list_len ts)) cs @root_name ts) cs)
         (let ((r (range 2 (- (list_len ts) 2)))
-              (more (if (& (@has cs w) (@has (list S "[" "{" "(") (@tx ts 2))) (fold r cs @root_name ts) cs)))
+              (more (if (@has cs w) (fold r cs @root_name ts) cs)))
           (if (fold r false @named_in more ts) (@add more w) more))))))
+; A helper that reads a top binding is outside the ordered block. Calling
+; it there could either lose the reference or re-enter a generated binding.
+fn top_bound([S] I [Ln] [I])->[S]:
+  (let ((k (get_or $3 $1 0))) (if (| (== k 1) (== k 2)) (@given_in $0 $1 $2 false) $0))
+fn top_reads(B S [S] [S])->B:(| $0 (| (@has $2 $1) (@has $3 $1)))
+fn top_captures([S] I [Fu] [Ln] [S])->[S]:
+  (let ((f (@fu $2 $1)))
+    (if (@has $0 (.0 f)) $0
+      (let ((us (fold (@own_lines $2 $1) (list_new S) @line_uses $3))
+            (free (fold (fold us (list_new S) @less (.4 f)) (list_new S) @less (.5 f))))
+        (if (fold free false @top_reads $0 $4) (@add $0 (.0 f)) $0))))
+fn top_blocked([S] I [Fu] [Ln] [S])->[S] ~ $1:
+  (if (<= $1 0) $0
+    (let ((s (fold (range 0 (list_len $2)) $0 @top_captures $2 $3 $4)))
+      (if (== (list_len s) (list_len $0)) s (@top_blocked s (- $1 1) $2 $3 $4))))
+fn top_unsafe(I I [Ln] [S])->I:
+  (if (>= $0 0) $0 (if (fold (@line_uses (list_new S) $1 $2) false @top_reads $3 (list_new S)) (.1 (@ln_at $2 $1)) -1))
+; A snapshot taken before the last shared update must not call a helper
+; that would only observe the final value. Later reads can use that value.
+fn top_early(I I [Ln] [I] [S] I)->I:
+  (if (& (== (get_or $3 $1 0) 1) (<= (.1 (@ln_at $2 $1)) $5)) (@top_unsafe $0 $1 $2 $4) $0)
+fn top_conflict([Ln] [Fu] [Ln] [I] [I] [S])->I:
+  (if (| (== (list_len $1) 0) (== (list_len $0) 0)) -1
+    (let ((g (fold $4 (list_new S) @top_bound $2 $3))
+          (bad (@top_blocked (list_new S) (list_len $1) $1 $2 g)))
+      (if (== (list_len bad) 0) -1
+        (let ((p (fold (range 0 (list_len $0)) -1 @top_unsafe $0 bad))
+              (changed (fold g (list_new S) @add_if $5))
+              (late (@top_blocked (list_new S) (list_len $1) $1 $2 changed)))
+          (fold $4 p @top_early $2 $3 late (.1 (@ln_at $0 (- (list_len $0) 1))))))))
 fn plain_name([Ln] I [I])->S:(if (& (== (get_or $2 $1 0) 1) (== (.0 (@ln_at $0 $1)) 0)) (@tx (.2 (@ln_at $0 $1)) 0) "")
 fn twice([S] I [Ln] [I])->[S]:(let ((w (@plain_name $2 $1 $3))) (if (& (!= w "") (fold (range 0 $1) false @named_there $2 $3 w)) (@add $0 w) $0))
 fn named_there(B I [Ln] [I] S)->B:(| $0 (== (@plain_name $2 $1 $3) $4))
@@ -1181,12 +1211,14 @@ fn top_rest([Ln] I [Ln] [I] [S])->[Ln]:(let ((k (get_or $3 $1 0))) (if (| (>= k 
 fn own_value([Ln] S [Ln])->[Ln]:(let ((n (.1 (@ln_at $2 0))) (t (list Tk (tup 1 $1 true true)))) (list_push (@cat (list_push $0 (tup 0 n t)) $2) (tup 2 n (@cat (list Tk (tup 1 "return" true true)) t))))
 fn top_values([S] S [Ln] [I])->[S]:(if (| (fold (range 0 (list_len $2)) false @named_there $2 $3 $1) (fold (range 0 (list_len $2)) false @in_top_if $2 $3 $1)) (@add $0 $1) $0)
 fn in_top_if(B I [Ln] [I] S)->B:(| $0 (& (== (get_or $3 $1 0) 2) (& (== (@top_name $2 $1) "if") (@has (@given_in (list_new S) $1 $2 false) $4))))
-fn top_code([Ln])->[Ln]:
+fn top_code([Ln])->(+ S [Ln]):
   (let ((ls (fold $0 (list_new Ln) @each_own)) (r (range 0 (list_len ls))) (ks (fold r (list_new I) @top_kind ls))
         (fs (if (fold r false @top_calls ls ks) (@top_effects ls r) (list_new Fu)))
         (ds (fold r (fold r (list_new S) @top_changed ls ks fs) @twice ls ks))
         (cs (@top_shared ds ls ks r (list_len ls))))
-    (if (& (== (list_len cs) 0) (! (@has_i ks 3))) ls (let ((b (fold r (list_new Ln) @top_body ls ks cs)) (vs (fold cs (list_new S) @top_values ls ks))) (fold vs (fold r (list_new Ln) @top_rest ls ks cs) @own_value b))))
+    (if (& (== (list_len cs) 0) (! (@has_i ks 3))) (ok ls) (let ((b (fold r (list_new Ln) @top_body ls ks cs)) (vs (fold cs (list_new S) @top_values ls ks)) (p (@top_conflict b fs ls ks r cs)))
+      (if (>= p 0) (err (@j3 "line " (@n2s p) ": a helper in a shared initializer reads a top-level binding. Pass that value as an argument."))
+        (ok (fold vs (fold r (list_new Ln) @top_rest ls ks cs) @own_value b))))))
 ; An initializer can call a function that changes one of its arguments.
 fn top_calls(B I [Ln] [I])->B:
   (let ((k (get_or $3 $1 0))) (if (| $0 (& (!= k 1) (!= k 2))) $0
@@ -1216,7 +1248,7 @@ fn io_places([Fu] I)->[I]:(let ((f (@fu $0 $1)) (ps (@cat (.6 f) (.4 f)))) (fold
 fn io_places1([I] I [S] [S])->[I]:(if (@has $3 (get_or $2 $1 "")) (list_push $0 $1) $0)
 ; lines, and nodes that tell which functions give back what: node 1 names them, and each has its places
 fn side_by_side([Ln])->(* [Ln] [Nd]) eff(diverge):
-  (let ((ls (@cached (@top_code (@defaults_t (fold $0 (list_new Ln) @tidy))) 0 (list_new Ln))) (r (range 0 (list_len ls))) (f0 (fold r (list_new Fu) @fus1 ls)) (k (range 0 (list_len f0))) (f1 (fold k (fold k f0 @fu_given ls) @fu_free ls)) (f2 (fold k f1 @fu_rounds ls)) (f3 (fold k f2 @only_called ls)) (no (list_new I)))
+  (let ((ls (@cached $0 0 (list_new Ln))) (r (range 0 (list_len ls))) (f0 (fold r (list_new Fu) @fus1 ls)) (k (range 0 (list_len f0))) (f1 (fold k (fold k f0 @fu_given ls) @fu_free ls)) (f2 (fold k f1 @fu_rounds ls)) (f3 (fold k f2 @only_called ls)) (no (list_new I)))
     (if (! (fold f3 false @any_moves)) (tup ls (list Nd (tup "io" "" no 0)))
       (tup (fold k (fold r (list_new Ln) @around ls f3) @moved_fu ls f3) (fold k (list Nd (tup "io" "" no 0)) @io_node f3))))
 fn any_moves(B Fu)->B:(| $0 (@moves $1))
@@ -4682,7 +4714,7 @@ fn compile(S S S)->(+ S S) eff(diverge):
 ; Count the same assertion nodes that main emits, after late binding.
 ; Display expressions are not assertions even if their output looks like a test report.
 fn compile_counted(S S S)->(+ S (* S I)) eff(diverge):
-  (let ((sbs (@side_by_side (@lexed $0 (list_new Ln))?)) (ls (.0 sbs)) (h (.2 (@ln_at ls 0))))
+  (let ((sbs (@side_by_side (@top_code (@defaults_t (fold (@lexed $0 (list_new Ln))? (list_new Ln) @tidy)))?)) (ls (.0 sbs)) (h (.2 (@ln_at ls 0))))
     ; the line `!b NAME` may be left out
     (let ((hd (@head_of (@ln_at ls 0) (@meaning))?) (nm (if (& hd (| (> (list_len h) 2) (== (@tx h 0) "b"))) (@tx h (- (list_len h) 1)) "main")))
       (let ((s0 (tup (@cat (list Nd (tup "own" (fold (range 0 (list_len ls)) "" @own_ones ls) (list I (fold (range 0 (list_len ls)) 0 @asks_place1 ls) (fold (range 0 (list_len ls)) 0 @has_match1 ls)) 0)) (.1 sbs)) (map_new S I) (map_new S [S]) (map_new S S) (fold (@split_words $2) (if (fold ls false @says_inf) (map_put (fold (@l_split $0 "\n") (map_new S (* S S)) @kinds_named) "\0inf" (tup "" "")) (fold (@l_split $0 "\n") (map_new S (* S S)) @kinds_named)) @lacking) (list_new S) 0 0)) (t0 (@top ls (if hd 1 0) (tup s0 (list_new (* I I S))))?) (ap (@split_fns (.0 t0))) (lf (@left_fns ap (map_keys (.1 ap)) 0)) (al (@with_nodes lf (@al_bare (.0 lf)))) (nu (fold (range 0 (list_len (.0 lf))) "" @none_used lf (fold (.0 lf) (map_new I B) @stat_calls (.0 lf)))) (_ (if (== nu "") (ok (+ S B) true) (err (+ S B) nu))?) (seen (@scan (@scan al 0 true) 0 false)) (tt (tup (@with_sub al (fold (map_keys (.2 seen)) (map_new S S) @part_types (.2 seen) (.3 seen))) (.1 t0))))
