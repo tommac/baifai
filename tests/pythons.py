@@ -961,6 +961,39 @@ def one(job):
     return i, faults, became, len(p.calls), small
 
 
+def list_index_failures():
+    """041d04b099/120. A handled miss must use the fixed CPython 3.14 text without rendering the value."""
+    src = """seen = []
+class Item:
+    def __repr__(self):
+        seen.append(1)
+        return 'item'
+def missing(xs, x):
+    try:
+        return xs.index(x)
+    except ValueError as e:
+        return type(e).__name__, str(e), len(seen)
+def direct():
+    try:
+        raise ValueError('30 is not in list')
+    except ValueError as e:
+        return str(e)
+"""
+    calls = ["missing([], 30)", "missing([1], 'x')", "missing([], [])",
+             "missing((), 3)", "missing([3], 3)", "direct()", "missing([], Item())"]
+    expected = (['("ValueError" "list.index(x): x not in list" 0)'] * 3 +
+                ['("ValueError" "tuple.index(x): x not in tuple" 0)', "0",
+                 '"30 is not in list"', '("ValueError" "list.index(x): x not in list" 0)'])
+    want = "".join(f'{value}\n"{MARK}{i}"\n' for i, value in enumerate(expected))
+    if sys.version_info[:2] == (3, 14) and python(src, calls) != want:
+        raise AssertionError(("list.index reference", python(src, calls), want))
+    with tempfile.TemporaryDirectory() as td:
+        code, got = free(Path(td), src, calls)
+        if code or got != want:
+            raise AssertionError(("list.index", code, got, want))
+    print(f"{len(calls)} list lookups and handled failures checked")
+
+
 def failure_rendering():
     """c60c6b05a5/124 and other messages that look like a different exception."""
     text = """steps = []
@@ -1197,6 +1230,7 @@ def main():
         return 0
     set_rendering()
     failure_rendering()
+    list_index_failures()
     json_quoting()
     sheet_spelling(not o.free and o.only is None)
     if not o.free and o.only is None: late_locals()

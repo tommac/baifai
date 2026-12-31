@@ -167,11 +167,18 @@ def check_consumers(command):
             lines.extend([f"b{i}=[{i}]", f"{store}(b{i})"])
         lines.extend([store + "(a)", "v=" + take, "v.append(2)", "return a"])
         pair("remove from " + label, "\n".join(lines), "== [2]", "== []", "too many possible sources")
-    for depth in (8, 10, 13):
+    for depth in (8, 9, 10, 13):
         wrap = "[" * depth + "a" + "]" * depth
         read = "m" + "[0]" * depth
         pair(f"depth {depth}", f"a=[]\nm={wrap}\nv={read}\nv.append(2)\nreturn a",
              "== [2]", "== []", "second name" if depth == 8 else "too many possible sources")
+    pair("slice after replacement", "xs=[[1]]\nx=xs[0]\nv=xs[:]\nxs[0]=[]\nv[0].append(2)\nreturn x",
+         "== [1,2]", "== [1]", "second name")
+    pair("last tuple field", "a=[]\nm=(" + "1," * 100 + "a)\nv=m[100]\nv.append(2)\nreturn a",
+         "== [2]", "== []", "second name")
+    slices = ["v0=[[1]]*2"] + [f"v{i+1}=v{i}[:]" for i in range(10)]
+    pair("shared slice chain", "\n".join(slices + ["v10[0].append(2)", "return v10[1]"]),
+         "== [1,2]", "== [1]", "search for related places did not finish")
     pair("disjoint", "m={0:[1]}\na=[]\nm[3]=a\nv=m[0]\nv.append(2)\nreturn a", "== []", "== [2]")
 
     command = Path(command).resolve()

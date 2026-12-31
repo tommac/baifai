@@ -2938,7 +2938,21 @@ fn z_between1(I [S] S I)->S:(str_concat (if (| (< $3 0) (< $0 $3)) $2 "") (get_o
 fn z_between(S S I)->S:(let ((cs (@l_chars $0))) (@l_join (map (range 0 (+ (list_len cs) 1)) @z_between1 cs $1 $2) ""))
 fn z_tmeth([ZN] ZW ZV S [ZV] I)->ZR eff(diverge):
   (let ((xs (@z_seqof $1 $2)) (a (@z_at $4 0)))
-    (case $3 ("index" (let ((n (list_len xs)) (to (@z_spot (@z_at $4 2) n n)) (i (@z_wherex $0 $1 a (if (< to n) (@l_cut xs 0 to) xs) (@z_spot (@z_at $4 1) n 0) $5)?)) (if (< (.1 i) 0) (let ((t (@z_repr $0 (.0 i) a $5)?)) (@z_bad (.0 t) $5 "ValueError" (if (== (.0 $2) 6) "tuple.index(x): x not in tuple" (str_concat (.1 t) " is not in list")))) (@z_ok (.0 i) (@z_i (.1 i)))))) ("count" (let ((r (@z_countx $0 $1 a xs 0 0 $5)?)) (@z_ok (.0 r) (@z_i (.1 r))))) (_ (@z_ok $1 (@z_no)))))
+    (case $3 ("index" (let ((n (list_len xs)) (to (@z_spot (@z_at $4 2) n n)) (i (@z_wherex $0 $1 a (if (< to n) (@l_cut xs 0 to) xs) (@z_spot (@z_at $4 1) n 0) $5)?)) (if (< (.1 i) 0) (if (== (.0 $2) 6) (@z_bad (.0 i) $5 "ValueError" "tuple.index(x): x not in tuple") (if (& (== (.0 $2) 5) (== (.2 $2) "")) (@z_index_miss (.0 i) $5 a) (let ((t (@z_repr $0 (.0 i) a $5)?)) (@z_bad (.0 t) $5 "ValueError" (str_concat (.1 t) " is not in list"))))) (@z_ok (.0 i) (@z_i (.1 i)))))) ("count" (let ((r (@z_countx $0 $1 a xs 0 0 $5)?)) (@z_ok (.0 r) (@z_i (.1 r))))) (_ (@z_ok $1 (@z_no)))))
+; A list lookup failure must not call user repr. Keep the old show detail
+; for scalar arguments separately from the caught exception and its args.
+fn z_index_miss(ZW I ZV)->ZR:
+  (let ((t "list.index(x): x not in list")
+        (info (if (case (.0 $2) ((0 1 2 3 4 25 26) true) (_ false))
+            (list ZV (@z_i $1) $2 (@z_s "\0list-index")) (list ZV (@z_i $1))))
+        (r (@z_new $0 16 "ValueError" (tup "ValueError" (list ZV (@z_s t)) info (map_new S I) (@z_no)))))
+    (err ZR (tup (.0 r) 1 (.1 r))))
+fn z_show_miss(ZX S)->S eff(diverge):
+  (let ((v (.2 $0)) (w (.0 $0)))
+    (if (! (& (== (.0 v) 16) (== (.2 v) "ValueError"))) $1
+      (let ((a (.2 (@z_o w (.1 v)))))
+        (if (!= (.2 (@z_at a 2)) "\0list-index") $1
+          (@z_told w v (str_concat (@z_show w (@z_at a 1) 0) " is not in list"))))))
 fn z_count1(ZW ZV [ZV] I I)->I eff(diverge):(if (>= $3 (list_len $2)) $4 (@z_count1 $0 $1 $2 (+ $3 1) (if (@z_eq $0 (@z_at $2 $3) $1) (+ $4 1) $4)))
 fn z_wherex([ZN] ZW ZV [ZV] I I)->(+ ZX (* ZW I)) eff(diverge):(if (>= $4 (list_len $3)) (ok (tup $1 -1)) (let ((r (@z_eqi $0 $1 (@z_at $3 $4) $2 $5)?)) (if (.1 r) (ok (tup (.0 r) $4)) (@z_wherex $0 (.0 r) $2 $3 (+ $4 1) $5))))
 ; a deque keeps its largest length
@@ -3032,7 +3046,7 @@ fn z_ownwords(S S I)->S:
     ("IndexError" (if (@l_ends $1 "index out of range") (@z_j3 "no place " (i64_to_str $2) (case $1 ("list index out of range" " (list index)") ("tuple index out of range" " (tuple index)") ("string index out of range" " (text index)") (_ ""))) (if (== $1 "there is no first element") "the first of nothing" (if (== $1 "there is no last element") "the last of nothing" ""))))
     ("TypeError" (if (@l_starts $1 "ord() expected a character") "ord needs one character" (if (>= (@l_find $1 "NoneType") 0) "the value is none" "")))
     ("ValueError" (case $1 ("max() iterable argument is empty" "the largest of nothing") ("min() iterable argument is empty" "the smallest of nothing") ("negative shift count" "a shift by a negative number") (("range() arg 3 must not be zero" "slice step cannot be zero") "a step of 0") ("chr() arg not in range(0x110000)" "no such character") ("isqrt() argument must be nonnegative" "no root of a number below 0")
-      (("list.remove(x): x not in list" "substring not found") "the element isn't there") (_ (if (| (@l_ends $1 " is not in list") (@l_ends $1 " is not in tuple")) "the element isn't there"
+      (("list.remove(x): x not in list" "list.index(x): x not in list" "substring not found") "the element isn't there") (_ (if (| (@l_ends $1 " is not in list") (@l_ends $1 " is not in tuple")) "the element isn't there"
         (if (@l_starts $1 "invalid literal for int()") (str_concat "not a number: " (.2 (@l_partition $1 ": ")))
         (if (@l_starts $1 "too many values to unpack") (@z_fornames (i64_to_str $2) (.0 (@l_partition (.2 (@l_partition $1 "(expected ")) ")")))
         (if (@l_starts $1 "not enough values to unpack (expected at") "" (if (@l_starts $1 "not enough values to unpack") (let ((p (@l_partition (.2 (@l_partition $1 "(expected ")) ", got "))) (@z_fornames (.0 (@l_partition (.2 p) ")")) (.0 p))) ""))))))))
@@ -3047,7 +3061,7 @@ type ZCheck = (+ ZX (* ZW ZV B))
 ; one test, as the report has it: "" if it holds; and the world behind it
 fn z_test([ZN] ZW (* I I S))->(* ZW S) eff(diverge):
   (let ((n (@z_nd $0 (.0 $2))) (at (@z_j3 "line " (i64_to_str (.4 n)) ": ")) (k (.1 $2)) (r (if (== k 3) (match (@z_ev $0 $1 0 (@z_k n 0)) ((x) (err ZCheck x)) ((a) (match (@z_ev $0 (.0 a) 0 (@z_k n 1)) ((x) (err ZCheck x)) ((b) (match (@z_eqx $0 (.0 b) (.1 a) (.1 b) (.4 n)) ((x) (err ZCheck x)) ((c) (ok ZCheck (tup (.0 c) (.1 a) (.1 c))))))))) (match (@z_ev $0 $1 0 (.0 $2)) ((x) (err ZCheck x)) ((v) (ok ZCheck (tup (.0 v) (.1 v) false)))))))
-    (match r ((x) (tup (.0 x) (if (| (== (.1 x) 1) (== (.1 x) 8)) (let ((e (@z_why $0 x))) (if (& (== k 1) (== (.1 x) 1)) (if (@z_says $0 x (.2 $2) e) "" (@z_j3 at "fails: " e)) (if (== k 2) (str_concat "fails: " e) (@z_j3 at "fails: " e)))) (str_concat at "fails: a statement stands where a value is wanted"))))
+    (match r ((x) (tup (.0 x) (if (| (== (.1 x) 1) (== (.1 x) 8)) (let ((e (@z_why $0 x))) (if (& (== k 1) (== (.1 x) 1)) (if (@z_says $0 x (.2 $2) e) "" (@z_j3 at "fails: " e)) (if (== k 2) (str_concat "fails: " (@z_show_miss x e)) (@z_j3 at "fails: " e)))) (str_concat at "fails: a statement stands where a value is wanted"))))
       ((v) (tup (.0 v) (case k (2 (@z_shown $0 (.0 v) (.1 v))) (1 (str_concat at "doesn't fail")) (3 (if (.2 v) "" (@z_j3 at "the value is " (@z_shown $0 (.0 v) (.1 v))))) (_ (if (match (@z_tr $0 (.0 v) (.1 v) (.4 n)) ((_) false) ((t) (.1 t))) "" (str_concat at "is false"))))))))
 ; does a statement behind node $1 give the name $2 a value
 fn z_later([ZN] I S)->B eff(diverge):(let ((n (@y_nd $0 $1))) (if (>= $1 (list_len $0)) false (if (if (== (.0 n) 42) (@y_is (@y_bound $0 (map_new S B) (get_or (.3 n) 0 -1)) $2) false) true (@z_later $0 (+ $1 1) $2))))
