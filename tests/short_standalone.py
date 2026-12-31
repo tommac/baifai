@@ -10,6 +10,7 @@ import tempfile
 import short_arguments
 import short_capture
 import short_context
+import short_initializers
 import short_match
 import short_typed
 
@@ -67,6 +68,7 @@ def check(command, reference=None):
     short_arguments.check(command)
     short_capture.check(command)
     short_context.check(command)
+    short_initializers.check(command)
     short_match.check(command)
     edits(command)
     if reference:

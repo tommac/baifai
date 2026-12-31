@@ -1152,7 +1152,23 @@ fn top_kind([I] I [Ln])->[I]:
       (if (& (== w "if") (== o "__name__")) 3 (if (& (@has (list S "for" "while" "if") w) (> n 2)) 2
         (if (| (! (@is_name ts 0)) (@has (list S "show" "rec" "one") w)) 0 (if (& (== o "=") (> n 2)) 1
           (if (@is_aug o) 2 (let ((e (@chain_end ts 0))) (if (& (> e 1) (| (== (@tx ts e) "=") (| (@is_aug (@tx ts e)) (& (== (@tx ts e) "(") (== (@tx ts (- e 2)) "."))))) 2 0))))))))))
-fn top_changed([S] I [Ln] [I])->[S]:(if (!= (get_or $3 $1 0) 2) $0 (let ((ts (.2 (@ln_at $2 $1)))) (fold (range 0 (list_len ts)) (@given_in (@given_in $0 $1 $2 false) $1 $2 true) @changes_at ts (list_new Fu) -1)))
+fn top_changed([S] I [Ln] [I] [Fu])->[S]:
+  (let ((k (get_or $3 $1 0))) (if (& (!= k 1) (!= k 2)) $0
+    (let ((ts (.2 (@ln_at $2 $1))) (cs (fold (range 0 (list_len ts)) (list_new S) @changes_at ts $4 -1)))
+      (if (& (== k 1) (== (list_len cs) 0)) $0 (fold cs (@given_in (@given_in $0 $1 $2 false) $1 $2 true) @add)))))
+; Build an alias and its source together, in order, if either one changes.
+fn top_shared([S] [Ln] [I] [I] I)->[S] ~ $4:
+  (if (| (<= $4 0) (== (list_len $0) 0)) $0
+    (let ((cs (fold $3 $0 @top_link $1 $2))) (if (== (list_len cs) (list_len $0)) $0 (@top_shared cs $1 $2 $3 (- $4 1)))))
+; A value read before a change must be captured at that line. Initializers
+; can also store a reference inside a collection before mutating it there.
+fn top_link([S] I [Ln] [I])->[S]:
+  (let ((k (get_or $3 $1 0))) (if (& (!= k 1) (!= k 2)) $0
+    (let ((ts (.2 (@ln_at $2 $1))) (cs (@root_line $0 $1 $2)) (w (@plain_name $2 $1 $3)))
+      (if (== w "") cs
+        (let ((r (range 2 (- (list_len ts) 2)))
+              (more (if (& (@has cs w) (@has (list S "[" "{" "(") (@tx ts 2))) (fold r cs @root_name ts) cs)))
+          (if (fold r false @named_in more ts) (@add more w) more))))))
 fn plain_name([Ln] I [I])->S:(if (& (== (get_or $2 $1 0) 1) (== (.0 (@ln_at $0 $1)) 0)) (@tx (.2 (@ln_at $0 $1)) 0) "")
 fn twice([S] I [Ln] [I])->[S]:(let ((w (@plain_name $2 $1 $3))) (if (& (!= w "") (fold (range 0 $1) false @named_there $2 $3 w)) (@add $0 w) $0))
 fn named_there(B I [Ln] [I] S)->B:(| $0 (== (@plain_name $2 $1 $3) $4))
@@ -1166,8 +1182,18 @@ fn own_value([Ln] S [Ln])->[Ln]:(let ((n (.1 (@ln_at $2 0))) (t (list Tk (tup 1 
 fn top_values([S] S [Ln] [I])->[S]:(if (| (fold (range 0 (list_len $2)) false @named_there $2 $3 $1) (fold (range 0 (list_len $2)) false @in_top_if $2 $3 $1)) (@add $0 $1) $0)
 fn in_top_if(B I [Ln] [I] S)->B:(| $0 (& (== (get_or $3 $1 0) 2) (& (== (@top_name $2 $1) "if") (@has (@given_in (list_new S) $1 $2 false) $4))))
 fn top_code([Ln])->[Ln]:
-  (let ((ls (fold $0 (list_new Ln) @each_own)) (r (range 0 (list_len ls))) (ks (fold r (list_new I) @top_kind ls)) (cs (fold r (fold r (list_new S) @top_changed ls ks) @twice ls ks)))
+  (let ((ls (fold $0 (list_new Ln) @each_own)) (r (range 0 (list_len ls))) (ks (fold r (list_new I) @top_kind ls))
+        (fs (if (fold r false @top_calls ls ks) (@top_effects ls r) (list_new Fu)))
+        (ds (fold r (fold r (list_new S) @top_changed ls ks fs) @twice ls ks))
+        (cs (@top_shared ds ls ks r (list_len ls))))
     (if (& (== (list_len cs) 0) (! (@has_i ks 3))) ls (let ((b (fold r (list_new Ln) @top_body ls ks cs)) (vs (fold cs (list_new S) @top_values ls ks))) (fold vs (fold r (list_new Ln) @top_rest ls ks cs) @own_value b))))
+; An initializer can call a function that changes one of its arguments.
+fn top_calls(B I [Ln] [I])->B:
+  (let ((k (get_or $3 $1 0))) (if (| $0 (& (!= k 1) (!= k 2))) $0
+    (let ((ts (.2 (@ln_at $2 $1)))) (fold (range 0 (list_len ts)) false @top_call ts))))
+fn top_call(B I [Tk])->B:(| $0 (& (== (@tx $2 (+ $1 1)) "(") (& (@is_name $2 $1) (!= (@tx $2 (- $1 1)) "."))))
+fn top_effects([Ln] [I])->[Fu]:
+  (let ((fs (fold $1 (list_new Fu) @fus1 $0)) (k (range 0 (list_len fs)))) (fold k (fold k (fold k fs @fu_given $0) @fu_free $0) @fu_rounds $0))
 fn has_i([I] I)->B:(fold $0 false @same_i $1)
 ; ---- @cache: a function with a map of the values that it has given ----
 fn is_cache([Tk])->B:(& (== (@tx $0 0) "@") (fold (range 1 (- (list_len $0) 1)) false @is_cache1 $0))

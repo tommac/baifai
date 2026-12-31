@@ -48,3 +48,21 @@ $(CLI)/1/from-source.bf: $(CLI)/1/driver.bfc $(CLI_PARTS:%=$(CLI)/1/%.bf)
 check-first-driver: $(CLI)/1/from-source.bf $(CLI)/1/driver.bf
 	cmp $^
 $(CLI)/baifai: check-first-driver
+
+# Start the engine comparison as soon as the first complete executable is
+# available. Use a separate directory. The checker, seed, compiler, backend and
+# runtime must be the same. The result counts only after the final comparisons.
+override trial := $(early)/trial
+override copies := tests/engines.py tests/gate.py website/build.py $(OUT)/rebuilt.bf $(CLI_BACKEND) $(CLI_RUNTIME)
+.PHONY: trial-engines checked-engines
+trial-engines: check-first-driver $(CLI)/1/standalone $(copies)
+	mkdir $(trial)
+	mkdir -p $(trial)/$(CLI)
+	for f in $(copies); do mkdir -p "$(trial)/$$(dirname "$$f")" && cp -p "$$f" "$(trial)/$$f" && cmp "$$f" "$(trial)/$$f" || exit 1; done
+	cp -p $(CLI)/1/standalone $(trial)/$(CLI)/baifai
+	cmp $(CLI)/1/standalone $(trial)/$(CLI)/baifai
+	test "$$(git rev-parse --show-toplevel)" = "$$(git -C $(trial) rev-parse --show-toplevel)"
+	BAIFAI_COMPILER=$(abspath $(trial)/$(OUT)/rebuilt.bf) $(PYTHON) -B $(trial)/tests/engines.py -n 300 --jobs 3
+checked-engines: trial-engines $(CLI)/baifai
+	cmp $(trial)/$(CLI)/baifai $(CLI)/baifai
+	for f in $(copies); do cmp "$$f" "$(trial)/$$f" || exit 1; done
