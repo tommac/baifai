@@ -8,6 +8,7 @@ The first also checks `baifai guide` (toolchain/guide.bfc), which gives an agent
 A block marked bfc or bfp has to pass the strict gate and its own tests. A block marked "refuse CODE" has to be
 refused with that code. One marked "tested" has to pass its tests without a proof; when the gate learns to prove it,
 this check asks for the mark to go. All use the guest compiler named by BAIFAI_COMPILER, or target/baifai/rebuilt.bf.
+The short example from `baifai guide short` runs in the standalone interpreter and typed checker without a proof.
 """
 import hashlib
 import json
@@ -263,6 +264,40 @@ def check_command():
     print(f"baifai guide: {len(usual)} characters at once, {len(left_out)} sections by name")
 
 
+def check_short_guide():
+    """Follow the standalone command's short-form instructions with no helpers on PATH."""
+    with tempfile.TemporaryDirectory() as folder:
+        env = {"HOME": folder, "PATH": "", "LC_ALL": "C"}
+
+        def run(*args, code=0):
+            result = subprocess.run([CLI, *args], cwd=folder, env=env, capture_output=True, text=True, timeout=20)
+            if result.returncode != code or result.stderr:
+                raise SystemExit(f"baifai {' '.join(args)} exited {result.returncode}: {result.stderr or result.stdout}")
+            return result.stdout
+
+        shown = run("guide", "short")
+        sections = re.findall(r"^## [^\n]*short form[^\n]*\n.*?(?=^## |\Z)", GUIDE.read_text(), re.I | re.M | re.S)
+        examples = re.findall(r"^```b\n(.*?)^```$", shown, re.M | re.S)
+        if sections != [shown] or len(examples) != 1:
+            raise SystemExit("baifai guide short must return the short section with its runnable example")
+        source = Path(folder, "square.b")
+        source.write_text(examples[0])
+        expected = "49\n1 of 1 tests pass\n"
+        if run(source.name) != expected:
+            raise SystemExit("the interpreter did not display 49 and pass the check from guide short")
+        checked = json.loads(run("check", source.name, "--json"))
+        if (checked.get("success") is not True or checked.get("mode") != "typed" or checked.get("output") != expected
+                or checked.get("written") != {"status": "passed", "assertions": 1}
+                or checked.get("exploration", {}).get("status") != "complete"):
+            raise SystemExit(f"typed check of guide short: {checked}")
+        source.write_text(examples[0].replace("== 49", "== 48"))
+        failed = json.loads(run("check", source.name, "--json", code=1))
+        if (failed.get("success") is not False or "E_SHORT_TEST" not in codes(failed)
+                or failed.get("written") != {"status": "failed", "assertions": 1} or failed.get("artifact_sha256")):
+            raise SystemExit(f"wrong answer in guide short: {failed}")
+    print("baifai guide short: exact section, interpreter and typed example, wrong answer refused")
+
+
 def curl(url, *options):
     # curl, because the server speaks only TLS 1.3 and the Python that comes with macOS does not.
     done = subprocess.run(["curl", "-sS", "--fail", "--max-time", "60", *options, url], stdout=subprocess.PIPE, stderr=subprocess.PIPE)
@@ -360,6 +395,7 @@ if __name__ == "__main__":
             check()
             command_too.result()
         check_profiles()
+        check_short_guide()
         check_shorter()
         from diagnostic_fields import exercise
         with tempfile.TemporaryDirectory() as folder:

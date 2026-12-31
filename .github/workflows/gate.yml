@@ -14,9 +14,9 @@ permissions:
   contents: read
 
 jobs:
-  # From source, on Linux alone. No release has a BAIFAI program for Linux to start from, so the last command written in Rust, built from the tag
-  # v2.2.0 outside this checkout (`make cross`), starts the build. Its backend writes itself, then both stages of the command, which have to be
-  # the same bytes, and then the stored sessions with both commands, and random programs with everything that runs them there.
+  # Source build on Linux. In parallel with the frozen command, the pinned
+  # 2.3.0 release joins one driver early. Both answers must be identical.
+  # The backend, compiler and all stages keep their original fixed points.
   linux:
     runs-on: ubuntu-24.04
     timeout-minutes: 20
@@ -25,7 +25,11 @@ jobs:
       - uses: dtolnay/rust-toolchain@stable
       - run: echo "CROSS_DIR=$RUNNER_TEMP/baifai-cross" >> "$GITHUB_ENV"
       - run: make cross
-      - run: make -j4 zero target/cli/2/transcript BAIFAI="$CROSS_DIR/target/release/baifai"
+      - name: Build both stages and compare the independent first drivers
+        run: |
+          make -f tests/linux.mk -j4 check-command target/linux/native \
+            target/cli/1/why.bf target/cli/1/bf2p.bf target/cli/1/from-source.bf \
+            target/cli/1/standalone zero target/cli/2/transcript BAIFAI="$CROSS_DIR/target/release/baifai"
       - run: sha256sum target/linux/native target/cli/baifai target/cli/2/transcript
       # Both suites use the same finished executables and separate test directories.
       - name: Check stored sessions and 300 generated programs
