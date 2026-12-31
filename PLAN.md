@@ -114,7 +114,7 @@ Use the regression programs in [tests](tests/) for development. Preserve indepen
 
 ### Operating system and tools
 
-Keep the phase hold below. Each product starts with its own measured need, a control that fails on the old bytes and an independent judge. Keep rejected attempts. Never transfer a proof across runtime boundaries merely because the source is shared.
+Keep the [hold below](#what-waits) and its one exception. Each product starts with its own measured need, a control that fails on the old bytes and an independent judge. Keep rejected attempts. Never transfer a proof across runtime boundaries merely because the source is shared.
 
 | Owner | Evidence to collect before the next change | Next qualifying result |
 |---|---|---|
@@ -127,7 +127,7 @@ Keep the phase hold below. Each product starts with its own measured need, a con
 
 ### Dependencies between Adamant and BAIFAI
 
-Use [separate language and OS decisions](docs/EVOLUTION.md#adamant-and-the-language). The phase hold below applies. Use prior operating systems, including Plan 9, as sources of experiments. Linux compatibility and human readability carry zero weight. Keep the path to a self-hosted build open.
+Use [separate language and OS decisions](docs/EVOLUTION.md#adamant-and-the-language). The [hold below](#what-waits) applies to everything but the assigned A2 work that it names. Use prior operating systems, including Plan 9, as sources of experiments. Linux compatibility and human readability carry zero weight. Keep the path to a self-hosted build open.
 
 | Dependency | Evidence that would justify adoption |
 |---|---|
@@ -147,8 +147,10 @@ Use [separate language and OS decisions](docs/EVOLUTION.md#adamant-and-the-langu
 
 Work to make BAIFAI known may start once 2.3 passes. Publication and outreach still need separate approval.
 
+The assigned Adamant A2 work goes on now, in its own workstream: durable task identity, authority, conserved budgets, orders with receipts, private trials and their adoption, handoff, and recovery after a restart. The OS and the language may record new needs at any time. A language change that A2 asks for still takes its place in the phases and passes the gate.
+
 If B says **go**, the following work waits until the second pilot of 3.5 is complete. Otherwise it waits until phase 2 ends.
 
-New features for Adamant, Beacon and Dripstone, more speed for Dripstone, the compiler on Adamant, more backends, shorter spellings, proofs of today's large verifiers, more library programs, and the jobs of the [signed population](docs/EVOLUTION.md) all wait. Repairs go on everywhere, and so does what has a date. Values that are stated instead of computed step by step ([results](bench/complex/RESULTS-derived.md)) stay in Dripstone: on programs that aren't about related data they saved almost nothing more.
+Other new features for Adamant, new features for Beacon and Dripstone, more speed for Dripstone, the compiler on Adamant, more backends, shorter spellings, proofs of today's large verifiers, more library programs, and the jobs of the [signed population](docs/EVOLUTION.md) all wait. Repairs go on everywhere, and so does what has a date. Values that are stated instead of computed step by step ([results](bench/complex/RESULTS-derived.md)) stay in Dripstone: on programs that aren't about related data they saved almost nothing more.
 
 Nobody says "correct" for what the gate accepts, or "cheaper than Python" before an unseen trial shows it.
