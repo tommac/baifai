@@ -16,7 +16,7 @@ For example, save these lines in `square.b` and run `baifai check square.b --jso
     ? sq(2) == 4
     show sq(3)
 
-One JSON object carries `mode` (`typed`), `success`, `status`, `source_sha256`, `artifact_sha256`, `output`, `generated`, `diagnostics`, `repairs` and `proof_scope`. Check the exit code and status. The text of `show` is program output. A digest is empty when unavailable. The artifact digest names the exact guest module even when it stays in memory.
+One JSON object carries `mode` (`typed`), `success`, `status`, `source_sha256`, `artifact_sha256`, `output`, `generated`, `diagnostics`, `repairs` and `proof_scope`. Check the exit code and status. A `show` expression reports an observation. If it divides by zero it can display `fails:` and still exit 0. A passing assertion elsewhere can still give `written.status` of `passed`. Use `?` for every required result. A division by zero inside an equality assertion fails the check with `E_SHORT_TEST` and no artifact. Never parse the output to decide whether a requirement passed. A digest is empty when unavailable. The artifact digest names the exact guest module even when it stays in memory.
 
 In `schema_version` 1, use these fields to locate the first unfinished stage. `not_run` means an earlier stage or usage error prevented execution. `unknown` means no trustworthy stage information survived, for example after a fatal tool error.
 
