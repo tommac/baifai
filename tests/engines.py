@@ -1227,6 +1227,31 @@ def direct_and_fold():
             raise Wrong("the two proven functions must be f2 and f3")
 
 
+def sampled_fold():
+    """A sampled caller can depend on a step that was too slow as a separate root."""
+    seed = "3d777068b2/236"
+    fns = functions(Chance(seed).calls)
+    roots = [f for f in fns if quick(f, seed)]
+    if {f.name for f in fns if f not in roots} != {"f3"} or not any(f.name == "f4" for f in roots):
+        raise Wrong("lost the unsampled step or its caller")
+    if len(fns) != 14 or functions([(f, ()) for f in roots]) != fns:
+        raise Wrong("sampled roots do not recover the original declarations")
+    with tempfile.TemporaryDirectory(prefix="sampled-fold-") as d:
+        here = pathlib.Path(d)
+        (here / "cut.bfc").write_text("\n".join(["!bf2 proofs", *map(declare, roots)]) + "\n")
+        for command in (FREE, RUST):
+            for op in ("assemble", "build-total"):
+                result = reply(command, op, "cut.bfc", "cut.bf", here=here)
+                if (result["success"] is not False or result.get("program_id") or (here / "cut.bf").exists()
+                        or not any(x["code"] == "E_NAME" and x.get("alias") == "__comb.fold.f3.y.i."
+                                   for x in result["diagnostics"])):
+                    raise Wrong(f"{op} failed to reject a missing fold step")
+        count = prove(roots, here, seed)
+        kept = [declare(f) for f in fns if f.name in ("f0", "f1", "f2", "f3", "f5", "f6", "f7", "f12")]
+        if count["proven"] != 8 or (here / "t.bfc").read_text().splitlines()[1:] != kept:
+            raise Wrong("lost proof comparison coverage after restoring the step")
+
+
 def shared_step():
     """Both folds must be named even if they share a single generated helper."""
     fns = {f.name: declare(f) for f in functions(Edge("3eb40b30fb/244").calls)}
@@ -1371,6 +1396,11 @@ def helper_owners(left, here, helpers):
 def prove(left, here, seed):
     """What the strict gate accepts of these functions, by both commands, and whether it is true.
     The two explain a refusal in their own ways, but the same functions fall: those named, and all that need them."""
+    # Sampling selects roots. The verifier and the graph which attributes
+    # generated helpers must both receive the complete original definitions.
+    # A cheap call can fold over an expensive step, even on an empty input.
+    left = functions([(f, ()) for f in left])
+
     def fall(named, owners):
         direct = {f.name for f in left if any(g.name in named for g in functions([(f, ())]))}
         return direct.union(*(owners[name] for name in named if name in owners))
@@ -1486,9 +1516,10 @@ def main():
         formatter_guard()
         shared_step()
         direct_and_fold()
+        sampled_fold()
         # Keep the byte list hidden behind a local name and the inlined calls
         # whose literal remainders made the two safety checks disagree.
-        for case in ("238608f343/243", "small-guard-check/11", "3eb40b30fb/244", "d1fa5b35db/145", "2a9ba3e1a2/386", "141130f531/159"):
+        for case in ("238608f343/243", "small-guard-check/11", "3eb40b30fb/244", "d1fa5b35db/145", "2a9ba3e1a2/386", "141130f531/159", "3d777068b2/236"):
             seed, wrong, count, _ = one((case, False, ""))
             if wrong or count.get("refused") or count.get("proofs without an end"): sys.exit(f"{seed}: {wrong or dict(count)}")
     if a.linux and subprocess.run(["docker", "image", "inspect", gate.IMAGE], stdin=subprocess.DEVNULL, capture_output=True).returncode: return print("no container here, only GitHub's machines run this")
