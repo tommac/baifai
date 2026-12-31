@@ -71,6 +71,7 @@ def check(command, reference=None):
     short_context.check(command)
     short_initializers.check(command)
     short_order.check(command)
+    short_order.check_consumers(command)
     short_match.check(command)
     edits(command)
     if reference:
