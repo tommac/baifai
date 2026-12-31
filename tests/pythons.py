@@ -771,10 +771,34 @@ def alike(want, got, way, text=""):
     return g[2] == w[2] and (g[3] == w[3] or not WORDS) or w[2] in ("UnboundLocalError", "NameError") and g[2] == "NameError"
 
 
-def first_other(want, got, calls, way, text="", ordered=None):
+def caught_failure(d, text, calls, i, before_python, before_short, w, g):
+    """A bare message can look like a class. Require the exact original bytes and independent class and text."""
+    name = "_check_raised_call"
+    if name in text or any(name in c for c in calls): return False
+    prefix, kind, message = w.groups()
+    if not kind or g != prefix + "fails: " + message: return False
+    # Repeat the prefix, including all its effects. A normal return cannot supply the pair.
+    probe = text + f"""
+def {name}():
+    try:
+        _answer = ({calls[i]})
+    except Exception as _error:
+        return type(_error).__name__, str(_error)
+    return None
+"""
+    checked = calls[:i] + [name + "()"]
+    suffix = prefix + shown((kind, message)) + f'\n"{MARK}{i}"\n'
+    code, actual = free(d, probe, checked)
+    if code or actual != before_short + suffix: return False
+    return python(probe, checked) == before_python + suffix
+
+
+def first_other(want, got, calls, way, text="", ordered=None, *, d=None):
     """The first call that gives something else, with what Python gives and what it gave, or None; and the known limits that were met on the way."""
+    whole_want, whole_got = want, got
     met = []
     for i, c in enumerate(calls):
+        pw, pg = len(whole_want) - len(want), len(whole_got) - len(got)
         mark = f'"{MARK}{i}"\n'; w, _, want = want.partition(mark); g, there, got = got.partition(mark)
         if ordered is not None:
             exact, end, ordered = ordered.partition(mark)
@@ -783,6 +807,13 @@ def first_other(want, got, calls, way, text="", ordered=None):
                 if not there or exact != g: return (i, exact, g), met
                 met.append("ascending integer set in a dataclass")
                 continue
+        if way == "free" and d is not None and "fails: " in w:
+            a, b = FAILS.fullmatch(w.removesuffix("\n")), FAILS.fullmatch(g.removesuffix("\n"))
+            # Neither a missing type nor a prefix in the program's text can decide this comparison.
+            if a and (FAILS.fullmatch("fails: " + a[3])[2] or b and b[2] and g.startswith(b[1] + "fails: " + b[2])):
+                if (there and w.endswith("\n") and g.endswith("\n") and
+                        caught_failure(d, text, calls, i, whole_want[:pw], whole_got[:pg], a, g[:-1])): continue
+                return (i, w, g), met
         w = w.rstrip("\n"); g = g.rstrip("\n")
         if there and alike(w, g, way, text + c): continue
         why = known(way, w, g, text + c)
@@ -822,7 +853,7 @@ def judge(d, text, calls, ways=("free", "typed"), sheet=False):
         code, got = free(d, text, calls)
         if REFUSED.match(got) and not want.startswith(got[:20]) and "\n" not in got.strip(): became["free"] = "refused: " + reason(got)
         else:
-            became["free"] = "ran"; x, met = first_other(want, got, calls, "free", text, ordered); became.update({f"free limit {i}": m for i, m in enumerate(met)})
+            became["free"] = "ran"; x, met = first_other(want, got, calls, "free", text, ordered, d=d); became.update({f"free limit {i}": m for i, m in enumerate(met)})
             if x and x[2].startswith("no end"): became["free"] = "no end"
             elif x: faults.append(("free", *x))
     if "typed" in ways:
@@ -928,6 +959,50 @@ def one(job):
         faults, became = judge(d, p.text, p.calls, ways, p.sheet); small = None
         if faults and cut: small = smaller(d, p.text, p.calls, faults[0], cut)
     return i, faults, became, len(p.calls), small
+
+
+def failure_rendering():
+    """c60c6b05a5/124 and other messages that look like a different exception."""
+    text = """steps = []
+def f(m):
+    steps.append(m)
+    print(len(steps))
+    if m == 'seed':
+        return 1
+    try:
+        raise ValueError('a')
+    except ValueError as e:
+        if m == 'double':
+            m = type(e).__name__ * 2
+    finally:
+        pass
+    raise ValueError(m)
+"""
+    calls = [f"f({m!r})" for m in ("seed", "double", "TypeError", "ValueError", "TypeError: bad", "ValueError: bad", "line 9: TypeError: wrong", "", "seed")]
+    want = python(text, calls)
+    with tempfile.TemporaryDirectory() as td:
+        d = Path(td)
+        code, got = free(d, text, calls)
+        if code or not want or not first_other(want, got, calls, "free")[0]:
+            raise AssertionError(("expected ambiguous bare message", code, got))
+        def check(src, actual, where):
+            fault, _ = first_other(want, actual, calls, "free", src, d=d)
+            if (fault[0] if fault else None) != where:
+                raise AssertionError(("exception replay", where, fault, actual))
+        check(text, got, None)
+        check(text.replace("raise ValueError(m)", "raise TypeError(m)"), got, 1)
+        check(text.replace("raise ValueError(m)", "return ('ValueError', m)"), got, 1)
+        check(text.replace("raise ValueError(m)", "raise ValueError('other')"), got, 1)
+        check(text.replace("print(len(steps))", "print(3)"), got, 1)
+        check(text, got.replace("ValueErrorValueError", "ValueError"), 1)
+        check(text, got.replace("TypeError: bad", "ValueError: bad"), 4)
+        check(text, got.replace("ValueError: bad", "ValueError: wrong"), 5)
+        check(text, got.replace('9\n1\n', '9\n9\n'), 8)
+        check(text, got.replace("ValueErrorValueError", "ValueError: ValueErrorValueError"), 1)
+        check(text, got.replace("line 9: TypeError: wrong", "line 9: TypeError: other"), 6)
+        check(text, got.replace("ValueErrorValueError", "oops"), 1)
+        check(text, got.replace("line 9: TypeError: wrong", "line 9: ValueError: other"), 6)
+    print("9 calls with ambiguous messages and 12 wrong answers checked")
 
 
 def set_rendering():
@@ -1093,6 +1168,7 @@ def main():
         for i in which: p = Program(f"{seed}/{i}"); print(source(p.text, p.calls))
         return 0
     set_rendering()
+    failure_rendering()
     sheet_spelling(not o.free and o.only is None)
     if not o.free and o.only is None: late_locals()
     count = collections.Counter(); bad = []; calls = 0

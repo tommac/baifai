@@ -833,7 +833,7 @@ show square(7)
 ? square(7) == 49
 ```
 
-`baifai square.b` prints `49` and `1 of 1 tests pass`. `show` can display a failure and still exit 0. Require each expected result with `?`.
+`baifai square.b` prints `49` and `1 of 1 tests pass`. `show` can display a failure and still exit 0. Require each expected result with `?`. An explicit exception may display only its message. To check the class too, catch it in the interpreter and assert both `type(e).__name__` and `str(e)`.
 
 `baifai check square.b --json` infers types and runs the same assertion. Expect `"success":true`, `"written":{"status":"passed","assertions":1}` and `"exploration":{"status":"complete"}`. Generated calls give observations. Neither command proves the result for every input.
 
