@@ -2762,25 +2762,27 @@ fn apply_cond_rec(Dbm Opd B {I (* I Inst)} I I)->Dbm ~ (* 2 (clamp (- 4096 $5) 0
                                           st1)))))))))))))))))))))
 
 fn apply_cond(Dbm Opd B {I (* I Inst)} I)->Dbm:
-  (@dbm_direct_eq (@apply_cond_rec $0 $1 $2 $3 $4 0) $1 $2 $3)
+  (@dbm_direct_eq (@apply_cond_rec $0 $1 $2 $3 $4 0) $1 $2 $3 false)
 ; Scalarization may lower != to the negation of ==. Accept one such wrapper.
 ; A comparison inside a conjunction or disjunction cannot stand for the whole goal.
-fn dbm_direct_eq(Dbm Opd B {I (* I Inst)})->Dbm:
+; A goal may consult an outer comparison even in a callee precondition.
+; $4 is true only for this query. It must never update the path facts.
+fn dbm_direct_eq(Dbm Opd B {I (* I Inst)} B)->Dbm:
   (if (!= (.0 $1) 6) $0
     (match (map_get $3 (.1 $1))
       ((_) $0)
       ((df)
         (let ((ins (.1 df)) (ops (.6 ins)))
           (if (& (== (.1 ins) 38) (== (list_len ops) 1))
-            (@dbm_atomic_eq $0 (get_or ops 0 (tup 0 0)) (! $2) $3)
-            (@dbm_atomic_eq $0 $1 $2 $3))))))
-fn dbm_atomic_eq(Dbm Opd B {I (* I Inst)})->Dbm:
+            (@dbm_atomic_eq $0 (get_or ops 0 (tup 0 0)) (! $2) $3 $4)
+            (@dbm_atomic_eq $0 $1 $2 $3 $4))))))
+fn dbm_atomic_eq(Dbm Opd B {I (* I Inst)} B)->Dbm:
   (if (!= (.0 $1) 6) $0
     (match (map_get $3 (.1 $1))
       ((_) $0)
       ((df)
         (let ((ins (.1 df)) (op (.1 ins)) (ops (.6 ins)))
-          (if (& (| (== op 32) (== op 33)) (== (list_len ops) 2))
+          (if (& (| (== op 32) (== op 33)) (== (list_len ops) 2) (| $4 (.8 $0) (== (.2 ins) 0)))
             (@dbm_record_eq $0 (get_or ops 0 (tup 0 0)) (get_or ops 1 (tup 0 0)) (if (== op 32) $2 (! $2)))
             $0)))))
 
@@ -2820,7 +2822,7 @@ fn proves_bool_true_rec(Dbm Opd {I (* I Inst)} I I)->(* B Dbm) ~ (+ (* 2 (clamp 
                       (_ (tup false st))))))))))))
 
 fn proves_bool_true(Dbm Opd {I (* I Inst)} I)->(* B Dbm):
-  (if (.5 (@dbm_direct_eq $0 $1 false $2)) (tup true $0)
+  (if (.5 (@dbm_direct_eq $0 $1 false $2 true)) (tup true $0)
     (@proves_bool_true_rec $0 $1 $2 $3 0))
 
 fn dbm_bind_block_args_loop(Dbm I I [Opd] I)->Dbm ? (>= $4 0) ~ (ssub (list_len $3) $4):
@@ -5204,13 +5206,17 @@ fn adt_after_contract(I ModRec AdtBuilder [Blk] I [Inst] I I [I] (* B I) [I] {I 
 ; Lowering a call can erase an unused argument. The remaining operands
 ; need not identify a call. Tag the flat, checked division or remainder
 ; with its inlining depth in the otherwise unused first immediate. Zero
-; is the outer body. The tag can only withhold a safety equality.
+; is the outer body. A direct scalar guard carries the same tag. Only
+; a fresh equality, possibly followed by its negation, qualifies. Other
+; equality results may use zero or several instructions. The tag can
+; only withhold a safety equality.
 fn adt_scoped((* B I AdtBuilder) I I I)->(* B I AdtBuilder):
-  (if (| (! (.0 $0)) (<= $3 0) (< $2 19) (> $2 20)) $0
+  (if (| (! (.0 $0)) (<= $3 0) (! (| (== $2 19) (== $2 20) (== $2 32) (== $2 33)))) $0
     (let ((ab (.2 $0)) (b (get_or (.3 ab) $1 (@default_blk)))
-          (p (- (list_len (.4 b)) 1)) (ins (get_or (.4 b) p (@default_inst))))
-      (if (| (!= (.1 ins) $2) (!= (.0 ins) (- (.4 ab) 1))) (tup false 0 ab)
-        (let ((i (tup (.0 ins) $2 $3 (.3 ins) (.4 ins) (.5 ins) (.6 ins))))
+          (off (if (== $2 33) 2 1)) (op (if (== $2 33) 32 $2))
+          (p (- (list_len (.4 b)) off)) (ins (get_or (.4 b) p (@default_inst))))
+      (if (| (!= (.1 ins) op) (!= (.0 ins) (- (.4 ab) off))) (if (== op 32) $0 (tup false 0 ab))
+        (let ((i (tup (.0 ins) op $3 (.3 ins) (.4 ins) (.5 ins) (.6 ins))))
           (match (list_set (.4 b) p i)
             ((_) (tup false 0 ab))
             ((xs) (tup true (.1 $0) (@adt_set_blk ab $1 (tup (.0 b) (.1 b) (.2 b) (.3 b) xs (.5 b))))))))))
@@ -5225,7 +5231,11 @@ fn adt_lower_insts_from(I ModRec AdtBuilder [Blk] I [Inst] I I [I] (* B I) [I] {
               (dst (.0 ins))
               (ab (@adt_at $2 (.5 blk) $4 dst $12)))
           (if (!= (.1 ins) 96)
-            (let ((sr (@adt_scoped (@adt_lower_inst_step ab ins $8 $9 $10 $11 $7) $7 (.1 ins) $12)))
+            (let ((step (@adt_lower_inst_step ab ins $8 $9 $10 $11 $7))
+                  (op (.1 ins))
+                  (sr (if (& (| (== op 32) (== op 33))
+                             (!= (- (.4 (.2 step)) (.4 ab)) (if (== op 32) 1 2)))
+                        step (@adt_scoped step $7 op $12))))
               (if (== (.0 sr) false) (tup false (list (* I I)) (.2 sr))
                 (@adt_lower_insts_from (- $0 1) $1 (.2 sr) $3 $4 $5 (+ $6 1) $7 $8 $9 $10 (map_put $11 dst (.1 sr)) $12)))
             ; Contracts never call their own function here, and a recursive callee is never inlined, so a self call can only be

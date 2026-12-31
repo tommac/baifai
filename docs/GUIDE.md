@@ -672,7 +672,7 @@ test large:(do
 | `E_MODULE_SIZE` | a type over 16,384 parts, as by `(tup v v)` 14 times: use a list |
 | `E_PRECONDITION` in a test | the test calls a function with a value that its `?` forbids |
 
-For a direct guard or result check, the verifier can reuse `==` and `!=` between an integer parameter and a literal or another parameter, in either order. A compound precondition may still need a separate proof. A join keeps only shared facts. At 256 boolean facts, new comparison keys are skipped. If a proof stays open, keep the original contract.
+For a direct guard or result check, the verifier can reuse `==` and `!=` between an integer parameter and a literal or another parameter, in either order. A direct guard can establish a callee precondition. Without a result contract, a comparison inside an inlined callee may leave the caller unproven, even on repeated calls with identical inputs. A compound precondition may still need a separate proof. A join keeps only shared facts. At 256 boolean facts, new comparison keys are skipped. If a proof stays open, keep the original contract.
 
 ```bfc
 !bf2 sentinel

@@ -132,6 +132,10 @@ For declarations with a postcondition the guest verifier tracks integer equality
 
 The verifier selects this reasoning from the original declaration. Internal transformations can move a postcondition into a body or produce a synthetic result check for safety alone. Neither changes which obligations the operator requested. At a direct guard the verifier can also use a complete comparison, including a single negated equality. It must never substitute one operand of a compound guard for the full condition.
 
+For a safety check without a declared result, a comparison on the caller's own arguments may justify a callee precondition. An equality lowered from an inlined body does not get to add a direct guard fact to the caller this way. The verifier tags the temporary comparison in the proof graph. A query checks for a contradiction on a copy and leaves the original path unchanged. Declared results keep their input comparisons. The tag is internal to verification and diagnostic replay.
+
+In engine case `1c54b156b4/6`, both calls to a pure function have the same arguments. Their difference is zero. The safety check can still report an unproven subtraction when it cannot exclude a pair of branches. This is a conservative loss of proof strength compared with 2.3.0. Distinguish it from a counterexample. Setting the denominator to zero or changing the argument so the subtraction actually overflows must produce a witness and no artifact. The comparison with the frozen checker is a regression test. It does not prove soundness.
+
 ### What the evidence covers
 
 - The operator owns the input domain, result, helper definitions, tests, permissions and limits. For an operator-controlled pure edit, supply the [external pin](AGENT_PROTOCOL.md#pin-a-requirement-outside-the-workspace) and check both policy and artifact digests. A missing pin, refusal, or changed requirement grants nothing.
