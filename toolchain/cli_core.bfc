@@ -3735,21 +3735,70 @@ fn policy_named_test (S S (* CoreMod (* [I] [JsonNode])) {S Y}) -> S =
         (@join_texts (list S $0 (@json_quote_str $1) " " (.1 (@declared node (.0 $2) (.1 $2))) "\n")))))
 fn policy_effect (B Y {Y Node}) -> B =
   (match (map_get $2 $1) ((_) true) ((node) (| $0 (!= (.5 node) 0))))
-fn policy_tests_bf (Bytes S) -> (R S S) =
+; What the test $1 calls, but for the entry $3, which it calls by name.
+fn policy_called_step ({Y B} Y {Y Node} Y) -> {Y B} =
+  (match (map_get $2 $1)
+    ((_) $0)
+    ((n) (if (!= (.2 n) 1) $0 (fold (map_keys (map_del (fold (@node_dependencies n) (map_new Y B) @put_id_true_step) $3)) $0 @put_id_true_step))))
+; What the contract of the function with the name $1 calls. A contract calls by content id, so it keeps the code that it was written for.
+fn policy_contract_step ({Y B} S CoreMod) -> {Y B} =
+  (match (map_get (.2 $2) (get_or (.3 $2) $1 b""))
+    ((_) $0)
+    ((n) (let ((ctx (tup (.0 n) (.6 n)))) (@collect_opt_reg_deps (@collect_opt_reg_deps $0 (.8 n) ctx) (.9 n) ctx))))
+; the functions that $0 leads to in the module $1
+fn policy_led_to ({Y B} CoreMod) -> {Y B} =
+  (let ((nodes (.2 $1)) (needs (fold (map_keys nodes) (map_new Y [Y]) @needs_step nodes))) (@reach_loop (map_keys $0) $0 needs (w+ (map_len nodes) 1)))
+; $0 with the name $1, if it has a function of $3
+fn policy_bound_step ({S Y} S {S Y} {Y B}) -> {S Y} =
+  (let ((id (get_or $2 $1 b""))) (if (get_or $3 id false) (map_put $0 $1 id) $0))
+; What an operator's policy has to know of the module $0 with the entry $1: (the tests, the names of all functions that they or a contract reach
+; without the entry's name, every name, the functions that the tests reach, whether the tests reach the entry without its name).
+; A test says which code it calls and not which name that code has. So the names belong to the requirement as well: without them a name could go
+; over to other code while the test goes on with the old one, and "passed" would say nothing about what the name means now.
+fn policy_bf (Bytes S) -> (R S (* S {S Y} {S Y} {Y B} B)) =
   (let ((m (@decode_and_check_full $0)?)
         (all (.3 (.0 m)))
         (nodes (.2 (.0 m)))
         (id (get_or all $1 b""))
         (entry (match (map_get nodes id)
                  ((_) false) ((n) (& (== (.2 n) 0) (@region_is_there (.9 n)))))))
-    (if (! entry) (err (R S S) "E_POLICY_ENTRY: edit-entry must name a function with a postcondition")
+    (if (! entry) (err (R S (* S {S Y} {S Y} {Y B} B)) "E_POLICY_ENTRY: edit-entry must name a function with a postcondition")
       (if (fold (map_keys nodes) false @policy_effect nodes)
-        (err (R S S) "E_POLICY_EFFECT: this policy only accepts pure modules")
+        (err (R S (* S {S Y} {S Y} {Y B} B)) "E_POLICY_EFFECT: this policy only accepts pure modules")
         (let ((cm (@with_names (.0 m) (map_put (map_new S Y) $1 id)))
               (at (tup cm (@types_to_jnodes (list_new JsonNode) (.1 cm))))
               (tests (fold (map_keys nodes) (map_new S I) @count_text_step at))
-              (names (fold (map_keys all) "" @policy_named_test at all)))
-          (ok (R S S) (@join_texts (list S names "\n" (fold (map_keys tests) "" @counted_text_step tests))))))))
+              (names (fold (map_keys all) "" @policy_named_test at all))
+              (called (@policy_led_to (fold (map_keys nodes) (map_new Y B) @policy_called_step nodes id) cm))
+              (fixed (@policy_led_to (fold (map_keys all) called @policy_contract_step (.0 m)) cm)))
+          (ok (tup (@join_texts (list S names "\n" (fold (map_keys tests) "" @counted_text_step tests)))
+                   (fold (map_keys all) (map_new S Y) @policy_bound_step all fixed) all
+                   (@policy_led_to (fold (map_keys nodes) (map_new Y B) @policy_called_step nodes b"") cm)
+                   (get_or called id false)))))))
+; Whether a name that meant $0 and now means $1 (empty: nothing) still means what the tests ran: $2 is what they reached before the edit, $3 after it.
+; Either it means the same code, or the tests run its new code and no longer the old one.
+fn policy_kept (Y Y {Y B} {Y B}) -> B =
+  (if (| (== $0 $1) (! (get_or $2 $0 false))) true
+    (if (get_or $3 $0 false) false (| (== $1 b"") (get_or $3 $1 false))))
+fn policy_lost_step (O<S> S (* S {S Y} {S Y} {Y B} B) (* S {S Y} {S Y} {Y B} B)) -> O<S> =
+  (match $0
+    ((_) (let ((old (get_or (.2 $2) $1 b"")) (new (get_or (.2 $3) $1 b"")))
+      (if (& (== (get_or (.1 $2) $1 b"") (get_or (.1 $3) $1 b"")) (@policy_kept old new (.3 $2) (.3 $3))) (none O<S>) (some $1))))
+    ((n) (some n)))
+; the first name that no longer means what a test or a contract reached, by policy_bf of the module before ($0) and after the edit ($1);
+; a further name for such code shows in the digest of the policy
+fn policy_lost_name ((* S {S Y} {S Y} {Y B} B) (* S {S Y} {S Y} {Y B} B)) -> O<S> =
+  (fold (map_keys (.2 $0)) (none O<S>) @policy_lost_step $0 $1)
+
+fn keeps_callers_step (B I [JsonNode]) -> B =
+  (| $0 (@json_bool_field $2 (.4 (@json.node_u $2 $1)) "preserve_old_callers" false))
+; whether an operation of the transaction $0 leaves callers on the old code; it is read as patch_to_wire_json reads it
+fn keeps_callers (Bytes) -> B =
+  (match (@plain_json $0)
+    ((_) false)
+    ((text) (match (@json.parse text)
+      ((_) false)
+      ((p) (let ((arena (@with_numbers (.1 p)))) (fold (@listed (.4 (@json.node_u arena (.0 p))) "operations" arena) false @keeps_callers_step arena))))))
 
 ; the names that the operation $1 gives to functions with a measure
 fn measured_names_step ([S] I [JsonNode]) -> [S] =

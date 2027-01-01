@@ -54,7 +54,7 @@ def exercise(cli, guest, root):
                 and scope["compiler_sha256"] == hashes[1] and scope["edit_entry"] == entry
                 and scope["pin"] == pin[0].split("-")[-1] and scope["protected_aliases"] == [entry]
                 and scope["vm_refinement"] == scope["native_refinement"] == "unproven"
-                and scope["policy"] == dict(version=1, effects=[], tests="all", max_steps=100000, max_depth=1000)
+                and scope["policy"] == dict(version=2, effects=[], tests="all", max_steps=100000, max_depth=1000)
                 and len(bytes.fromhex(scope["policy_sha256"])) == 32
                 and all(r["certificate"]["status"] == "proven" for r in reply["verification"])
                 and {r["name"] for r in reply["tests"] if r["status"] == "passed"} == {"sample", "independent"},
