@@ -13,6 +13,14 @@ from guarantees import HIGH, LOW, calls, digest, require, scope
 
 HERE = Path(__file__).resolve().parents[1]
 SOURCE = HERE / "verification/loaded"
+# Opt-in profile for the call-free input programs on the TCO interpreter.
+# Bind every mutant to the reviewed source. No other VM test inherits this profile.
+VM_232 = {
+    "source": "fcac1c54b523c6a5be91dbe98711fb010c15e543c758f2102a3b159e89feaa34",
+    "original": "8d8e857feb6d0208aca72cbeeda48d5cb07b154b2f94ff0d9b9364f89b56b828",
+    "swapped": "8a48157abd319a5c7cda40cc58e85dac9e226081ea1c82f41a69f8f190ce20df",
+    "boxed": "7eb552dfd17529a2585136b8c296b2f8f818b50d8e228c7a3c0d0473868060bd",
+}
 PIN = {
     "sentinel": ("choose", "a613128ec72b77c3b98932b12db61f60114387d976f786b733afc5ea41565633",
                  "a8adf4ebb7af6f8f27f6cb31f2870f5efc3ddc9240b6c0ec9afe97bc1e612d5b"),
@@ -401,7 +409,7 @@ def kernel(model, root, images, vm):
     sources.mkdir()
 
     def lean(*args):
-        run = subprocess.run(["lean", "+" + VERSION, "-R", root, *args], cwd=root, text=True,
+        run = subprocess.run(["lean", "+" + VERSION, "-j1", "-R", root, *args], cwd=root, text=True,
                              env=dict(os.environ, LEAN_PATH=str(root)), timeout=120,
                              stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
         require(run.returncode == 0 and "sorry" not in run.stdout, (args, run.stdout[:2200]))
@@ -426,7 +434,7 @@ def kernel(model, root, images, vm):
         text = text.replace(key, str(list(data)))
     program = root / "Loaded.lean"
     program.write_text(text)
-    output = lean(program)
+    output = lean("-o", program.with_suffix(".olean"), program)
     claims = re.findall(r"^'([^']+)' (?:does not depend on any axioms|depends on axioms: \[([^\]]*)\])$",
                         output, re.M)
     require(len(claims) == len(THEOREMS) and set(dict(claims)) == THEOREMS, output)
@@ -458,7 +466,7 @@ def same(x, y):
     return json.dumps(x, sort_keys=True) == json.dumps(y, sort_keys=True)
 
 
-def vm_projection(program):
+def vm_projection(program, *, tco=False):
     # The image digest binds all of the code. Separately require the actual data
     # dependencies of the projected VM operations. No guessing unknown operands.
     fs = {f["bind"]: f["body"]["b"] for f in program["declarations"] if f["k"] == "fn"}
@@ -565,6 +573,38 @@ def vm_projection(program):
     expect("vm_read_opd",
            block([[4, "call", "@reg_env_read", "$1", "$2"], [5, "tup", "$0", "%4"]], ["jmp", [3, "%5"]]),
            block([[6, "copy", "^0"]], ["ret", "%6"], 100), start=2)
+    if tco:
+        # vm_eval_one_block has an extra start index. Inspect the resulting
+        # environment, RET and BR directly in this edition, without renaming
+        # registers to those of the 2.3.1 proof.
+        expect("vm_eval_one_block",
+               block([[15, "copy", "^0"], [16, "tup", "$6", "$7", "$8", "$11", "$12", "$9"],
+                      [17, "proj", 4, "%10"], [18, "wsub", "$0", 1], [19, "list_len", "%17"],
+                      [20, "call", "@vm_eval_insts_cfg", "%18", "%15", "$2", "$3", "$4", "%17",
+                       "%19", "%16", "$14", "$15"]], ["match", "%20", [[6], [7]]], 97), start=5)
+        expect("vm_eval_one_block",
+               block([[22, "copy", "^0"], [23, "proj", 0, "%22"], [24, "proj", 1, "%22"],
+                      [25, "proj", 2, "%10"]], ["match", "%25", [[8], [9]]], 204), start=7)
+        expect("vm_eval_one_block",
+               block([[141, "copy", "^0"], [142, "eq", "%130", 0]], ["br", "%142", [44], [45]], 97),
+               block([[143, "call", "@vm_read_opd", "%141", "%23", "%131", "%9"], [144, "proj", 1, "%143"],
+                      [145, "list_of", "i64"], [146, "proj", 4, "%23"], [147, "proj", 0, "%143"],
+                      [148, "tup", True, "%144", "$9", "%145", "%146", "%127", "%147"],
+                      [149, "inj", 1, 205, "%148"]], ["jmp", [67, "%149"]]), start=43)
+        expect("vm_eval_one_block", block([[155, "eq", "%130", 2]], ["br", "%155", [51], [52]]), start=47)
+        expect("vm_eval_one_block",
+               block([[169, "call", "@vm_read_opd", "%141", "%23", "%131", "%9"],
+                      [170, "proj", 0, "%169"], [171, "proj", 0, "%170"], [172, "proj", 1, "%169"],
+                      [173, "call", "@val_bool", "%171", "%172"]], ["br", "%173", [53], [54]]), start=51)
+        indexes = []
+        for pc, dst in [(53, 175), (54, 176)]:
+            index = fs["vm_eval_one_block"][pc]["i"][0][-1]
+            require(type(index) is int and 0 <= index <= 1, "review branch index")
+            expect("vm_eval_one_block", block([[dst, "call", "@get_brt", "%132", index]],
+                                              ["jmp", [55, "%" + str(dst)]]), start=pc)
+            indexes.append(index)
+        return indexes, write
+
     expect("vm_eval_one_block",
            block([[139, "copy", "^0"], [140, "eq", "%128", 0]], ["br", "%140", [44], [45]], 97),
            block([[141, "call", "@vm_read_opd", "%139", "%21", "%129", "%9"], [142, "proj", 1, "%141"],
@@ -586,7 +626,7 @@ def vm_projection(program):
     return indexes, write
 
 
-def projection_controls(program):
+def projection_controls(program, *, tco=False):
     # Independent of the image pins. Corrupt only the inspection evidence.
     fs = {f["bind"]: f["body"]["b"] for f in program["declarations"] if f["k"] == "fn"}
     for row, index, change in [(fs["val_bool"][1]["t"][1], 1, 1),  # true replaced by numeric 1
@@ -596,7 +636,7 @@ def projection_controls(program):
         saved = row[index]
         try:
             row[index] = change
-            vm_projection(program)
+            vm_projection(program, tco=tco)
         except AssertionError:
             pass
         else:
@@ -605,11 +645,13 @@ def projection_controls(program):
             row[index] = saved
 
 
-def exercise_vm(cli, guest, command, root, sentinel, checker):
-    source = HERE / "toolchain/vm_host.bfc"
+def exercise_vm(cli, guest, command, root, sentinel, checker, *, vm_232=None):
+    tco = vm_232 is not None
+    source = vm_232 if tco else HERE / "toolchain/vm_host.bfc"
     vm = root / "vm_host.bfc"
     vm.write_bytes(source.read_bytes())
-    require(digest(vm) == "63be7d2f91d265fc827b10b2241c752998c31d07fd9e61f5aeb650fab834a532",
+    pin = VM_232["source"] if tco else "63be7d2f91d265fc827b10b2241c752998c31d07fd9e61f5aeb650fab834a532"
+    require(digest(vm) == pin,
             "review this interpreter revision")
 
     def compile_vm(out):
@@ -617,14 +659,15 @@ def exercise_vm(cli, guest, command, root, sentinel, checker):
         require(info["success"] is True and info["cross_checked"] is True and info["sha256"] == digest(out)
                 and info["compiler_sha256"] == digest(guest) and info["source_sha256"] == digest(vm), info)
         inspected = command("inspect", out, "--source")
-        indexes, payload = vm_projection(inspected)
+        indexes, payload = vm_projection(inspected, tco=tco)
         if out == original:
-            projection_controls(inspected)
+            projection_controls(inspected, tco=tco)
         return indexes, payload, info["program_id"]
 
     original, swapped = root / "vm.bf", root / "swapped.bf"
     route, write, pid = compile_vm(original)
-    require(digest(original) == "1a554d1fbf21597400e73e2459cf5cbab8dc7e05921b3c4d552399651d1b70db",
+    reviewed = VM_232["original"] if tco else "1a554d1fbf21597400e73e2459cf5cbab8dc7e05921b3c4d552399651d1b70db"
+    require(digest(original) == reviewed,
             "unreviewed VM module")
 
     def run(*argv, data=""):
@@ -649,7 +692,10 @@ def exercise_vm(cli, guest, command, root, sentinel, checker):
     same_route, bad_write, corrupt_pid = compile_vm(corrupt)
     require(corrupt_pid not in {pid, bad_pid} and same_route == route
             and same(bad_write, -1), "wrong payload control")
-    require(digest(corrupt) == "20ba8837269b18ef14efdaf656eb14124c429a9e76c0c105a7e35ba1afa81b94",
+    if tco:
+        require(digest(swapped) == VM_232["swapped"] and digest(source) == pin, "changed 2.3.2 VM")
+    broken = VM_232["boxed"] if tco else "20ba8837269b18ef14efdaf656eb14124c429a9e76c0c105a7e35ba1afa81b94"
+    require(digest(corrupt) == broken,
             "unreviewed VM payload mutant")
 
     def request(image, name, xs, fuel=2000000):
@@ -690,7 +736,7 @@ def exercise_vm(cli, guest, command, root, sentinel, checker):
                 swapped_sha256=digest(swapped), vm_calls=len(rows), changed_results=len(wrong))
 
 
-def exercise(cli, guest, model, root):
+def exercise(cli, guest, model, root, *, vm_232=None):
     harness = digest(Path(__file__))
     ids = digest(cli), digest(guest)
 
@@ -773,7 +819,9 @@ def exercise(cli, guest, model, root):
     calls(cli, sentinel, examples, target_id, certified=True)
     images = dict(TARGET_BYTES=sentinel, RULE_BYTES=checker, BROKEN_RULE=bad_rule, BROKEN_TARGET=bad_target)
     hashes = {k: digest(f) for k, f in images.items()}
-    vm = exercise_vm(cli, guest, command, root, sentinel, checker)
+    vm = exercise_vm(cli, guest, command, root, sentinel, checker, vm_232=vm_232)
+    if vm_232 is not None:
+        vm.update(profile="2.3.2-call-free", source_sha256=VM_232["source"], tail_calls="unproven")
     proof = kernel(model, root, images, vm)
     require(hashes == {k: digest(f) for k, f in images.items()} and ids == (digest(cli), digest(guest))
             and harness == digest(Path(__file__))
@@ -787,6 +835,9 @@ def exercise(cli, guest, model, root):
 
 
 if __name__ == "__main__":
+    use_tail = len(sys.argv) == 5 and sys.argv[4] == "--vm-2.3.2"
+    require(use_tail or len(sys.argv) == 4, "expected CLI COMPILER MODEL [--vm-2.3.2]")
+    profile = HERE / "toolchain/vm_host.bfc" if use_tail else None
     with tempfile.TemporaryDirectory() as tmp:
-        print(json.dumps(exercise(*(Path(x).resolve() for x in sys.argv[1:]), Path(tmp).resolve()),
-                         sort_keys=True))
+        print(json.dumps(exercise(*(Path(x).resolve() for x in sys.argv[1:4]), Path(tmp).resolve(),
+                                  vm_232=profile), sort_keys=True))

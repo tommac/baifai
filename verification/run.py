@@ -45,7 +45,7 @@ def load(file):
 
 def lean(src, names, output=None):
     """Compile one file and require exactly these audited theorems, without extra axioms."""
-    cmd = ["lean", "+" + TOOLCHAIN, "-R", src.parent if not output else output[0]]
+    cmd = ["lean", "+" + TOOLCHAIN, "-j1", "-R", src.parent if not output else output[0]]
     if output:
         cmd.extend(["-o", output[1]])
     p = subprocess.run([*cmd, src], env=dict(os.environ, LEAN_PATH=str(OUT)),
@@ -81,7 +81,37 @@ def prove_entry(folder, source, image):
     lean(folder / "Entry.lean", ["entry"])
 
 
-def certify(folder, guest, path):
+def register_inputs(folder):
+    return {name: digest(path.read_bytes()) for name, path in (
+        ("witness", folder / "Witness.lean"), ("labels", folder / "labels.json"),
+        ("proof", ROOT / "tests/vm_registers.lean"), ("combined", folder / "ListRegisters.lean"))}
+
+
+def prove_registers(folder, count):
+    """Attach the slot simulation to this build's program in the same kernel run.
+
+    Keep the original generated witness unchanged for lineage comparisons.
+    No cached Witness.olean or prior compiler result is an input.
+    """
+    original = (folder / "Witness.lean").read_bytes()
+    labels = (folder / "labels.json").read_bytes()
+    template = (ROOT / "tests/vm_registers.lean").read_bytes()
+    proof = template.decode()
+    bf.require(proof.startswith("import Witness\n"), "register proof must consume the fresh witness")
+    combined = folder / "ListRegisters.lean"
+    data = original + b"\n" + template.split(b"\n", 1)[1]
+    combined.write_bytes(data)
+    expected = dict(witness=digest(original), labels=digest(labels), proof=digest(template), combined=digest(data))
+    bf.require(register_inputs(folder) == expected, "inconsistent proof inputs")
+    names = ("descent", "padding", "writeSlot", "correctRead", "reads", "edge", "instruction",
+             "prefixes", "observed", "compiler", "missingRead")
+    lean(combined, ["program", *(f"region{i}" for i in range(count)),
+                    *("VMRegisters." + name for name in names)])
+    bf.require(register_inputs(folder) == expected, "proof inputs changed during kernel check")
+    return expected
+
+
+def certify(folder, guest, path, *, evidence=None):
     """Compile `path` with `guest`, compare every pass and prove each region in Lean."""
     wire = path
     if path.suffix != ".json":
@@ -96,7 +126,9 @@ def certify(folder, guest, path):
     (folder / "decoded.json").write_bytes(decoded)
     count = witness.emit(folder, source, parsed, linked, checked, binary, decoded)
     bf.require(count == result["regions"] > 0, "missing region proof")
-    lean(folder / "Witness.lean", ["program", *(f"region{i}" for i in range(count))])
+    checked_inputs = prove_registers(folder, count)
+    if evidence is not None:
+        evidence.update(checked_inputs)
     return result, source, binary
 
 
@@ -131,9 +163,14 @@ def verify(name, path):
     published = folder / "verified.bf"
     published.unlink(missing_ok=True)
     input_hash = digest(path.read_bytes())
-    result, source, binary = certify(folder, GUEST, path)
+    evidence = {}
+    compiler = digest(GUEST.read_bytes())
+    result, source, binary = certify(folder, GUEST, path, evidence=evidence)
     # The same input through the whole command, which has to give the bytes that the passes gave one by one.
     build = json.loads(run(HOST, "self-build", path, folder / "built.bf", "--compiler", GUEST, "--cross-check", "--json"))
+    bf.require(build["success"] is True and build["cross_checked"] is True and build["partial"] is False
+               and build["program_id"] == result["program_id"] and (folder / "built.bf").read_bytes() == binary,
+               "incomplete guest build or output mismatch")
     bf.require(input_hash == build.get("source_sha256", build["wire_sha256"]), "source changed")
     bf.require(build["compiler_sha256"] == digest(GUEST.read_bytes())
                and build["wire_sha256"] == digest(source) and build["sha256"] == digest(binary),
@@ -154,11 +191,13 @@ def verify(name, path):
     calls = passes.index(record)
     bf.require(calls, "missing pass index")
     (folder / "passes.txt").write_text(calls)
+    bf.require(register_inputs(folder) == evidence and digest(path.read_bytes()) == input_hash
+               and compiler == digest(GUEST.read_bytes()), "proof inputs changed before publication")
     result.update(case=name, source_sha256=input_hash, replay_rows=trace["rows"],
                   compiler_sha256=build["compiler_sha256"], library_theorem="program",
-                  lean_toolchain=TOOLCHAIN, labels_sha256=digest((folder / "labels.json").read_bytes()),
+                  lean_toolchain=TOOLCHAIN, labels_sha256=evidence["labels"],
                   wire_sha256=digest(source), output_sha256=digest(binary), lean_regions=result["regions"],
-                  witness_sha256=digest((folder / "Witness.lean").read_bytes()))
+                  witness_sha256=evidence["witness"])
     receipt.write_text(json.dumps(result, indent=2) + "\n")
     (folder / "verified.tmp").write_bytes(binary)
     (folder / "verified.tmp").replace(published)

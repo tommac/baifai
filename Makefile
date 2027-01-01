@@ -243,9 +243,21 @@ guarantees-trial: $(CLI)/baifai $(OUT)/rebuilt.bf
 	@$(PYTHON) -B tests/guarantee_trial.py $(CLI)/baifai $(OUT)/rebuilt.bf
 # This development model has a separate source pin from the released Prover.
 BAIFAI_MODEL ?= ../BAIFAIProver
-.PHONY: proof-pilots
-proof-pilots: $(CLI)/baifai $(OUT)/rebuilt.bf
-	@$(PYTHON) -B tests/guarantee_loaded.py $(CLI)/baifai $(OUT)/rebuilt.bf "$(BAIFAI_MODEL)"
+# Opt-in, independently pinned VM from the tail-call branch. This never
+# grants credit for the 2.3.1 invocation and control proofs below.
+VM_TAIL_SOURCE ?= toolchain/vm_host.bfc
+.PHONY: vm-tail-post vm-tail-loader
+vm-tail-post: $(CLI)/baifai $(OUT)/rebuilt.bf
+	@$(PYTHON) -B tests/vm_tail_post.py $(CLI)/baifai $(OUT)/rebuilt.bf "$(VM_TAIL_SOURCE)"
+vm-tail-loader: $(CLI)/baifai $(OUT)/rebuilt.bf
+	@$(PYTHON) -B tests/vm_loader.py $(CLI)/baifai $(OUT)/rebuilt.bf "$(BAIFAI_MODEL)" --vm-2.3.2 "$(VM_TAIL_SOURCE)"
+
+.PHONY: proof-pilots vm-refinement vm-tail-refinement
+vm-tail-refinement: $(CLI)/baifai $(OUT)/rebuilt.bf
+	@$(PYTHON) -B tests/vm_refinement.py $(CLI)/baifai $(OUT)/rebuilt.bf "$(BAIFAI_MODEL)" "$(BAIFAI_PROVER)" --vm-2.3.2
+vm-refinement: $(CLI)/baifai $(OUT)/rebuilt.bf
+	@$(PYTHON) -B tests/vm_refinement.py $(CLI)/baifai $(OUT)/rebuilt.bf "$(BAIFAI_MODEL)" "$(BAIFAI_PROVER)"
+proof-pilots: vm-refinement
 	@$(PYTHON) -B tests/guarantee_library_results.py $(CLI)/baifai $(OUT)/rebuilt.bf
 	@$(PYTHON) -B tests/guest_division_results.py $(CLI)/baifai $(OUT)/rebuilt.bf "$(BAIFAI_PROVER)"
 guarantees-model: $(CLI)/baifai $(OUT)/rebuilt.bf
