@@ -1,3 +1,5 @@
+Demand: guide-in-parts
+
 | Iteration | Evidence | Recommendation and test | Status |
 |---|---|---|---|
 | Find and run a short program offline | On the 2.3.0 Mac download, `baifai guide short` exited 1 with `E_GUIDE`. The short instructions were inside the prefix section. A separate title makes the existing selector return the exact short section with one runnable example. | Give a checked example a source type, expected output and assertion count in the language. Let `baifai guide short --source` emit only its runnable bytes. Require the interpreter and typed checker to agree on 49 and one passed assertion. Reject an example that displays 49 with no assertion, a changed expectation of 48 and a stale source digest. Never infer a proof from agreement. | Section and regression exercised with the guest. Typed example and source option proposed, unsigned. Signed population unchanged. |

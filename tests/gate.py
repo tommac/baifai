@@ -27,7 +27,7 @@ WORKFLOWS = ("quarantine.yml", "gate.yml")
 IMAGE = "postgis/postgis:17-3.5"  # any image for Linux on x86-64 with /bin/sh; none is fetched
 WIDTH = int(os.environ.get("GATE_JOBS", "5"))
 # Files that only the checks on GitHub read. A change to nothing else needs no new run here, if what it started from has a receipt.
-PROSE = re.compile(r"evolution/(ITERATIONS\.md|ledger/.*|reports/.*)|website/(content/.*|ITERATIONS\.md)|(PLAN|TLDR|README)\.md|bench/.*\.md")
+PROSE = re.compile(r"evolution/(ITERATIONS\.md|DEMANDS\.md|demands/.*|ledger/.*|reports/.*)|website/(content/.*|ITERATIONS\.md)|(PLAN|TLDR|README)\.md|bench/.*\.md")
 
 # The first two build what all others use, one after the other, and whatever more than one part would build: two makes would write into one file.
 # Then the long ones start first.

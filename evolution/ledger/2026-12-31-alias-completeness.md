@@ -1,3 +1,5 @@
+Demand: short-form-with-types
+
 | Iteration | Evidence | Recommendation and test | Status |
 |---|---|---|---|
 | Separate a bounded search from a negative answer | Under review at `041d04b099`, each typed command accepted five wrong assertions on 22 cases. In the repaired development guest all 114 distinct cases across three sets agreed with the ordinary oracle. Both typed commands refused all 114 before any assertions ran. All 700 recorded decisions and output digests matched. | Make the remaining work and the unresolved source set machine-readable. Keep both possible verdicts for each mutation, and add one independent positive case per rule. Require zero wrong acceptances, all original typed decisions and a measured increase in correct typed completions before granting broader coverage. | Unsigned. Targeted guest evidence only. No claim of complete alias analysis. |

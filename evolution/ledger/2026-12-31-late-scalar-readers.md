@@ -1,3 +1,5 @@
+Demand: short-form-with-types
+
 | Iteration | Evidence | Recommendation and test | Status |
 |---|---|---|---|
 | Keep a late constant local to its readers | The full short check on `c60c6b05a` lost all 104 checks of text_patterns.b when P fed later helpers. Two writes into a captured outer binding also lost the specific diagnostic. The frozen 700 programs did not detect these regressions. | Expose the earliest observation and the direct or transitive read path for an ordering refusal. Show the read of the captured name, the binding that would move and any competing write. Reject an earlier direct, interpolated or forwarded read. Preserve a later helper reading a fresh scalar. Prefer an existing more specific type failure and never emit code if the order check remains open. | Unsigned. Conservative scalar case and diagnostic ordering exercised below. A general read-path witness remains open. |

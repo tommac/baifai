@@ -1,0 +1,291 @@
+!bf2 steer
+; What decides the next release (docs/EVOLUTION.md, "What gets built"). It reads commits, so its numbers are never written by hand:
+;   steer numbers LAST [NEW]                     what became of the refusals of the recorded trial, which words no program uses, and where the lines went
+;   steer release VERSION LAST DEMANDS.txt       may HEAD be released as VERSION? evolution/releases/VERSION.txt has the decisions. Those for a release
+;                                                to come are collected in next.txt beside it, which counts for nothing until it is renamed.
+; LAST is the commit of the last release, DEMANDS.txt what the list of demands says today. BAIFAI_LIBRARY_REPO names the code library.
+type FW = (* S Bytes)
+type Out = (* I [FW] Bytes Bytes)
+
+fn s3(S S S)->S:(str_concat $0 (str_concat $1 $2))
+fn s5(S S S S S)->S:(@s3 $0 $1 (@s3 $2 $3 $4))
+fn num(I)->S:(i64_to_str $0)
+fn txt(Bytes)->S:(match (bytes_to_str $0) ((_) "") ((s) s))
+fn cut(Bytes I I)->S:(match (bytes_slice $0 $1 $2) ((_) "") ((b) (@txt b)))
+fn at(Bytes I)->I:(match (byte_at $0 $1) ((_) -1) ((c) c))
+fn starts(S S)->B:(== (@cut (str_to_bytes $0) 0 (str_len $1)) $1)
+fn ends(S S)->B:(let ((n (str_len $0))) (== (@cut (str_to_bytes $0) (ssub n (str_len $1)) n) $1))
+fn nth([S] I)->S:(get_or $0 $1 "")
+fn part_step((* [S] I) I I Bytes I)->(* [S] I):
+  (if (== $2 $4) (tup (list_push (.0 $0) (@cut $3 (.1 $0) $1)) (sadd $1 1)) $0)
+; $0 cut at every byte $1
+fn parts(S I)->[S]:
+  (let ((b (str_to_bytes $0)) (r (foldi b (tup (list S) 0) @part_step b $1))) (list_push (.0 r) (@cut b (.1 r) (bytes_len b))))
+fn some_text(S)->B:(!= $0 "")
+fn lines(S)->[S]:(filter (@parts $0 10) @some_text)
+fn join_step(S S S)->S:(if (== $0 "") $1 (@s3 $0 $2 $1))
+fn join([S] S)->S:(fold $0 "" @join_step $1)
+fn add({S I} S I)->{S I}:(map_put $0 $1 (sadd (get_or $0 $1 0) $2))
+fn has({S I} S)->B:(match (map_get $0 $1) ((_) false) ((_) true))
+
+; ---- what git and the shell say ----
+; What the shell script $0 with the arguments $1, which tabs separate, prints. One that fails or prints nothing is an error: an empty answer would count as
+; "used by nobody" further on.
+fn sh(S S)->R<S,Bytes> eff(net):
+  (match (net_call (@s5 "@proc:/bin/sh\t-c\t" $0 "\t" $1 "") b"")
+    ((e) (err (@s5 "failed: " $0 " with " $1 (str_concat ": " e))))
+    ((o) (if (== (bytes_len o) 0) (err (@s5 "nothing from: " $0 " with " $1 "")) (ok o))))
+; the file $1 of the commit $0
+fn show(S S)->R<S,S> eff(net):(let ((b (@sh "git show \"$0:$1\"" (@s3 $0 "\t" $1))?)) (ok (@txt b)))
+; all files of the commit $1 of the repository $0 whose path fits $2, one behind the other. There may be none, so the last line is a mark.
+fn blobs(S S S)->R<S,Bytes> eff(net):
+  (@sh "set -e; git -C \"$0\" cat-file -e \"$1^{commit}\"; git -C \"$0\" ls-tree -r --format='%(objectname) %(path)' \"$1\" | grep -E \" ($2)$\" | cut -c 1-40 | git -C \"$0\" cat-file --batch='; %(objectname)'; echo ';'"
+    (@s5 $0 "\t" $1 "\t" $2))
+
+; ---- the words of the language ----
+; 0 in code, 1 in a text, 2 behind a backslash in one, 3 in a comment; where the word began, or -1; whether "(" stands right before it; the counts
+type Scan = (* I I B {S I})
+fn is_blank(I)->B:(case $0 ((32 10 13 9) true) (_ false))
+fn is_edge(I)->B:(case $0 ((32 10 13 9 40 41 91 93 123 125 34 59) true) (_ false))
+; The counts when the word before position $1 has ended. $3 says what counts: 1 a word right behind "(", 2 a word anywhere. $4: anywhere for all, as in .bfp
+fn ended(Scan I Bytes {S I} B)->{S I}:
+  (if (< (.1 $0) 0) (.3 $0)
+    (let ((w (@cut $2 (.1 $0) $1)) (rule (get_or $3 w 0)))
+      (if (| (== rule 2) (& (== rule 1) (| (.2 $0) $4))) (@add (.3 $0) w 1) (.3 $0))))
+fn in_code(Scan I I Bytes {S I} B)->Scan:
+  (if (@is_edge $2)
+    (let ((c (@ended $0 $1 $3 $4 $5)))
+      (tup (case $2 (34 1) (59 3) (_ 0)) -1 (if (== $2 40) true (& (.2 $0) (< (.1 $0) 0) (@is_blank $2))) c))
+    (if (< (.1 $0) 0) (tup 0 $1 (.2 $0) (.3 $0)) $0))
+fn scan_step(Scan I I Bytes {S I} B)->Scan:
+  (case (.0 $0)
+    (0 (@in_code $0 $1 $2 $3 $4 $5))
+    (1 (if (== $2 92) (tup 2 -1 false (.3 $0)) (if (== $2 34) (tup 0 -1 false (.3 $0)) $0)))
+    (2 (tup 1 -1 false (.3 $0)))
+    (_ (if (== $2 10) (tup 0 -1 false (.3 $0)) $0)))
+; how often the source $0 uses each word of $1
+fn uses(Bytes {S I} B)->{S I}:
+  (let ((r (foldi $0 (tup 0 -1 false (map_new S I)) @scan_step $0 $1 $2))) (@ended r (bytes_len $0) $0 $1 $2))
+
+fn quoted_step((* B [S]) S)->(* B [S]):(tup (! (.0 $0)) (if (.0 $0) (list_push (.1 $0) $1) (.1 $0)))
+; the texts between quotation marks in $0
+fn quoted(S)->[S]:(let ((r (fold (@parts $0 34) (tup false (list S)) @quoted_step))) (.1 r))
+fn body_step((* I [S]) S S)->(* I [S]):
+  (case (.0 $0)
+    (0 (if (@starts $1 $2) (tup 1 (list_push (.1 $0) $1)) $0))
+    (1 (if (@starts $1 " ") (tup 1 (list_push (.1 $0) $1)) (tup 2 (.1 $0))))
+    (_ $0))
+; the function of $0 whose first line begins with $1
+fn body(S S)->S:(let ((r (fold (@lines $0) (tup 0 (list S)) @body_step $1))) (@join (.1 r) "\n"))
+; Other names of the same thing, which the compiler takes too. They count for the short one.
+fn meant(S)->S:
+  (case $0 ("add" "+") ("sub" "-") ("mul" "*") ("div" "/") ("mod" "%") ("eq" "==") ("ne" "!=") ("lt" "<") ("le" "<=") ("gt" ">") ("ge" ">=") ("not" "!")
+    ("and" "&") ("or" "|") ("shl" "<<") ("shr" ">>") ("ushr" ">>>") ("wadd" "w+") ("wsub" "w-") ("wmul" "w*") ("bit_and" "band") ("bit_or" "bor")
+    ("bit_xor" "bxor") ("bi_add" "bi+") ("bi_sub" "bi-") ("bi_mul" "bi*") ("bi_from_i64" "bi") ("bi_eq" "bi==") ("bi_lt" "bi<") ("bi_le" "bi<=")
+    ("bi_gt" "bi>") ("bi_ge" "bi>=") ("bytes_from_u8_list" "u8_list_to_bytes") ("list_filter" "filter") ("list_fold" "fold") ("list_map" "map")
+    ("list_of" "list") ("list_range" "range") ("list_scan" "scan") ("list_tabulate" "tabulate") ("fold_adt" "cata") ("match_adt" "match") ("pipe" "|>")
+    ("call_inst" "call") ("call_scc" "call") ("call_self" "call") (_ $0))
+; `?` also stands before a precondition, and `!bf2` is on every first line, so a count of them would say nothing.
+fn rule({S I} S I)->{S I}:(case $1 (("?" "!bf2") $0) (_ (map_put $0 $1 (if (== $1 "none") 2 $2))))
+; what the compiler of the commit $0 takes as a word of the language: the operators, and what starts a declaration
+fn words(S)->(+ S {S I}) eff(net):
+  (let ((compact (@show $0 "toolchain/compact.bfc")?) (prefix (@show $0 "toolchain/bf2p.bfc")?)
+        (ops (@quoted (@body compact "fn is_operator(S)"))) (tops (@quoted (@body prefix "fn is_top_word(S)"))))
+    (if (| (< (list_len ops) 50) (< (list_len tops) 5)) (err "the compiler's lists of words, is_operator and is_top_word, have moved")
+      (ok (+ S {S I}) (fold (list S "packed" "bitstruct" "mk" "upd" "getf") (fold tops (fold ops (map_new S I) @rule 1) @rule 2) @rule 2))))
+
+fn meant_step({S I} S {S I})->{S I}:(@add $0 (@meant $1) (get_or $2 $1 0))
+fn unused_step([S] S {S I})->[S]:(if (& (== (@meant $1) $1) (== (get_or $2 $1 0) 0)) (list_push $0 $1) $0)
+fn plus({S I} S {S I})->{S I}:(@add $0 $1 (get_or $2 $1 0))
+; the words of $0 that the counts $1 don't have
+fn unused({S I} {S I})->[S]:(fold (map_keys $0) (list S) @unused_step (fold (map_keys $1) (map_new S I) @meant_step $1))
+fn PROGRAMS()->S:"((toolchain|dripstone|os|baifaiWbServer|bfz|compiler|native|website|lineage|games)/.*|evolution/(policies/.*|promote|steer))"
+; ---- what became of the refusals ----
+; the verdict of tests/refusals.txt in one line: 0 accepted, 1 accepted after the repairs that the reply offers, 2 refused
+fn standing(S)->I:
+  (let ((w (@parts $0 32)) (v (@nth w 1)) (n (@nth w 2))) (if (@starts v "accepted") 0 (if (& (== v "repaired") (== (str_len n) 64)) 1 2)))
+fn is_now(S I)->B:(== (@standing $0) $1)
+fn how_many([S] I)->I:(list_len (filter $0 @is_now $1))
+; ---- where the lines went ----
+; the part of the project that the file $0 belongs to: the first place of the list that its path begins with
+fn area(S)->S:(let ((a (fold (@PLACES) "" @area_step $0))) (if (!= a "") a (if (@ends $0 ".md") "records and site" "other")))
+fn digit(O<I> I)->O<I>:(let ((n $0?)) (if (& (>= $1 48) (<= $1 57)) (some (sadd (smul n 10) (ssub $1 48))) none))
+fn int(S)->O<I>:(if (== $0 "") none (fold (str_to_bytes $0) (some 0) @digit))
+fn int_or(S I)->I:(match (@int $0) ((_) $1) ((n) n))
+fn effort_step({S I} S)->{S I}:(let ((p (@parts $1 9))) (@add $0 (@area (@nth p 2)) (@int_or (@nth p 0) 0)))
+fn effort_line(S S {S I})->S:(@join (list S $0 (@s3 $1 " " (@num (get_or $2 $1 0)))) (if (== $0 "") "" ", "))
+fn effort(S)->S:(let ((m (fold (@lines $0) (map_new S I) @effort_step))) (fold (map_keys m) "" @effort_line m))
+test areas:(assert (== (@effort "84\t2\ttoolchain/compact.bfc\n-\t-\tos/a.png\n6\t0\tdocs/SHORT.md\n1\t0\ttoolchain/short.bfc\n2\t2\tdocs/GUIDE.md\n") "products 0, records and site 2, short form 7, strict language 84"))
+test verdicts:(let ((id "07a8ea6cbd01d8bbd10c0e7a8d2e4a63cf0ae55d2ba1ea5f9ba0ae11c9d5b1c2") (l (list S (@s3 "a " "accepted " id) (@s3 "b " "repaired " id) "c repaired, then E_TEST_ASSERT" "d refused E_TYPE")))
+  (do (assert (== (@how_many l 0) 1)) (assert (== (@how_many l 1) 1)) (assert (== (@how_many l 2) 2))))
+fn library()->R<S,S> eff(net):(let ((b (@sh "printf %s \"${BAIFAI_LIBRARY_REPO:-../baifai-library}\"" "")?)) (ok (@txt b)))
+; the commit of the library that the commit $0 shows on its site
+fn pinned(S)->R<S,S> eff(net):
+  (let ((b (@show $0 "website/build.py")?) (rev (@nth (@quoted (@body b "LIBRARY_REV =")) 0)))
+    (if (== (str_len rev) 40) (ok rev) (err "website/build.py names no commit of the library")))
+; how often the programs of the commit $0 and of the library use each word of $1
+fn counted(S {S I})->(+ S {S I}) eff(net):
+  (let ((rev (@pinned $0)?) (lib (@library)?) (own (@blobs "." $0 (str_concat (@PROGRAMS) "\\.bfc"))?) (pre (@blobs "." $0 (str_concat (@PROGRAMS) "\\.bfp"))?)
+        (shown (@blobs lib rev "[0-9][0-9]_[a-z_]*/.*\\.bfc")?) (a (@uses own $1 false)) (b (@uses pre $1 true)) (c (@uses shown $1 false)))
+    (if (| (< (map_len a) 20) (< (map_len c) 20)) (err "too few programs were found to count anything")
+      (ok (+ S {S I}) (fold (map_keys c) (fold (map_keys b) a @plus b) @plus c))))
+
+; the numbers of the commit $1 beside those of the last release $0, as lines for the notes of a release
+fn numbers(S S)->R<S,S> eff(net):
+  (let ((w (@words $1)?) (free (@unused w (@counted $1 w)?)) (w0 (@words $0)?) (free0 (@unused w0 (@counted $0 w0)?))
+        (r (@lines (@show $1 "tests/refusals.txt")?)) (r0 (@lines (@show $0 "tests/refusals.txt")?))
+        (d (@sh "git diff --numstat --no-renames \"$0\" \"$1\"; echo" (@s3 $0 "\t" $1))?))
+    (ok (@s5
+      (@s5 "- Refusals: of " (@num (list_len r)) " program versions that a check refused in the recorded trial, " (@num (@how_many r 2)) (@s5 " are still refused (" (@num (@how_many r0 2)) " at the last release), " (@num (@how_many r 1)) " become right with the repairs that the reply offers ("))
+      (@s5 (@num (@how_many r0 1)) "), " (@num (@how_many r 0)) " are accepted (" (str_concat (@num (@how_many r0 0)) ").\n"))
+      (@s5 "- Words: " (@num (list_len (@short_names w))) " in the language, " (@num (list_len free)) (@s5 " of them used by no counted program (" (@num (list_len free0)) " at the last release): " (@join free " ") ".\n"))
+      (@s3 "- Lines added since: " (@effort (@txt d)) ".\n") "")))
+test words_in_source:(let ((r (map_put (map_put (map_put (map_new S I) "fold" 1) "none" 2) "+" 1)) (c (@uses (str_to_bytes "fn f([I])->I:(fold $0 (+ 1 2) @fold) ; (fold\n(x \"(fold \\\" (fold\" none) ( fold +)") r false)))
+  (do (assert (== (get_or c "fold" 0) 2)) (assert (== (get_or c "+" 0) 1)) (assert (== (get_or c "none" 0) 1)) (assert (== (map_len c) 3))
+    (assert (== (get_or (@uses (str_to_bytes "%x = fold a + b\n") r true) "+" 0) 1))))
+test long_names:(assert (== (@unused (map_put (map_put (map_put (map_new S I) "add" 1) "+" 1) "scan" 1) (map_put (map_new S I) "add" 3)) (list S "scan")))
+test from_the_compiler:(assert (== (@quoted (@body "fn a(S)->B:\n  \"no\"\nfn is(S)->B:\n  (case $0\n    ((\"x\" \"y\") true)\n    (_ false))\nfn b()->S:\"z\"\n" "fn is(S)")) (list S "x" "y")))
+
+fn cli_main([S])->Out eff(net fs.read):
+  (match (@answer $0) ((e) (tup 1 (list FW) b"" (str_to_bytes (str_concat e "\n")))) ((s) (tup 0 (list FW) (str_to_bytes s) b"")))
+type Place = (* S S)
+fn PLACES()->[Place]:
+  (list Place (tup "toolchain/compact." "strict language") (tup "toolchain/bf2p." "strict language") (tup "toolchain/verifier." "prover") (tup "toolchain/why." "prover")
+    (tup "toolchain/short" "short form") (tup "bench/complex/short" "short form") (tup "docs/SHORT" "short form") (tup "toolchain/native" "native code")
+    (tup "toolchain/" "command and tools") (tup "tests/" "tests and gate") (tup ".github/" "tests and gate") (tup "Makefile" "tests and gate")
+    (tup "dripstone/" "products") (tup "os/" "products") (tup "baifaiWbServer/" "products") (tup "bfz/" "products")
+    (tup "evolution/" "records and site") (tup "docs/" "records and site") (tup "website/" "records and site"))
+fn area_step(S Place S)->S:(if (& (== $0 "") (@starts $2 (.0 $1))) (.1 $1) $0)
+; ---- may this commit be released? ----
+; evolution/releases/VERSION.txt has one decision on each line, and evolution/demands.bfc reads those about demands too. A line that begins with ";" is a remark.
+;   demand NAME built                     the program of this demand in the list says "met"
+;   demand NAME rejected COST REASON      not built. It comes back by itself when its cost has grown.
+;   word WORD keep REASON                 no counted program uses it, and it stays. This holds for later releases too.
+;   word WORD remove REASON               it is gone by the next release that isn't a repair
+;   test PATH REASON                      a test file that this release no longer has, and what became of its cases
+fn is_line(S)->B:(! (@starts $0 ";"))
+fn is_about(S S S)->B:(let ((w (@parts $0 32))) (& (== (@nth w 0) $1) (== (@nth w 1) $2)))
+; the decision of the lines $0 about the $1 (demand, word or test) called $2, as its words, or an empty list
+fn decision([S] S S)->[S]:(let ((l (filter $0 @is_about $1 $2))) (if (== (list_len l) 0) (list S) (@parts (@nth l (ssub (list_len l) 1)) 32)))
+fn rest_step([S] I S I)->[S]:(if (>= $1 $3) (list_push $0 $2) $0)
+fn rest([S] I)->S:(@join (foldi $0 (list S) @rest_step $1) " ")
+fn is_reason(S)->B:(>= (str_len $0) 20)
+fn also([S] B S)->[S]:(if $1 (list_push $0 $2) $0)
+; One demand of the list, the most expensive first: NAME STATE COST TITLE. $0: what is wrong so far, and how many demands no earlier release has decided.
+; $2 the decisions of this release, $3 those of the earlier ones, $4: a release with more than repairs in it.
+fn judge_demand((* [S] I) S [S] [S] B)->(* [S] I):
+  (let ((d (@parts $1 32)) (id (@nth d 0)) (met (@is_met (@nth d 1))) (n (@nth d 2)) (now (@decision $2 "demand" id)) (old (@decision $3 "demand" id)) (said (@nth now 2)))
+    (if (== (@nth old 2) "built")
+      (tup (@also (.0 $0) (! met) (@s3 "demand " id " was built in an earlier release and is no longer met")) (.1 $0))
+      (if (| (& (== (@nth d 1) "unused") (== said "")) (& (== (@nth old 2) "rejected") (<= (@int_or n 0) (@int_or (@nth old 3) 0)) (! met))) $0
+        (let ((place (sadd (.1 $0) 1)))
+          (tup
+            (case said
+              ("built" (@also (.0 $0) (! met) (@s3 "demand " id " is called built, and its program says that it isn't met")))
+              ("rejected" (@also (@also (.0 $0) (!= (@nth now 3) n) (@s5 "demand " id " costs " n ", and the rejection names another"))
+                (| met (! (@is_reason (@rest now 4)))) (@s3 "demand " id " is rejected without a reason, or it is met")))
+              ("" (@also (@also (.0 $0) met (@s5 "demand " id " is met: add the line `demand " id " built`")) (& $4 (! met) (<= place 3))
+                (@s5 "demand " id " is number " (@num place) " of what is undecided: build it, or reject it with its cost and a reason")))
+              (_ (list_push (.0 $0) (@s3 "demand " id " is neither built nor rejected"))))
+            place)))))
+; A demand whose programs pass is met, also when no counted program uses the form yet. Then it needs no line, so that the form can still go: its words have
+; decisions of their own.
+fn is_met(S)->B:(| (== $0 "met") (== $0 "unused"))
+; A wrong program that is accepted stops every release, whatever its record says.
+fn judge_broken([S] S)->[S]:
+  (let ((d (@parts $1 32))) (@also $0 (== (@nth d 1) "broken") (@s3 "demand " (@nth d 0) " is broken: a wrong program is no longer refused")))
+fn is_demand(S S)->B:(== (@nth (@parts $0 32) 0) $1)
+; a line of a record that fits nothing: another first word, or a demand that the list doesn't have
+fn judge_line([S] S [S])->[S]:
+  (let ((w (@parts $1 32)))
+    (case (@nth w 0)
+      ("demand" (@also $0 (== (list_len (filter $2 @is_demand (@nth w 1))) 0) (@s3 "the list has no demand " (@nth w 1) "")))
+      (("word" "test") $0)
+      (_ (list_push $0 (str_concat "not a decision: " $1)))))
+; the unused words that nobody has decided about with a reason
+fn judge_unused([S] S [S] [S])->[S]:
+  (let ((now (@decision $2 "word" $1)))
+    (@also $0 (& (!= (@nth (@decision $3 "word" $1) 2) "keep") (| (& (!= (@nth now 2) "keep") (!= (@nth now 2) "remove")) (! (@is_reason (@rest now 3))))) $1))
+fn say_unused([S] [S])->[S]:
+  (@also $0 (> (list_len $1) 0) (@s3 "no counted program uses these words, so each needs the line `word WORD keep REASON` or `word WORD remove REASON`: " (@join $1 " ") ""))
+fn judge_word([S] S [S])->[S]:(@also $0 (== (@nth (@decision $2 "word" $1) 2) "remove") (@s3 "the word " $1 " was to be removed by this release"))
+fn judge_new([S] S [S] B)->[S]:
+  (if $3 (@also $0 (!= (list_len (filter $2 @is_same $1)) 0) (@s3 "the word " $1 " is new, and no counted program uses it"))
+    (list_push $0 (@s3 "a release with repairs only can't add the word " $1 "")))
+fn is_same(S S)->B:(== $0 $1)
+fn judge_test([S] S [S])->[S]:(@also $0 (! (@is_reason (@rest (@decision $2 "test" $1) 2))) (@s3 "the test " $1 " is gone: say what became of its cases"))
+; What stands against a release. $0 its decisions, $1 those of earlier releases, $2 the list of demands, $3 more than repairs, $4 all words, $5 the unused
+; ones, $6 those that the last release didn't have, $7 the test files that are gone
+fn against([S] [S] [S] B [S] [S] [S] [S])->[S]:
+  (let ((lines (filter $0 @is_line)) (d (fold $2 (tup (fold $2 (list S) @judge_broken) 0) @judge_demand lines $1 $3)) (l (fold (@parts (@join (list S (@join lines "\n") (@join $1 "\n")) "\n") 10) (.0 d) @judge_if $2))
+        (w (if $3 (fold $4 (@say_unused l (fold $5 (list S) @judge_unused lines $1)) @judge_word $1) l)))
+    (fold $7 (fold $6 (@also w (< (list_len $2) 3) "the list has fewer than three demands") @judge_new $5 $3) @judge_test lines))
+fn judge_if([S] S [S])->[S]:(if (| (== $1 "") (@starts $1 ";")) $0 (@judge_line $0 $1 $2))
+fn LIST()->[S]:(list S "a met 9 One" "b open 8 Two" "c open 7 Three" "d open 6 Four" "e open 5 Five")
+fn none_of()->[S]:(list S)
+fn plain([S] [S] B)->[S]:(@against $0 $1 (@LIST) $2 (@none_of) (@none_of) (@none_of) (@none_of))
+test complete:(let ((why "costs more tokens than it saves"))
+  (do
+    (assert (== (@plain (list S "; remark" "demand a built" (@s3 "demand b rejected 8 " why "") (@s3 "demand c rejected 7 " why "")) (list S) true) (list S)))
+    (assert (== (@plain (list S (@s3 "demand b rejected 8 " why "") (@s3 "demand c rejected 7 " why "") (@s3 "demand d rejected 6 " why "")) (list S "demand a built") true) (list S)))
+    (assert (== (@plain (list S) (list S "demand a built") false) (list S)))))
+test undecided:(do
+  (assert (== (@plain (list S "demand a built") (list S) true)
+    (list S "demand b is number 2 of what is undecided: build it, or reject it with its cost and a reason" "demand c is number 3 of what is undecided: build it, or reject it with its cost and a reason")))
+  (assert (== (@plain (list S) (list S) false) (list S "demand a is met: add the line `demand a built`"))))
+test states:(let ((old (list S "demand a built" "demand b rejected 9 costs more tokens than it saves")))
+  (assert (== (@against (list S) old (list S "a unused 9 One" "b broken 9 Two" "c locked 2 Three" "d unused 1 Four") false (@none_of) (@none_of) (@none_of) (@none_of))
+    (list S "demand b is broken: a wrong program is no longer refused"))))
+test untrue:(let ((old (list S "demand a built" "demand b rejected 8 costs more tokens than it saves" "demand c rejected 7 costs more tokens than it saves" "demand d rejected 6 costs more tokens than it saves")))
+  (do
+    (assert (== (@plain (list S "demand e built") old true) (list S "demand e is called built, and its program says that it isn't met")))
+    (assert (== (@plain (list S "demand e rejected 5 no") old true) (list S "demand e is rejected without a reason, or it is met")))
+    (assert (== (@plain (list S "demand e rejected 4 costs more tokens than it saves") old true) (list S "demand e costs 5, and the rejection names another")))
+    (assert (== (@plain (list S "demand x built" "dmand e built") (list_push old "demand e built") false)
+      (list S "demand e was built in an earlier release and is no longer met" "the list has no demand x" "not a decision: dmand e built")))))
+test comes_back:(assert (== (@plain (list S) (list S "demand a built" "demand b rejected 7 costs more tokens than it saves" "demand c built") true)
+  (list S "demand b is number 1 of what is undecided: build it, or reject it with its cost and a reason" "demand c was built in an earlier release and is no longer met"
+    "demand d is number 2 of what is undecided: build it, or reject it with its cost and a reason" "demand e is number 3 of what is undecided: build it, or reject it with its cost and a reason")))
+fn with_words([S] [S] B)->[S]:
+  (@against $0 $1 (list S "a met 9 One" "b met 8 Two" "c met 7 Three") $2 (list S "fold" "old" "odd") (list S "odd") (list S "odd") (list S "tests/x.py"))
+test words_and_tests:(let ((old (list S "demand a built" "demand b built" "demand c built" "word old remove nobody has asked for it since")))
+  (do
+    (assert (== (@with_words (list S) old true) (list S "no counted program uses these words, so each needs the line `word WORD keep REASON` or `word WORD remove REASON`: odd" "the word old was to be removed by this release"
+      "the word odd is new, and no counted program uses it" "the test tests/x.py is gone: say what became of its cases")))
+    (assert (== (@with_words (list S "test tests/x.py its cases moved to tests/y.py") old false) (list S "a release with repairs only can't add the word odd")))))
+; everything about the release $0 after the commit $1, whose list of demands is in the file $2: the lines for its notes, or what stands against it
+fn release(S S S)->R<S,S> eff(net fs.read):
+  (let ((list_b (try (@demands $2))) (v0 (@version $1)?) (v (@version "HEAD")?)
+        (tree (@sh "git diff --quiet HEAD || echo 'the working tree is not what was committed'; git merge-base --is-ancestor \"$0\" HEAD || echo 'the last release is not part of HEAD'; git diff --quiet --diff-filter=MD \"$0\" HEAD -- 'evolution/releases/[0-9]*' || echo 'a record of an earlier release has changed'; echo" $1)?)
+        (r (@sh "git show \"HEAD:evolution/releases/$0.txt\" 2>/dev/null; echo" $0)?)
+        (o (@sh "git ls-tree -r --format='%(objectname) %(path)' HEAD evolution/releases/ | grep ' evolution/releases/[0-9]' | grep -vF \" evolution/releases/$0.txt\" | sort -k 2 -V | cut -c 1-40 | git cat-file --batch='; %(objectname)'; echo" $0)?)
+        (g (@sh "git diff --name-only --no-renames --diff-filter=D \"$0\" HEAD -- tests bench/complex/short/tests; echo" $1)?)
+        (w (@words "HEAD")?) (w0 (@words $1)?) (free (@unused w (@counted "HEAD" w)?)) (n (@numbers $1 "HEAD")?)
+        (more (!= (@line_of v) (@line_of v0))) (mine (filter (@lines (@txt r)) @is_line))
+        (bad (fold (@against mine (filter (@lines (@txt o)) @is_line) list_b more (@short_names w) free (filter (@short_names w) @is_new w0) (@lines (@txt g))) (@lines (@txt tree)) @keep)))
+    (if (!= v $0) (err (@s5 "the command calls itself " v ", not " $0 ""))
+      (if (== v v0) (err (@s3 "the last release was already " v0 ""))
+        (if (> (list_len bad) 0) (err (@join bad "\n")) (ok (str_concat n (fold mine "" @note_line)))))))
+; 2.3 of 2.3.1: a release with more than repairs in it has another one than the last
+fn line_of(S)->S:(let ((p (@parts $0 46))) (@s3 (@nth p 0) "." (@nth p 1)))
+fn keep([S] S)->[S]:(list_push $0 $1)
+fn is_short(S)->B:(== (@meant $0) $0)
+fn short_names({S I})->[S]:(filter (map_keys $0) @is_short)
+fn is_new(S {S I})->B:(! (@has $1 $0))
+; The words that stay are in the record. The notes would only get longer by them.
+fn note_line(S S)->S:(str_concat $0 (@note (@parts $1 32)))
+fn note([S])->S:
+  (let ((name (@nth $0 1)))
+    (case (@nth $0 0)
+      ("word" (if (== (@nth $0 2) "keep") "" (@s5 "- The word `" name "` goes: " (@rest $0 3) ".\n")))
+      ("test" (@s5 "- The test `" name "` went: " (@rest $0 2) ".\n"))
+      (_ (if (== (@nth $0 2) "built") (@s3 "- Built: demand `" name "`.\n") (@s5 "- Rejected: demand `" name (@s3 "` at a cost of " (@nth $0 3) ": ") (@rest $0 4) ".\n")))))
+test notes:(assert (== (fold (list S "demand a built" "demand b rejected 8 costs too much" "word c keep used" "word d remove nobody uses it" "test e.py moved") "" @note_line)
+  "- Built: demand `a`.\n- Rejected: demand `b` at a cost of 8: costs too much.\n- The word `d` goes: nobody uses it.\n- The test `e.py` went: moved.\n"))
+fn version(S)->R<S,S> eff(net):(let ((b (@show $0 "toolchain/driver.bfc")?)) (ok (@nth (@quoted (@body b "fn VERSION()")) 0)))
+fn demands(S)->(+ S [S]) eff(fs.read):(match (fs_read $0) ((_) (err (str_concat "cannot read the list of demands: " $0))) ((b) (ok (+ S [S]) (@lines (@txt b)))))
+fn answer([S])->R<S,S> eff(net fs.read):
+  (case (@nth $0 1)
+    ("numbers" (@numbers (@nth $0 2) (if (== (@nth $0 3) "") "HEAD" (@nth $0 3))))
+    ("release" (@release (@nth $0 2) (@nth $0 3) (@nth $0 4)))
+    (_ (err "steer numbers LAST [NEW], or steer release VERSION LAST DEMANDS.txt")))

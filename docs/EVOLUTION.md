@@ -2,7 +2,7 @@
 
 ## 1. Overview
 
-BAIFAI collects usage evidence, scores competing strains and proposes combinations of compatible extensions. The signed population controls selection. The workflows run checks and simulations in their checkouts. A durable population change still requires persisting a reviewed manifest.
+BAIFAI collects usage evidence, scores competing strains and proposes combinations of compatible extensions. The signed population controls selection. The workflows run checks and simulations in their checkouts. Scoring and recombination start by hand only, because nobody has filed a receipt so far. A durable population change still requires persisting a reviewed manifest.
 
 1. **Cryptographically Verified Strain Selection (`baifai sync`):**
    - `evolution/population.json` (`schemas/population.schema.json`) is a **hash-chained, RFC 8032 Ed25519-signed ledger** (`prev_manifest_sha256` -> `manifest_sha256` + `signatures` verified against `trusted_root_pubkeys` and optional `--trusted-pubkey` CLI trust anchors).
@@ -96,15 +96,73 @@ GitHub Actions (`.github/workflows/quarantine.yml`) runs `baifai evolve quaranti
 
 It also compares the compiler with the pin in `evolution/meta_manifest.json`. It reads every file and folder below `--root` except `.git` and, at the top, `target`, `.claude` and `codeLibrary`, and one that it cannot read is `E_IO`. The first fault ends the audit. `python3 tests/quarantine.py BAIFAI COMPILER.bf` plants faults in a copy of the repository, one at a time, and is part of `make cli-check`.
 
+## What gets built
+
+Until the end of 2026 every piece of work had to propose something for the language. Proposals were built on the day they were written or hardly ever, and nobody could say which one was needed most. Four things replace that.
+
+1. **One list of demands.** [DEMANDS.md](../evolution/DEMANDS.md) has each need of the language once, with what it has cost in attempts and a state that its own small programs show. [How to use it](#the-list-of-demands) is below. Add to it when the language got in the way, and to an existing demand first. Work in which nothing got in the way adds nothing.
+2. **A way out for each demand.** Every release with more than repairs in it decides about the first three demands that no earlier release has decided. It builds them, or it rejects them with a reason. A rejected demand comes back by itself when its cost has grown. One that was built has to stay met in all later releases, and a `broken` one stops every release.
+3. **Numbers that steer.** Every release says how many of the program versions refused in the [recorded trial](../tests/refusals.txt) are still refused, which words of the language no counted program uses, and which part of the project the new lines went to. `make release-numbers LAST=COMMIT` shows the same at any time. If most lines went to a part that the first demands don't name, the next work is somewhere else.
+4. **Words earn their place.** A new word of the language needs a program that uses it. A word that none uses is kept with a reason or removed. The count covers the programs of this repository and of the [library](https://github.com/tommac/baifai-library) at the commit that the website names, without tests, examples and measurements. Programs elsewhere may use a word too, so the count asks a question and decides nothing. Ask it before you remove one.
+
+[evolution/steer.bfc](../evolution/steer.bfc) checks this before a release. The [release job](../.github/workflows/release.yml) runs it and puts what it prints into the notes. By hand:
+
+```sh
+make release-check VERSION=2.4.0 LAST=COMMIT
+```
+
+`LAST` is the commit of the newest release on GitHub. The decisions are in `evolution/releases/VERSION.txt`, one on each line:
+
+| Line | Meaning |
+|---|---|
+| `demand NAME built` | The programs of this demand pass. |
+| `demand NAME rejected COST REASON` | It isn't built. `COST` is its cost in the list on that day. |
+| `word WORD keep REASON` | No counted program uses it, and it stays. This holds for later releases too. |
+| `word WORD remove REASON` | It is gone by the next release that isn't a repair. |
+| `test PATH REASON` | A test file that this release no longer has, and what became of its cases. |
+| `; REMARK` | Nothing is decided. |
+
+Collect decisions in `evolution/releases/next.txt`. They count once the file is renamed to the version, and a record of a published release is never changed. A repair release decides about no demand that is still open, adds no word and needs a record only if it met a demand or lost a test file. It may still not lose what an earlier release had built.
+
+A fault came back in 2.3.0 because the only test of its repair was in a file that went with the Rust program. That is why each deleted test file needs a line.
+
+### When two provers disagree
+
+[tests/engines.py](../tests/engines.py) compares the prover with that of 2.2.0, which no longer changes. When the two refuse different functions, one of them is incomplete or the other is wrong, and the comparison alone can't say which. Settle each case with evidence for all inputs: a refutation, or a proof by a third checker that shares no code with either. Never cut back a true proof to make the two agree, and never accept a new one because sampling found nothing against it. Until a case is settled, the gate stays red.
+
 ## Iteration feedback
 
-Every iteration contributes an observation, a BAIFAI language proposal and an acceptance test to [the local ledger](../evolution/ITERATIONS.md), as a file of its own in [evolution/ledger](../evolution/ledger): the same table with one row. Use the build to verify implemented features. Preserve queued requests and failures. A local test or build report carries no population vote.
+[The ledger](../evolution/ITERATIONS.md) keeps what was observed, proposed and measured, each new entry as a file of its own in [evolution/ledger](../evolution/ledger): the same table with one row. An entry is the evidence behind a demand or a decision, and says which. Use the build to verify implemented features. Preserve queued requests and failures. A local test or build report carries no population vote.
 
 Code-library optimization notes also require an explicit route. [The code-library feedback registry](../evolution/code_library_feedback.json) maps every catalog note to a current-language best practice or a named ledger proposal and records each proposal's evidence, acceptance test and implementation status. `evolution/check_code_library_feedback.py --self-test` rejects unmapped notes, duplicate routes, missing acceptance tests and missing ledger rows and checks escaped-pipe parsing; normal build reconciliation runs the same positive and negative checks. The registry and its report are unsigned and do not change the signed population.
 
 The [OS iteration ledger](../evolution/OS_ITERATIONS.md) accompanies the [OS proposals](../evolution/os_feedback.json). Every rebuild writes `target/baifai/features/report.json`. The `optional_profile` section records actual guest-linked prelude and wire tests and the proof and sampling checks on the guest-built ray tracer. Stable builds preserve the signed champion's own gene set. Missing pins, rejected receipts, a changed historical backlog, unsupported new genes or failing feature tests stop the build.
 
 `make os` additionally initializes a separate stable session in `target/os/`, records the guest compilation there, and uses `evolve report` and `evolve cluster` to produce a local draft and backlog. The receipt uses the normal replay settings. `proof.json` records strict totality separately. The draft's projected instruction counts are estimates and confer no promotion authority.
+
+### The list of demands
+
+[DEMANDS.md](../evolution/DEMANDS.md) says what the language is asked for and what to build next. Every row of the ledger belongs to one demand, and every demand is a file in [evolution/demands](../evolution/demands): the small programs that have to pass once it is met, the wrong ones that have to stay refused, its rows, and measures that count what it would have touched. [demands.bfc](../evolution/demands.bfc) describes the format, runs the programs and works out every state, so nobody writes "implemented" by hand:
+
+| State | Meaning |
+|---|---|
+| `met` | All its programs pass. |
+| `partly` | Some do. |
+| `open` | None does. |
+| `broken` | A wrong program is no longer refused. This comes before everything else and fails the rebuild. |
+| `locked` | Its programs pass only with a gene. Open it to everybody, or remove it. |
+| `unused` | They pass, but no counted program uses the form. Say why it stays, or remove it. |
+| `rejected` | A release has decided against it, with a line `demand NAME rejected COST REASON` in `evolution/releases/VERSION.txt`. It comes back by itself when its cost has grown. |
+
+The list is sorted by cost in attempts.
+
+- **The language got in your way:** add a ledger entry with the line `Demand: NAME`, and run `make demands`. If several attempts failed for want of it, say how many: `Demand: NAME 13`.
+- **No demand asks for it:** add a file. Write its programs first: one that fails today only because the feature is missing, and one that must never pass.
+- **You build a demand:** run `make demand NAME=...` until it passes, then `make demands`. A program shows one way to write it. If you build another, change the program with it, and check that it fails with the command from before.
+- **A demand is `broken`:** find an input on which the accepted program goes wrong. Then it is a false proof or a lost guard, and its repair comes first. Never make the command weaker for a program without such an input: it was never wrong, so put a wrong one in its place.
+- **You change a measure, or new trials have run:** `make demands-count` counts again in about ten minutes.
+
+`make rebuild` runs every program and refuses a list that doesn't say what they did.
 
 ## Mandatory promotion gate
 

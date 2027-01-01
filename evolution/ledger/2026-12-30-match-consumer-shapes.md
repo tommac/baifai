@@ -1,3 +1,5 @@
+Demand: short-form-with-types
+
 | Iteration | Evidence | Recommendation and test | Status |
 |---|---|---|---|
 | Keep matching offsets private to their consumers | Tracking capture positions repaired all 30 focused comparisons but changed the representation consumed by typed programs. The full gate rejected dense4 and groups_ends during compilation. Giving the interpreter its own offset projection and keeping the typed outer span restored all 14 and 25 written assertions in guest a6ba0c7ca77e. The separate 15 and 30 interpreter checks passed again. | Give generated callers a typed dependency on a library export's result shape. On a mismatched tuple or list, reject at the binding before assembling a consumer and name the caller, expected shape and supplied shape. Require both these typed fixtures, every interpreter case and a planted wrong shape to exercise the boundary. Compare the cost of the first actionable diagnostic against lowering the whole program. | Guest implementation separates the consumers. Compiler support proposed, unsigned. No signed changes. |

@@ -13,7 +13,10 @@ jobs:
     # One Mac makes the downloads for both systems.
     runs-on: macos-15
     steps:
+      # all commits, because the check of the decisions compares this one with the last release
       - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
       # Use the same Python as the promotion gate for the pinned tokenizer.
       - uses: actions/setup-python@v5
         with:
@@ -21,6 +24,22 @@ jobs:
       - run: make start
       - run: python -m venv target/bench-env && target/bench-env/bin/python -m pip install -r bench/requirements.txt
       - run: make rebuild
+      # No release without its decisions: docs/EVOLUTION.md, "What gets built". What it prints goes into the notes.
+      - name: Check what this release decides
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          git clone -q https://github.com/tommac/baifai-library.git "$RUNNER_TEMP/baifai-library"
+          make target/cli/2/steer target/cli/2/demands
+          tag=$(gh api "repos/$GITHUB_REPOSITORY/releases/latest" --jq .tag_name)
+          version=$(sed -n 's/^fn VERSION()->S:"\(.*\)"$/\1/p' toolchain/driver.bfc)
+          BAIFAI_LIBRARY_REPO="$RUNNER_TEMP/baifai-library" make -s release-check VERSION="$version" LAST="$(git rev-parse "$tag^{commit}")" > target/decided.md || { cat target/decided.md; exit 1; }
+          cat target/decided.md
+      - uses: actions/upload-artifact@v4
+        with:
+          name: decided
+          path: target/decided.md
+          if-no-files-found: error
       - run: make download download-check
       - run: make download download-check SYSTEM=Linux-x86_64
       - uses: actions/upload-artifact@v4
@@ -52,6 +71,10 @@ jobs:
         with:
           name: replay
           path: replay
+      - uses: actions/download-artifact@v4
+        with:
+          name: decided
+          path: decided
       - run: chmod 755 replay/transcript && python3 -B tests/download.py --part replay/transcript files/*.tar.gz
       - run: cd files && test "$(ls | wc -l)" -eq 2 && sha256sum *.tar.gz > SHA256SUMS && cat SHA256SUMS
       - uses: actions/attest-build-provenance@v2
@@ -62,5 +85,5 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           version=$(sed -n 's/^fn VERSION()->S:"\(.*\)"$/\1/p' toolchain/driver.bfc)
-          gh release create "v$version" files/* --draft --target "$GITHUB_SHA" --title "BAIFAI $version" \
-            --notes-file native/download/RELEASE.md
+          { cat native/download/RELEASE.md; printf '\n**How the language moved**\n\n'; cat decided/decided.md; } > notes.md
+          gh release create "v$version" files/* --draft --target "$GITHUB_SHA" --title "BAIFAI $version" --notes-file notes.md

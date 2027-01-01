@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
 """Does `evolve quarantine` notice what it says it checks, and do `evolve score`, `recombine` and `status` refuse a population that was tampered with?
+And do `evolve score` and `cluster` count zero in a folder without receipts, instead of stopping, and still refuse a folder that doesn't exist?
 
     python3 tests/quarantine.py BAIFAI COMPILER.bf [--only TEXT]
 
@@ -183,6 +184,27 @@ def main():
                 bad = got != want
                 wrong += bad
                 print("WRONG" if bad else "ok   ", f"{command}, {name}: {got}, expected {want}", flush=True)
+        # A week without receipts leaves an empty folder. 2.3.0 stopped there, so the weekly job would have failed because nothing had happened.
+        for command, part, nothing in (("score", "valid_receipts_processed", 0), ("cluster", "clusters", [])):
+            for folder, files in (("empty", ()), ("other files", ("note.txt",)), ("missing", None)):
+                if args.only not in f"{command}, {folder}":
+                    continue
+                done += 1
+                place = work / "receipts"
+                if files is not None:
+                    place.mkdir()
+                    for file in files: (place / file).write_text("no receipt\n")
+                code, out, err, _ = zero.run([str(args.baifai.resolve()), "evolve", command, "--receipts", str(place), "--json", *(["--out", str(work / "made.json")] if command == "score" else [])], 120, cwd=clean, env=env)
+                shutil.rmtree(place, ignore_errors=True)
+                try:
+                    reply = json.loads(out)
+                except ValueError:
+                    reply = {"diagnostics": [{"code": repr((out + err)[:200])}]}
+                got = (code, [d["code"] for d in reply.get("diagnostics", [])], reply.get(part))
+                want = (1, ["E_IO"], None) if files is None else (0, [], nothing)
+                bad = got != want
+                wrong += bad
+                print("WRONG" if bad else "ok   ", f"{command}, {folder}: {got}, expected {want}", flush=True)
     print(f"{done} cases, {wrong} wrong")
     return 1 if wrong or not done else 0
 

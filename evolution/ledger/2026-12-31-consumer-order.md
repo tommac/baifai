@@ -1,3 +1,5 @@
+Demand: short-form-with-types
+
 | Iteration | Evidence | Recommendation and test | Status |
 |---|---|---|---|
 | Credit only complete evidence | Guest `aef63b246141e202a4dd9630698ee011c813b2fd765fa0847000c5b953c41275` refuses both sides of the 42-write pair before testing or writing. On 72 other distinct inputs it accepted no wrong answer, accepted 12 correct typed assertions and conservatively refused 24. Both typed commands agreed. Ordinary execution matched all 72. All 700 records matched, including the 371 typed decisions. | Retain an explicit traced value for each cursor and shared reference. Measure the total cost per correct edit including conservative refusals. Require the 42-write alternative to fail in check and compile, preserve the source and leave no image. Test cycles and work-list exhaustion separately. | Unsigned. The checks are finite. |

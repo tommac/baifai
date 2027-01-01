@@ -1,3 +1,5 @@
+Demand: builds-as-programs
+
 | Iteration | Evidence | Recommendation and test | Status |
 |---|---|---|---|
 | Check a provisional guest while rebuilding it | A hosted Linux job reached 20 minutes after the first drivers and final stages agreed. An isolated Mac trial of the earlier executable initially failed because the checker also imports gate and the website builder. With all three sources and matching binaries, 300 programs, 13,045 calls and 3,002 traps gave zero disagreements. A cold command comparison preserved 104 commands and all 38 original self-builds. The pinned path adds one. | Let a typed task request a closed set of executable dependencies including imports. Bind a provisional test to the tool, exact inputs, seed tree and final byte comparisons. One witness cannot spend or publish the result. Refuse missing imports, wrong roots, substituted stage bytes, old workspace, incomplete execution or a failed final comparison. Retest on a cold hosted checkout with JS, C and Go and report CPU time as well as elapsed time. | Unsigned. Test harness trial only. No hosted speed claim for this schedule. No population decision. |

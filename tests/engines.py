@@ -1316,17 +1316,23 @@ def late_permission():
     global reply
     kept, fns = reply, functions(Acts("485e6d47b2/66").calls); empty = {"code": "E_RESOURCE", "message": "memory exceeded 8192 MiB"}
     def late(): raise Wrong("release build-total: no end after 20 seconds")
+    # The third number chooses the permissions: with 17 none is missing. The fourth is how many seconds ours takes.
     cases = ((RUST, {"success": False, "diagnostics": [empty]}, True), (RUST, late, True), (FREE, {"success": False, "diagnostics": [empty]}, False), (FREE, late, False),
+             (FREE, {"success": False, "diagnostics": [empty]}, False, 17), (RUST, {"success": False, "diagnostics": [empty]}, True, 17), (RUST, late, True, 0, 600),
              (RUST, {"success": True, "diagnostics": []}, False), (RUST, {"success": True, "diagnostics": [empty]}, False),
              (RUST, {"success": False, "diagnostics": [empty, {"code": "E_TOTAL_UNPROVEN", "message": ""}]}, False))
-    for command, answer, counted in cases:
+    now = time.monotonic
+    for command, answer, counted, *more in cases:
+        chosen, spent = [*more, 0, 0][:2]
         def reply(c, *args, here, seconds=60):
-            if c != command or args[0] != "build-total": return kept(c, *args, here=here, seconds=seconds)
-            return answer() if callable(answer) else answer
+            if c == command and args[0] == "build-total": return answer() if callable(answer) else answer
+            said = kept(c, *args, here=here, seconds=seconds)
+            if args[0] == "build-total": time.monotonic = lambda: now() + spent
+            return said
         with tempfile.TemporaryDirectory(prefix="late-permission-") as d:
-            try: found = (permitted(fns, pathlib.Path(d), random.Random(0)) or {}).get("proofs without an end") == 1
+            try: found = (permitted(fns, pathlib.Path(d), random.Random(chosen)) or {}).get("proofs without an end") == 1
             except Wrong: found = False
-            finally: reply = kept
+            finally: reply, time.monotonic = kept, now
         if found != counted: raise RuntimeError(f"{command.parent.name} says {'nothing in time' if callable(answer) else answer}: that is {'counted' if found else 'not counted'}")
 
 
@@ -1368,13 +1374,14 @@ def permitted(fns, here, r):
     # programs (485e6d47b2/66 and /122): these are counted as proofs without an end. Whatever else it says is compared.
     deadline = time.monotonic() + 600
     for c in (FREE, RUST):
-        left = int(deadline - time.monotonic())
-        if left <= 0: raise Wrong("permission comparison did not finish within 600 seconds")
+        left = max(1, int(deadline - time.monotonic()))   # ours comes first and may use it all
         try: said = reply(c, "build-total", "g.bfc", "g2.bf", *(f"--guard={e}={i}" for e, i in sorted(guards)), here=here, seconds=left)
         except Wrong as slow:
             if c == RUST and re.search(r"build-total: no end after \d+ seconds$", str(slow)): return collections.Counter({"proofs without an end": 1})
             raise
-        if c == RUST and said["success"] is False and [d["code"] for d in said["diagnostics"]] == ["E_RESOURCE"]: return collections.Counter({"proofs without an end": 1})
+        if said["success"] is False and [d["code"] for d in said["diagnostics"]] == ["E_RESOURCE"]:   # not an answer, also where nothing is to be refused
+            if c == RUST: return collections.Counter({"proofs without an end": 1})
+            raise Wrong(f"{c.parent.name}: no answer about permissions: {said['diagnostics'][0]['message']}")
         got = {(re.search(r"performs ([a-z.]+),", d["message"])[1], d["node_id"]) for d in said["diagnostics"] if d["code"] == "E_EFFECT_UNGUARDED"}
         if got != wanted: raise Wrong(f"{c.parent.name}: under {sorted(guards)} refused are {sorted(got)} and not {sorted(wanted)}")
         if said["success"] and {(g["effect"], g["node_id"]) for g in said.get("guarded", [])} != does & guards: raise Wrong(f"{c.parent.name}: under {sorted(guards)} it names as permitted {said.get('guarded')} and not {sorted(does & guards)}")

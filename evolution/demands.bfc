@@ -1,0 +1,555 @@
+!bf2 demands
+; What agents ask of BAIFAI, each demand once. A file evolution/demands/NAME.txt says what is asked, which rows of the record ask for it, how to count what it
+; would have touched, and holds small programs that show whether it is met. This program runs them, so that no state is written by hand:
+;   demands write          runs every small program and writes evolution/DEMANDS.md
+;   demands check          the same, but compares the list with the one that is there
+;   demands list           the same, but prints a line for each demand, in the same order: NAME STATE COST TITLE, with a state of one word
+;   demands run NAME...    runs the programs of some demands and shows what those that fail have answered
+;   demands count LIBRARY  counts again what each demand would have touched: evolution/demands/counts.tsv. LIBRARY is a checkout of the code library.
+; It runs in the checkout. The tools are those that make builds, unless BAIFAI, BAIFAI_BACKEND, BAIFAI_RUNTIME and
+; BAIFAI_COMPILER name others.
+;
+; Line 1 of a demand is what is asked, as a fact that will be true. Then come, in any order:
+;   area WORD          language, proof, reply, tool, machine, short, or none for rows that ask nothing of the language
+;   rows N...          lines of evolution/ITERATIONS.md;  entry NAME: a file of evolution/ledger. A newer entry names its demand itself: "Demand: NAME",
+;                      or "Demand: NAME ATTEMPTS" if it has seen more than one attempt fail for want of it
+;   seen TEXT          counts the refused versions in bench/replies whose reply holds TEXT, also behind closing brackets that close nothing
+;                      (a proof of more than twelve seconds replies "the proof ran out of time")
+;   shape PATTERN      counts places in programs: _ is anything, ?x the same thing each time, ... the rest of a list. body PATTERN: only as a whole body
+;   calls-itself, steps-once, named PART..., uses WORD...   functions that call themselves, steps used once, functions named so, words used
+;   gene NAME          the form works behind this gene, so that it is locked;  advice TEXT: open it to everybody, or remove it
+; Then the small programs, "want VERB TEXT ; REMARK" for what has to come true and "keep VERB TEXT ; REMARK" for what may never change. The verb is proven or
+; runs (it ends with 0), refused (it ends with another number and says TEXT) or says (it says TEXT). The lines behind it are the file a.bfc, "--- NAME" starts
+; another file and "$ SCRIPT" is a line for the shell, where $B is the command, $N the backend, $R its runtime, `a FILE` assembles to x.bf and `t FILE` builds
+; x.bf with all proofs. Without a script it is `t a.bfc --full --json`. A program gets ten seconds of processor time.
+; A "want" shows one way to write it. Whoever builds another way changes the program too, and it has to fail with the command from before.
+;
+; A release can decide against a demand: the line "demand NAME rejected COST REASON" in evolution/releases/VERSION.txt. It comes back when its cost has grown.
+
+type FW = (* S Bytes)
+type Out = (* I [FW] Bytes Bytes)
+type JNode = (* I B I S [I] {S I})
+; a file and its text
+type Part = (* S S)
+; a small program: want or keep, its verb, the text it looks for, a remark, its files, its script
+type Prog = (* S S S S [Part] S)
+; a demand: its name, what is asked, the lines of its head, its programs
+type Demand = (* S S [S] [Prog])
+; a program to run: the number of its demand, the options for a locked form, the program
+type Job = (* I S Prog)
+; what came of a demand's programs: wanted, of these met, kept ones that failed, wanted ones that the gene meets
+type Tally = (* I I I I)
+; what was counted: versions refused to Opus, Sonnet and Haiku, in how many runs, programs, places, and the measures that counted them
+type Count = (* I I I I I I S)
+; the record: the lines of its rows, its entries with what stands behind "Demand: " in each, or ""
+type Record = (* [I] [Part])
+; what is known of the demands by name: what was counted, rows, attempts that the rows have seen, the last decision of a release
+type Facts = (* {S Count} {S I} {S I} {S S})
+
+; ---- text ----
+fn num(I)->S:(i64_to_str $0)
+fn byte(Bytes I)->I:(match (byte_at $0 $1) ((_) -1) ((c) c))
+; where $1 first stands in $0 from $2 on, or -1
+fn find(Bytes Bytes I)->I ? (>= $2 0) ~ (ssub (bytes_len $0) $2):
+  (if (>= $2 (bytes_len $0)) -1
+    (if (== (bytes_slice $0 $2 (sadd $2 (bytes_len $1))) (some O<Bytes> $1)) $2 (@find $0 $1 (+ $2 1))))
+fn holds(S S)->B:(>= (@find (str_to_bytes $0) (str_to_bytes $1) 0) 0)
+; what stands before the first $1 in $0, and what behind it
+fn halves(S S)->(* S S):
+  (let ((b (str_to_bytes $0)) (i (@find b (str_to_bytes $1) 0)))
+    (if (< i 0) (tup $0 "") (tup (@cut b 0 i) (@cut b (sadd i (str_len $1)) (bytes_len b)))))
+fn ends(S S)->B:(let ((b (str_to_bytes $0)) (n (bytes_len b))) (== (@cut b (ssub n (str_len $1)) n) $1))
+; at most $1 bytes of $0
+fn short(S I)->S ~ (clamp $1 0 1000000):
+  (if (<= (str_len $0) $1) $0 (match (str_slice $0 0 $1) ((_) (if (<= $1 0) "" (@short $0 (ssub $1 1)))) ((s) (str_concat s "...\n"))))
+fn digit(O<I> I)->O<I>:(let ((n $0?)) (if (& (>= $1 48) (<= $1 57)) (some (sadd (smul n 10) (ssub $1 48))) none))
+fn number(S)->I:(if (== $0 "") -1 (match (fold (str_to_bytes $0) (some O<I> 0) @digit) ((_) -1) ((n) n)))
+fn add_word([S] S)->[S]:(if (== $1 "") $0 (list_push $0 $1))
+fn add_words([S] S)->[S]:(fold (@str_split_char $1 32) $0 @add_word)
+fn join_step(S S S)->S:(if (== $0 "") $1 (@s3 $0 $2 $1))
+fn join([S] S)->S:(fold $0 "" @join_step $1)
+fn among(B S S)->B:(| $0 (== $1 $2))
+fn member([S] S)->B:(fold $0 false @among $1)
+fn tell([S] B S)->[S]:(if $1 $0 (list_push $0 $2))
+
+; ---- reading the demands ----
+fn told_step([S] S S)->[S]:(match (@after $2 $1) ((_) $0) ((s) (list_push $0 s)))
+; what stands behind the word $1 in the lines of the head $0 that start with it
+fn told([S] S)->[S]:(fold $0 (list S) @told_step (str_concat $1 " "))
+fn told_words([S] S)->[S]:(fold (@told $0 $1) (list S) @add_words)
+fn is_measure(S)->B:(case (.0 (@halves $0 " ")) (("seen" "shape" "body" "calls-itself" "steps-once" "named" "uses") true) (_ false))
+fn measures(Demand)->S:(@join (filter (.2 $0) @is_measure) " | ")
+fn is_unknown(S)->B:(case (.0 (@halves $0 " ")) (("area" "rows" "entry" "gene" "advice" ";") false) (_ (! (@is_measure $0))))
+; the program that a line like "want says TEXT ; REMARK" opens
+fn opening(S)->(+ () Prog):
+  (let ((a (@halves $0 " ")) (b (@halves (.1 a) " ")) (c (@halves (str_concat " " (.1 b)) " ; ")) (t (str_to_bytes (.0 c))))
+    (if (& (case (.0 a) (("want" "keep") true) (_ false)) (case (.0 b) (("proven" "runs" "refused" "says") true) (_ false)))
+      (some (+ () Prog) (tup (.0 a) (.0 b) (@cut t 1 (bytes_len t)) (.1 c) (list Part) "")) (none (+ () Prog))))
+; $0 with $1 in place of its last element
+fn with_last(['0] '0)->['0]:(match (list_set $0 (ssub (list_len $0) 1) $1) ((_) $0) ((l) l))
+fn with_files(Prog [Part])->Prog:(tup (.0 $0) (.1 $0) (.2 $0) (.3 $0) $1 (.5 $0))
+fn with_line(Prog S)->Prog:
+  (let ((f (if (== (list_len (.4 $0)) 0) (list Part (tup "a.bfc" "")) (.4 $0))) (p (get_or f (ssub (list_len f) 1) (tup "" ""))))
+    (match (@after "$ " $1)
+      ((_) (match (@after "--- " $1)
+        ((_) (@with_files $0 (@with_last f (tup (.0 p) (@s3 (.1 p) $1 "\n")))))
+        ((n) (@with_files $0 (list_push (.4 $0) (tup n ""))))))
+      ((s) (tup (.0 $0) (.1 $0) (.2 $0) (.3 $0) (.4 $0) (@s3 (.5 $0) s "\n")))))
+fn put(Demand S)->Demand:
+  (if (== (.1 $0) "") (tup (.0 $0) $1 (.2 $0) (.3 $0))
+    (match (@opening $1)
+      ((_)
+        (match (list_get (.3 $0) (ssub (list_len (.3 $0)) 1))
+          ((_) (tup (.0 $0) (.1 $0) (@add_word (.2 $0) $1) (.3 $0)))
+          ((p) (tup (.0 $0) (.1 $0) (.2 $0) (@with_last (.3 $0) (@with_line p $1))))))
+      ((p) (tup (.0 $0) (.1 $0) (.2 $0) (list_push (.3 $0) p)))))
+; the name of the file $0 without its folders and its ending
+fn base(S)->S:(let ((p (@str_split_char $0 47))) (.0 (@halves (get_or p (ssub (list_len p) 1) "") ".")))
+fn step([Demand] S)->[Demand]:
+  (match (@after "=== " $1)
+    ((_) (match (list_get $0 (ssub (list_len $0) 1)) ((_) $0) ((d) (@with_last $0 (@put d $1)))))
+    ((path) (list_push $0 (tup (@base path) "" (list S) (list Prog)))))
+; the demands in the text $0, where "=== PATH" stands before the text of each file
+fn demands(S)->[Demand]:(fold (@lines $0) (list Demand) @step)
+
+; ---- running the programs ----
+fn gene_option(S S)->S:(@s3 $0 "--gene " (str_concat $1 " "))
+fn options(Demand)->S:(let ((g (@told_words (.2 $0) "gene"))) (if (== (list_len g) 0) "" (str_concat (fold g "" @gene_option) "--genes-dir $G")))
+fn add_job([Job] Prog I S)->[Job]:
+  (let ((l (list_push $0 (tup $2 "" $1)))) (if (| (== $3 "") (== (.0 $1) "keep")) l (list_push l (tup $2 $3 $1))))
+fn add_jobs([Job] I Demand)->[Job]:(fold (.3 $2) $0 @add_job $1 (@options $2))
+fn jobs([Demand])->[Job]:(foldi $0 (list Job) @add_jobs)
+; what the shell does for a job: the answer goes to the file $O, with the exit code in its last line
+fn script(Job)->S:
+  (@s5 "ulimit -t 10\nX=\"" (.1 $0) "\"\na() { \"$B\" assemble \"$@\" x.bf $X; }\nt() { \"$B\" build-total \"$@\" x.bf $X; }\n( "
+    (if (== (.5 (.2 $0)) "") "t a.bfc --full --json\n" (.5 (.2 $0))) ") >\"$O\" 2>&1 </dev/null\necho \"[$?]\" >>\"$O\"\n")
+fn store([Part] I S)->B eff(fs.write) ~ (clamp (ssub (list_len $0) $1) 0 1000000):
+  (match (list_get $0 $1) ((_) true)
+    ((f) (match (fs_write (str_concat $2 (.0 f)) (str_to_bytes (.1 f)) true) ((_) false) ((ok) (if ok (@store $0 (sadd $1 1) $2) false)))))
+fn prepare([Job] I S)->B eff(fs.write) ~ (clamp (ssub (list_len $0) $1) 0 1000000):
+  (match (list_get $0 $1) ((_) true)
+    ((j)
+      (let ((p (str_concat $2 (@num $1))) (a (@store (list Part (tup "/" "") (tup ".sh" (@script j))) 0 p)) (b (@store (.4 (.2 j)) 0 (str_concat p "/"))))
+        (if (& a b) (@prepare $0 (sadd $1 1) $2) false))))
+fn load_all([Job] I S [S])->[S] eff(fs.read) ~ (clamp (ssub (list_len $0) $1) 0 1000000):
+  (if (>= $1 (list_len $0)) $3 (@load_all $0 (sadd $1 1) $2 (list_push $3 (@load (@s3 $2 (@num $1) ".out")))))
+fn program()->S eff(fs.read):(match (fs_read "@exe:") ((_) "") ((b) (@txt b)))
+; the command, the backend, its runtime and the compiler with whole paths and tabs between them, or "" if one is missing
+fn tools()->S eff(net):
+  (@sh "p() { case $1 in /*) echo \"$1\";; *) echo \"$PWD/$1\";; esac; }; B=$(p \"${BAIFAI:-target/cli/baifai}\") N=$(p \"${BAIFAI_BACKEND:-target/dripstone/native}\") R=$(p \"${BAIFAI_RUNTIME:-target/dripstone/native_rt.bf}\") C=$(p \"${BAIFAI_COMPILER:-target/baifai/rebuilt.bf}\"); [ -x \"$B\" ] && [ -x \"$N\" ] && [ -f \"$R\" ] && [ -f \"$C\" ] && printf '%s\\t%s\\t%s\\t%s' \"$B\" \"$N\" \"$R\" \"$C\"" "")
+; what each of the jobs $0 answers, with the tools $1
+fn answers([Job] S)->[S] eff(fs.read fs.write net):
+  (let ((d (@sh "printf %s/ \"$(mktemp -d \"$0.XXXXXX\")\"" (@program))) (_p (@prepare $0 0 d)) ; a folder of its own, so that two runs at once don't meet
+        (_r (@sh "B=$0 N=$1 R=$2 BAIFAI_COMPILER=$3 G=$PWD/genes LC_ALL=C; export B N R BAIFAI_COMPILER G LC_ALL; cd \"$4\" && ls | grep '\\.sh$' | xargs -n 1 -P 6 sh -c 'O=$PWD/${0%.sh}.out; cd \"${0%.sh}\" && . \"../$0\"'" (@s3 $1 "\t" d))))
+    (let ((a (@load_all $0 0 d (list S))) (_d (@sh "rm -rf \"$0\"" d))) a))
+
+; ---- states ----
+fn passes(Prog S)->B:
+  (let ((ok (@ends $1 "[0]\n")) (says (@holds $1 (.2 $0))))
+    (& (@ends $1 "]\n") (case (.1 $0) ("refused" (& (! ok) says)) ("says" says) (_ ok))))
+fn tally(Tally I Job [S] I)->Tally:
+  (if (!= (.0 $2) $4) $0
+    (let ((ok (b2i (@passes (.2 $2) (get_or $3 $1 "")))))
+      (if (!= (.1 $2) "") (tup (.0 $0) (.1 $0) (.2 $0) (sadd (.3 $0) ok))
+        (if (== (.0 (.2 $2)) "keep") (tup (.0 $0) (.1 $0) (sadd (.2 $0) (ssub 1 ok)) (.3 $0))
+          (tup (sadd (.0 $0) 1) (sadd (.1 $0) ok) (.2 $0) (.3 $0))))))
+; the last decision of the releases about each demand, from their lines "demand NAME built" and "demand NAME rejected COST REASON"
+fn decide({S S} S)->{S S}:(match (@after "demand " $1) ((_) $0) ((s) (let ((h (@halves s " "))) (map_put $0 (.0 h) (.1 h)))))
+; why a demand of the cost $1 is not built, if the decision $0 says so and the cost has not grown since, or ""
+fn reason(S I)->S:(match (@after "rejected " $0) ((_) "") ((s) (let ((h (@halves s " "))) (if (> $1 (@number (.0 h))) "" (.1 h)))))
+; broken: what may never change has changed. locked: only the gene meets it. unused: it is met, and no counted program uses it. $3: why it was rejected, or ""
+fn state(Demand Tally Count S)->S:
+  (let ((wanted (.0 $1)) (met (.1 $1)))
+    (if (> (.2 $1) 0) "broken"
+      (if (== wanted 0) "none"
+        (if (== met wanted) (if (& (> (list_len (@told (.2 $0) "uses")) 0) (== (.5 $2) 0)) "unused" "met")
+          (if (!= $3 "") "rejected"
+            (if (== (.3 $1) wanted) "locked" (if (== met 0) "open" (@s5 "partly, " (@num met) " of " (@num wanted) ""))))))))
+
+; ---- what was counted ----
+fn no_count()->Count:(tup 0 0 0 0 0 0 "")
+fn add_count({S Count} S)->{S Count}:
+  (let ((w (@str_split_char $1 9)) (n (map w @number)))
+    (map_put $0 (get_or w 0 "") (tup (get_or n 1 0) (get_or n 2 0) (get_or n 3 0) (get_or n 4 0) (get_or n 5 0) (get_or n 6 0) (get_or w 7 ""))))
+; attempts: one for each refusal of Opus and Sonnet, $1 that the rows have seen, and one for every hundred places where a program goes the long way round
+fn cost(Count I)->I:(sadd (sadd (.0 $0) (.1 $0)) (sadd $1 (sdiv_or (.5 $0) 100 0)))
+
+; ---- the record ----
+fn row_line((* [I] I B) S)->(* [I] I B):
+  (let ((n (sadd (.1 $0) 1)))
+    (match (@after "|" $1) ((_) (tup (.0 $0) n (.2 $0)))
+      ((_) (if (.2 $0) (tup (list_push (.0 $0) n) n true) (tup (.0 $0) n (!= (@after "|-" $1) (none O<S>)))))))
+fn entry([Part] S)->[Part]:
+  (match (@after "=== " $1)
+    ((_) (match (@after "Demand: " $1) ((_) $0) ((d) (@with_last $0 (tup (.0 (get_or $0 (ssub (list_len $0) 1) (tup "" ""))) d)))))
+    ((path) (list_push $0 (tup (@base path) ""))))
+fn record(S S)->Record:(let ((r (fold (@lines $0) (tup (list I) 0 false) @row_line))) (tup (.0 r) (fold (@lines $1) (list Part) @entry)))
+; the demand that an entry names, and how many attempts it has seen: "NAME" or "NAME ATTEMPTS"; -1 if that is no number
+fn named(S)->S:(.0 (@halves $0 " "))
+fn attempts(S)->I:(let ((h (.1 (@halves $0 " ")))) (if (== h "") 1 (@number h)))
+; which demand each row and entry is linked to, and what is wrong
+type Links = (* {S S} [S])
+fn link(Links S S)->Links:
+  (match (map_get (.0 $0) $1) ((_) (tup (map_put (.0 $0) $1 $2) (.1 $0)))
+    ((d) (tup (.0 $0) (list_push (.1 $0) (@s5 "row " $1 " is linked to two demands: " d (@s3 " and " $2 ""))))))
+fn link_demand(Links Demand)->Links:(fold (@told_words (.2 $1) "entry") (fold (@told_words (.2 $1) "rows") $0 @link (.0 $1)) @link (.0 $1))
+fn link_entry(Links Part)->Links:(if (== (.1 $1) "") $0 (@link $0 (.0 $1) (@named (.1 $1))))
+fn links([Demand] Record)->Links:(fold (.1 $1) (fold $0 (tup (map_new S S) (list S)) @link_demand) @link_entry)
+fn is_linked({S S} S)->B:(!= (get_or $0 $1 "") "")
+fn free_row([S] I {S S})->[S]:
+  (@tell $0 (@is_linked $2 (@num $1)) (@s3 "evolution/ITERATIONS.md:" (@num $1) ": no demand names this row: add its line to `rows` in a file of evolution/demands"))
+fn free_entry([S] Part {S S})->[S]:
+  (@tell (@tell $0 (@is_linked $2 (.0 $1)) (@s3 "evolution/ledger/" (.0 $1) ".md: add a line `Demand: NAME`, with the name of a file of evolution/demands, or `Demand: none`"))
+    (> (@attempts (.1 $1)) 0) (@s3 "evolution/ledger/" (.0 $1) ".md: behind the name in `Demand: NAME ATTEMPTS` stands a number from 1 on, or nothing"))
+fn mark_row({S B} I)->{S B}:(map_put $0 (@num $1) true)
+fn mark_entry({S B} Part)->{S B}:(map_put $0 (.0 $1) true)
+fn mark_demand({S B} Demand)->{S B}:(map_put $0 (.0 $1) true)
+fn lost_link([S] S {S B} {S S} {S B})->[S]:
+  (@tell (@tell $0 (get_or $2 $1 false) (@s3 (get_or $3 $1 "") " links a row that the record does not have: " $1))
+    (get_or $4 (get_or $3 $1 "") false) (@s3 $1 " names a demand that does not exist: " (get_or $3 $1 "")))
+fn link_faults(Links Record [Demand])->[S]:
+  (let ((known (fold (.1 $1) (fold (.0 $1) (map_new S B) @mark_row) @mark_entry)))
+    (fold (map_keys (.0 $0)) (fold (.1 $1) (fold (.0 $1) (.1 $0) @free_row (.0 $0)) @free_entry (.0 $0)) @lost_link known (.0 $0) (fold $2 (map_new S B) @mark_demand)))
+fn is_want(Prog)->B:(== (.0 $0) "want")
+fn head_fault([S] S S)->[S]:(list_push $0 (@s5 "evolution/demands/" $2 ".txt: unknown line: " $1 ""))
+fn demand_faults([S] Demand {S Count})->[S]:
+  (let ((at (@s3 "evolution/demands/" (.0 $1) ".txt: ")) (area (@join (@told (.2 $1) "area") " ")) (m (@measures $1)))
+    (fold (filter (.2 $1) @is_unknown)
+      (@tell (@tell (@tell $0 (& (!= area "") (! (@holds (.1 $1) "|"))) (str_concat at "it needs a line `area WORD`, and no | in its first line"))
+        (| (== area "none") (> (list_len (filter (.3 $1) @is_want)) 0)) (str_concat at "no program shows whether it is met"))
+        (== m (.6 (get_or $2 (.0 $1) (@no_count)))) (str_concat at "its measures are not the ones that were counted: run `make demands-count`"))
+      @head_fault (.0 $1)))
+
+; ---- the list ----
+; a demand in the list: its weight, the state, its line in the table, its line for other programs
+type Row = (* I S S S)
+fn insert_step((* [Row] B) Row Row)->(* [Row] B):
+  (if (& (! (.1 $0)) (> (.0 $2) (.0 $1))) (tup (list_push (list_push (.0 $0) $2) $1) true) (tup (list_push (.0 $0) $1) (.1 $0)))
+fn insert([Row] Row)->[Row]:(let ((r (fold $0 (tup (list Row) false) @insert_step $1))) (if (.1 r) (.0 r) (list_push (.0 r) $1)))
+fn cell(S S)->S:(@s3 $0 " | " $1)
+fn some_num(I)->S:(if (== $0 0) "" (@num $0))
+fn refused(Count)->S:
+  (let ((n (sadd (.0 $0) (.1 $0)))) (if (== (sadd n (.2 $0)) 0) "" (@s5 (@num n) " (" (@num (.2 $0)) ")" "")))
+fn places(Count)->S:(if (== (.5 $0) 0) "" (@s3 (@num (.5 $0)) " in " (@num (.4 $0))))
+fn is_listed(S)->B:(case $0 (("locked" "unused" "met" "rejected" "none") false) (_ true))
+; $1 its state, $2 what was counted, $3 its rows, $4 its cost, $5 why it was rejected
+fn row(Demand S Count I I S)->Row:
+  (let ((c $4) (start (@s3 (.0 $0) " | " (.1 $0))) (advice (if (== $1 "rejected") $5 (@join (@told (.2 $0) "advice") " "))))
+    (tup (if (== $1 "broken") (sadd c 1000000) c) $1
+      (if (@is_listed $1)
+        (fold (list S (@join (@told (.2 $0) "area") " ") (@num c) (@refused $2) (@places $2) (@some_num $3) $1) start @cell)
+        (fold (list S (@places $2) (@some_num $3) $1 advice) start @cell))
+      (@join (list S (.0 $0) (.0 (@halves $1 ",")) (@num c) (.1 $0)) " ")))
+fn in_state(Row S)->B:(| (== (.1 $0) $1) (& (== $1 "") (@is_listed (.1 $0))))
+fn plain(S Row)->S:(@s5 $0 "| " (.2 $1) " |\n" "")
+fn section([Row] S S)->S:
+  (let ((r (filter $0 @in_state $1))) (if (== (list_len r) 0) "" (@s3 $2 "\n\n| Demand | What is asked | Places in programs | Rows | State | Advice |\n|---|---|---|---|---|---|\n" (fold r "" @plain))))
+fn owners({S I} S {S S})->{S I}:(let ((d (get_or $2 $1 ""))) (map_put $0 d (sadd (get_or $0 d 0) 1)))
+fn add_attempts({S I} Part)->{S I}:(let ((d (@named (.1 $1)))) (map_put $0 d (sadd (get_or $0 d 0) (ssub (@attempts (.1 $1)) 1))))
+fn add_row([Row] I Demand [Job] [S] Facts)->[Row]:
+  (let ((n (.0 $2)) (c (get_or (.0 $5) n (@no_count))) (t (foldi $3 (tup 0 0 0 0) @tally $4 $1)) (rows (get_or (.1 $5) n 0))
+        (k (@cost c (get_or (.2 $5) n 0))) (why (@reason (get_or (.3 $5) n "") k)))
+    (@insert $0 (@row $2 (@state $2 t c why) c rows k why)))
+fn head_text()->S:
+  (fold (list S
+    "# What the language is asked for\n\n<!-- `make demands` writes this file. Change evolution/demands, not this. After a merge conflict in here, run it again. -->\n\n"
+    "Each demand stands here once. Its state is what its small programs did when this list was made, and the demand with the most evidence comes first: **the top of the first table is what to build next.** "
+    "Every row of the [record](ITERATIONS.md) and its [ledger](ledger) belongs to one demand. Rows that ask nothing of the language belong to `demands/none.txt`.\n\n"
+    "- `demands/NAME.txt` holds the programs that have to pass, the wrong ones that must stay refused, and the rows. `make demand NAME=loops` runs them and shows what fails. `make demands` writes this list again, and `make rebuild` refuses an old one.\n"
+    "- When the language got in your way, add a ledger entry that names the demand: `Demand: NAME`, or `Demand: NAME 13` if 13 attempts failed for want of it. Add a demand only if none asks for the same thing. [demands.bfc](demands.bfc) describes the format.\n"
+    "- Cost is in attempts: one for each version that was refused to Opus or Sonnet in the 192 runs of [bench/replies](../bench/replies) and shows this obstacle, also behind surplus brackets, one for each row, or as many as it has seen, and one for every hundred places where programs go the long way round. Such a place costs about 14 tokens, an attempt 1,404. Refusals to Haiku stand in brackets and don't count. `make demands-count` counts again.\n\n"
+    "## To build\n\n| Demand | What will be true | Area | Cost | Refused | Places in programs | Rows | State |\n|---|---|---|---|---|---|---|---|\n")
+    "" @str_concat2)
+fn str_concat2(S S)->S:(str_concat $0 $1)
+fn list_text([Row])->S:
+  (let ((top (fold (filter $0 @in_state "") (@head_text) @plain)))
+    (fold (list S
+      (@section $0 "locked" "\n## Built, but locked behind a gene")
+      (@section $0 "unused" "\n## Built, but used by no counted program")
+      (@section $0 "rejected" "\n## Rejected")
+      (@section $0 "met" "\n## Met")) top @str_concat2))
+
+; ---- the modes that run programs ----
+fn done(S)->Out:(tup 0 (list FW) (str_to_bytes $0) b"")
+fn bad(S)->Out:(tup 1 (list FW) b"" (str_to_bytes $0))
+; what job $2 did, with its answer if it failed; of the kept ones only, if $5
+fn shown(S I Job [S] [Demand] B)->S:
+  (let ((p (.2 $2)) (a (get_or $3 $1 "")) (ok (@passes p a)))
+    (if (& $5 (| ok (== (.0 p) "want"))) $0
+      (@s5 $0 (if ok "ok  " "NO  ") (@name_of (get_or $4 (.0 $2) (tup "" "" (list S) (list Prog))))
+        (@s5 ": " (.0 p) " " (.1 p) (@s5 (if (== (.2 p) "") "" " ") (.2 p) " ; " (.3 p) (if (== (.1 $2) "") "\n" ", with its gene\n")))
+        (if ok "" (@short a 1500)))))
+fn is_asked(Demand [S])->B:(@member $1 (.0 $0))
+fn nth([S] I [S])->[S]:(list_push $0 (get_or $2 $1 ""))
+fn from([S] I)->[S]:(fold (range $1 (ssub (list_len $0) $1)) (list S) @nth $0)
+fn run_some([Demand] [S] S)->Out eff(fs.read fs.write net):
+  (let ((some (filter $0 @is_asked $1)) (js (@jobs some)))
+    (if (| (!= (list_len some) (list_len $1)) (== (list_len $1) 0)) (@bad "give the names of files in evolution/demands, each once and without .txt\n")
+      (let ((as (@answers js $2)) (text (foldi js "" @shown as some false))) (if (@holds (str_concat "\n" text) "\nNO  ") (@bad text) (@done text)))))
+fn differs(S S [S] S)->S:(if (@member $2 $1) $0 (@s5 $0 $3 $1 "\n" ""))
+fn compare([Row] S S S I)->Out:
+  (let ((new (@lines $1)) (old (@lines $2)))
+    (if (!= $3 "") (@bad (@s3 "what may never change has changed:\n" $3 "A wrong program is accepted: find an input on which it goes wrong, and repair the command first. Only if there is none was the program never wrong: then put a wrong one in its place.\n"))
+      (if (== $1 $2) (@done (@s5 "ok: " (@num (list_len $0)) " demands with " (@num $4) " rows stand in evolution/DEMANDS.md\n"))
+        (@bad (@s3 "evolution/DEMANDS.md is not what the programs say today: run `make demands`\n" (fold old "" @differs new "- ") (fold new "" @differs old "+ "))))))
+fn add_line(S Row)->S:(if (== (.1 $1) "none") $0 (@s5 $0 (.3 $1) "\n" "" ""))
+; $1 is write, check or list, $2 the tools
+fn whole([Demand] S S)->Out eff(fs.read fs.write net):
+  (let ((rec (@record (@load "evolution/ITERATIONS.md") (@sh "awk 'FNR==1 { print \"=== \" FILENAME } /^Demand: /' evolution/ledger/*.md" "")))
+        (counts (fold (@lines (@load "evolution/demands/counts.tsv")) (map_new S Count) @add_count)) (ls (@links $0 rec))
+        (faults (fold $0 (@link_faults ls rec $0) @demand_faults counts)))
+    (if (> (list_len faults) 0) (@bad (str_concat (@join faults "\n") "\n"))
+      (let ((js (@jobs $0)) (as (@answers js $2)) (owned (fold (map_keys (.0 ls)) (map_new S I) @owners (.0 ls)))
+            (decided (fold (@lines (@sh "ls evolution/releases/[0-9]*.txt 2>/dev/null | sort -V | xargs cat /dev/null" "")) (map_new S S) @decide))
+            (rows (foldi $0 (list Row) @add_row js as (tup counts owned (fold (.1 rec) owned @add_attempts) decided))))
+        (if (== $1 "list") (@done (fold rows "" @add_line))
+          (let ((text (@list_text rows)) (r (@compare rows text (if (== $1 "write") text (@load "evolution/DEMANDS.md")) (foldi js "" @shown as $0 true) (map_len (.0 ls)))))
+            (if (== $1 "write") (tup (.0 r) (list FW (tup "evolution/DEMANDS.md" (str_to_bytes text))) (.2 r) (.3 r)) r))))))
+
+; ---- counting places in programs ----
+fn line_end(Bytes I)->I ~ (clamp (ssub (bytes_len $0) $1) 0 1000000000):(case (@byte $0 $1) ((10 -1) $1) (_ (@line_end $0 (sadd $1 1))))
+; where the text ends whose first character is at $1
+fn text_end(Bytes I)->I ~ (clamp (ssub (bytes_len $0) $1) 0 1000000000):
+  (case (@byte $0 $1) (34 (sadd $1 1)) (-1 $1) (92 (@text_end $0 (sadd $1 2))) (_ (@text_end $0 (sadd $1 1))))
+fn word_end(Bytes I)->I ~ (clamp (ssub (bytes_len $0) $1) 0 1000000000):
+  (case (@byte $0 $1) ((-1 9 10 13 32 34 40 41 59 91 93 123 125) $1) (_ (@word_end $0 (sadd $1 1))))
+fn token_end(Bytes I)->I:
+  (case (@byte $0 $1) ((40 41 91 93 123 125) (sadd $1 1)) (34 (@text_end $0 (sadd $1 1)))
+    (98 (if (== (@byte $0 (sadd $1 1)) 34) (@text_end $0 (sadd $1 2)) (@word_end $0 $1))) (_ (@word_end $0 $1)))
+; the words, texts and brackets of $0 from $1 on, without comments
+fn tokens(Bytes I [S])->[S] ~ (clamp (ssub (bytes_len $0) $1) 0 1000000000):
+  (case (@byte $0 $1) (-1 $2) ((9 10 13 32) (@tokens $0 (sadd $1 1) $2)) (59 (@tokens $0 (sadd (@line_end $0 $1) 1) $2))
+    (_ (let ((e (@token_end $0 $1))) (@tokens $0 e (list_push $2 (@cut $0 $1 e))))))
+fn words(S)->[S]:(@tokens (str_to_bytes $0) 0 (list S))
+; where the element at $1 ends, or -1 if there is none; $2 brackets are open
+fn skip([S] I I)->I ~ (clamp (ssub (list_len $0) $1) 0 1000000000):
+  (case (get_or $0 $1 ")")
+    (("(" "[" "{") (@skip $0 (sadd $1 1) (sadd $2 1)))
+    ((")" "]" "}") (if (<= $2 0) -1 (if (== $2 1) (sadd $1 1) (if (>= $1 (list_len $0)) -1 (@skip $0 (sadd $1 1) (ssub $2 1))))))
+    (_ (if (== $2 0) (sadd $1 1) (@skip $0 (sadd $1 1) $2))))
+fn list_end([S] I)->I ~ (clamp (ssub (list_len $0) $1) 0 1000000000):(let ((e (@skip $0 $1 0))) (if (< e 0) $1 (@list_end $0 e)))
+fn same([S] I I I)->B ~ (clamp $3 0 1000000000):
+  (if (<= $3 0) true (if (== (get_or $0 $1 "") (get_or $0 $2 "")) (@same $0 (sadd $1 1) (sadd $2 1) (ssub $3 1)) false))
+; whether the tokens $0 from $1 on are what the pattern $2 says from $3 on; $4 says where each ?x stood
+fn fits([S] I [S] I {S (* I I)})->B ~ (clamp (ssub (list_len $2) $3) 0 1000000):
+  (match (list_get $2 $3) ((_) true)
+    ((p)
+      (case (@cut (str_to_bytes p) 0 1)
+        ("." (if (== p "...") (@fits $0 (@list_end $0 $1) $2 (sadd $3 1) $4) (if (== p (get_or $0 $1 "")) (@fits $0 (sadd $1 1) $2 (sadd $3 1) $4) false)))
+        (("_" "?")
+          (let ((e (@skip $0 $1 0)))
+            (if (< e 0) false
+              (if (== p "_") (@fits $0 e $2 (sadd $3 1) $4)
+                (match (map_get $4 p) ((_) (@fits $0 e $2 (sadd $3 1) (map_put $4 p (tup $1 e))))
+                  ((w) (if (& (== (ssub (.1 w) (.0 w)) (ssub e $1)) (@same $0 (.0 w) $1 (ssub e $1))) (@fits $0 e $2 (sadd $3 1) $4) false)))))))
+        (_ (if (== p (get_or $0 $1 "")) (@fits $0 (sadd $1 1) $2 (sadd $3 1) $4) false)))))
+; a pattern: its demand, whether it has to be a whole body, its tokens
+type Pat = (* S B [S])
+; what to look for: patterns by their first word, demands by a word, by a part of a function's name, for functions that call themselves, for steps used once
+type Ask = (* {S [Pat]} {S [S]} [Part] [S] [S])
+fn add_pat({S [Pat]} S S B)->{S [Pat]}:(let ((t (@words $1)) (h (get_or t 1 ""))) (map_put $0 h (list_push (get_or $0 h (list Pat)) (tup $2 $3 t))))
+fn add_use({S [S]} S S)->{S [S]}:(map_put $0 $1 (list_push (get_or $0 $1 (list S)) $2))
+fn add_name([Part] S S)->[Part]:(list_push $0 (tup $1 $2))
+fn ask(Ask Demand)->Ask:
+  (let ((h (.2 $1)) (n (.0 $1)))
+    (tup (fold (@told h "body") (fold (@told h "shape") (.0 $0) @add_pat n false) @add_pat n true) (fold (@told_words h "uses") (.1 $0) @add_use n)
+      (fold (@told_words h "named") (.2 $0) @add_name n) (if (@member h "calls-itself") (list_push (.3 $0) n) (.3 $0)) (if (@member h "steps-once") (list_push (.4 $0) n) (.4 $0))))
+fn asks([Demand])->Ask:(fold $0 (tup (map_new S [Pat]) (map_new S [S]) (list Part) (list S) (list S)) @ask)
+fn hit({S I} S)->{S I}:(map_put $0 $1 (sadd (get_or $0 $1 0) 1))
+fn try_pat({S I} Pat I [S])->{S I}:(if (& (| (! (.1 $1)) (@ends (get_or $3 (ssub $2 1) "") ":")) (@fits $3 $2 (.2 $1) 0 (map_new S (* I I)))) (@hit $0 (.0 $1)) $0)
+fn try_name({S I} Part S)->{S I}:(if (@holds $2 (.0 $1)) (@hit $0 (.1 $1)) $0)
+; the functions among the elements from $1 on
+fn steps([S] I [S])->[S] ~ (clamp (ssub (list_len $0) $1) 0 1000000000):
+  (let ((e (@skip $0 $1 0)) (t (get_or $0 $1 ""))) (if (< e 0) $2 (@steps $0 e (if (== (@cut (str_to_bytes t) 0 1) "@") (list_push $2 t) $2))))
+; on the way through a program: the function it is in, whether that has called itself, places by demand, how often each function is named, steps, open brackets
+type Walk = (* S B {S I} {S I} [S] I)
+fn walk(Walk I S [S] Ask)->Walk:
+  (case (@cut (str_to_bytes $2) 0 1)
+    ("("
+      (let ((h (get_or $3 (sadd $1 1) "")))
+        (tup (.0 $0) (.1 $0) (fold (get_or (.0 $4) h (list Pat)) (.2 $0) @try_pat $1 $3) (.3 $0)
+          (case h (("fold" "foldi" "map" "filter" "scan" "tabulate") (@steps $3 (sadd $1 2) (.4 $0))) (_ (.4 $0))) (sadd (.5 $0) 1))))
+    (("[" "{") (tup (.0 $0) (.1 $0) (.2 $0) (.3 $0) (.4 $0) (sadd (.5 $0) 1)))
+    ((")" "]" "}") (tup (.0 $0) (.1 $0) (.2 $0) (.3 $0) (.4 $0) (ssub (.5 $0) 1)))
+    ("@"
+      (let ((own (& (! (.1 $0)) (== $2 (.0 $0))))) (tup (.0 $0) (| (.1 $0) own) (if own (fold (.3 $4) (.2 $0) @hit) (.2 $0)) (@hit (.3 $0) $2) (.4 $0) (.5 $0))))
+    (_
+      (let ((h (fold (get_or (.1 $4) $2 (list S)) (.2 $0) @hit)) (n (get_or $3 (sadd $1 1) "")))
+        (case (if (== (.5 $0) 0) $2 "")
+          ("fn" (tup (str_concat "@" n) false (fold (.2 $4) h @try_name n) (.3 $0) (.4 $0) 0))
+          (("test" "type" "adt" "packed" "bitstruct" "alias") (tup "" false h (.3 $0) (.4 $0) 0))
+          (_ (tup (.0 $0) (.1 $0) h (.3 $0) (.4 $0) (.5 $0)))))))
+fn once({S I} S {S I} S)->{S I}:(if (== (get_or $2 $1 0) 1) (@hit $0 $3) $0)
+fn hit_once({S I} S Walk)->{S I}:(fold (.4 $2) $0 @once (.3 $2) $1)
+; the places of each demand in the program $0
+fn places_in(S Ask)->{S I}:
+  (let ((t (@words $0)) (w (foldi t (tup "" false (map_new S I) (map_new S I) (list S) 0) @walk t $1))) (fold (.4 $1) (.2 w) @hit_once w))
+; programs and places of each demand so far
+type Sums = {S (* I I)}
+fn add_sum(Sums S {S I})->Sums:(let ((o (get_or $0 $1 (tup 0 0)))) (map_put $0 $1 (tup (sadd (.0 o) 1) (sadd (.1 o) (get_or $2 $1 0)))))
+fn add_program(Sums S Ask)->Sums:(let ((p (@places_in $1 $2))) (fold (map_keys p) $0 @add_sum p))
+fn programs([S] I Ask Sums)->Sums eff(fs.read) ~ (clamp (ssub (list_len $0) $1) 0 1000000):
+  (match (list_get $0 $1) ((_) $3) ((f) (@programs $0 (sadd $1 1) $2 (@add_program $3 (@load f) $2))))
+
+; ---- counting refused versions ----
+fn digits_end(Bytes I)->I ~ (clamp (ssub (bytes_len $0) $1) 0 1000000000):(let ((c (@byte $0 $1))) (if (& (>= c 48) (<= c 57)) (@digits_end $0 (sadd $1 1)) $1))
+; the two numbers of "12,3" at $1, or 1 for the second, and where they end
+fn pair(Bytes I)->(* I I I):
+  (let ((e (@digits_end $0 $1)) (a (@number (@cut $0 $1 e))))
+    (if (!= (@byte $0 e) 44) (tup a 1 e) (let ((f (@digits_end $0 (sadd e 1)))) (tup a (@number (@cut $0 (sadd e 1) f)) f))))
+; where the line that is $2 lines behind $1 starts
+fn lines_on(Bytes I I)->I ~ (clamp $2 0 1000000):(if (<= $2 0) $1 (@lines_on $0 (let ((e (@line_end $0 $1))) (if (< e (bytes_len $0)) (sadd e 1) e)) (ssub $2 1)))
+; $2 new lines of the change $0 from $1 on, without their marks, behind $3, and where they end
+fn new_lines(Bytes I I S)->(* S I) ~ (clamp $2 0 1000000):
+  (if (<= $2 0) (tup $3 $1) (let ((e (@lines_on $0 $1 1))) (@new_lines $0 e (ssub $2 1) (str_concat $3 (@cut $0 (sadd $1 1) e)))))
+; the text $0 with the changes $1 from $2 on, as difflib writes them without context. Up to $3, which is line $4, it is taken over into $5.
+fn changed(Bytes Bytes I I I S)->(+ S S) ~ (clamp (ssub (bytes_len $1) $2) 0 1000000000):
+  (if (!= (@cut $1 $2 (sadd $2 4)) "@@ -") (if (== $2 (bytes_len $1)) (ok (str_concat $5 (@cut $0 $3 (bytes_len $0)))) (err "a stored change does not fit"))
+    (let ((old (@pair $1 (sadd $2 4))) (new (@pair $1 (sadd (.2 old) 2))) (to (if (== (.1 old) 0) (.0 old) (ssub (.0 old) 1)))
+          (from (@lines_on $0 $3 (ssub to $4))) (gone (@lines_on $0 from (.1 old))) (at (sadd (sadd (.2 new) 4) (sadd (ssub gone from) (.1 old))))
+          (r (@new_lines $1 at (.1 new) (str_concat $5 (@cut $0 $3 from)))))
+      (@changed $0 $1 (.1 r) gone (sadd to (.1 old)) (.0 r))))
+fn change(S S)->(+ S S):(let ((d (str_to_bytes $1))) (@changed (str_to_bytes $0) d (sadd (@find d (str_to_bytes "\n@@ -") 0) 1) 0 0 ""))
+fn starts_declaration(Bytes I)->B:
+  (case (@cut $0 $1 (@word_end $0 $1)) (("fn" "test" "type" "adt" "packed" "bitstruct" "alias" "module") true) (_ (== (@byte $0 $1) 33)))
+; $0 without the brackets ")" that close nothing in their declaration. At $1, $2 brackets are open; up to $3 it is taken over into $4.
+fn drop_extra(Bytes I I I S)->S ~ (clamp (ssub (bytes_len $0) $1) 0 1000000000):
+  (case (@byte $0 $1)
+    (-1 (str_concat $4 (@cut $0 $3 (bytes_len $0))))
+    (59 (@drop_extra $0 (@line_end $0 $1) $2 $3 $4))
+    (34 (@drop_extra $0 (@text_end $0 (sadd $1 1)) $2 $3 $4))
+    (10 (@drop_extra $0 (sadd $1 1) (if (@starts_declaration $0 (sadd $1 1)) 0 $2) $3 $4))
+    ((40 91 123) (@drop_extra $0 (sadd $1 1) (sadd $2 1) $3 $4))
+    (41 (if (<= $2 0) (@drop_extra $0 (sadd $1 1) 0 (sadd $1 1) (str_concat $4 (@cut $0 $3 $1))) (@drop_extra $0 (sadd $1 1) (ssub $2 1) $3 $4)))
+    ((93 125) (@drop_extra $0 (sadd $1 1) (if (<= $2 0) 0 (ssub $2 1)) $3 $4))
+    (_ (@drop_extra $0 (sadd $1 1) $2 $3 $4)))
+; a run as it goes on: the file, whether one has been written, whether this one was refused already, whether the gate has accepted it, the refused texts
+type Run = (* S B B B [S])
+fn call(Run I [JNode] S)->Run:
+  (let ((argv (@j_obj_str_list $2 $1 "argv")) (diff (@j_str_or $2 $1 "file" ""))
+        (r (if (| (.3 $0) (== diff "")) $0 (tup (match (@change (.0 $0) diff) ((e) e) ((t) t)) true false false (.4 $0))))
+        (checks (case (get_or argv 0 "") (("build-total" "assemble" "check" "verify" "run" "self-build" "test") (.1 r)) (_ false))))
+    (if (| (.3 r) (! checks)) r
+      (if (== (@j_str_or $2 $1 "exit" "") "0")
+        (tup (.0 r) true (.2 r) (& (== (get_or argv 0 "") "build-total") (> (list_len (filter argv @ends $3)) 0)) (.4 r))
+        (tup (.0 r) true true false (if (.2 r) (.4 r) (list_push (.4 r) (.0 r)))))))
+; what a run refused before the gate first accepted its file, and its last text
+fn refusals(S)->(* [S] S):
+  (match (@json_parse (str_to_bytes $0)) ((_) (tup (list S) ""))
+    ((j) (let ((task (.1 (@halves (@j_str_or (.0 j) (.1 j) "task" "") "."))))
+      (tup (.4 (fold (@j_kids (.0 j) (.1 j) "calls") (tup "" false false false (list S)) @call (.0 j) (str_concat task ".bfc"))) (@j_str_or (.0 j) (.1 j) "final" "")))))
+fn version([Part] I S S)->[Part]:
+  (let ((n (@s5 $3 "-" (if (< $1 9) "0" "") (@num (sadd $1 1)) ""))) (list_push (list_push $0 (tup (str_concat n ".bfc") $2)) (tup (str_concat n ".w") (@drop_extra (str_to_bytes $2) 0 0 0 ""))))
+; stores the refused versions of the runs $0 from $1 on in the folder $2, and counts the places in their last texts
+fn runs([S] I S Ask Sums)->Sums eff(fs.read fs.write) ~ (clamp (ssub (list_len $0) $1) 0 1000000):
+  (match (list_get $0 $1) ((_) $4)
+    ((f) (let ((r (@refusals (@load f))) (_s (@store (foldi (.0 r) (list Part) @version (@base_run f)) 0 $2))) (@runs $0 (sadd $1 1) $2 $3 (@add_program $4 (.1 r) $3)))))
+fn base_run(S)->S:(let ((p (@str_split_char $0 47))) (.0 (@halves (get_or p (ssub (list_len p) 1) "") ".json")))
+fn seen_file([Part] Demand)->[Part]:(let ((t (@told (.2 $1) "seen"))) (if (== (list_len t) 0) $0 (list_push $0 (tup (str_concat (.0 $1) ".seen") (str_concat (@join t "\n") "\n")))))
+; versions refused to Opus, Sonnet and Haiku, and the runs they come from
+type Seen = (* I I I {S B})
+fn add_seen((* {S Seen} S) S)->(* {S Seen} S):
+  (match (@after "=== " $1)
+    ((_)
+      (let ((o (get_or (.0 $0) (.1 $0) (tup 0 0 0 (map_new S B)))) (m (.0 (@halves $1 "-"))) (p (@str_split_char $1 45)) (run (@join (fold (range 0 (ssub (list_len p) 1)) (list S) @nth p) "-")))
+        (tup (map_put (.0 $0) (.1 $0) (tup (sadd (.0 o) (b2i (== m "opus"))) (sadd (.1 o) (b2i (== m "sonnet"))) (sadd (.2 o) (b2i (== m "haiku"))) (map_put (.3 o) run true))) (.1 $0))))
+    ((n) (tup (.0 $0) (.0 (@halves n ".seen")))))
+fn count_line(S Demand {S Seen} Sums)->S:
+  (let ((m (@measures $1)) (s (get_or $2 (.0 $1) (tup 0 0 0 (map_new S B)))) (p (get_or $3 (.0 $1) (tup 0 0))))
+    (if (== m "") $0
+      (str_concat $0 (str_concat (@join (list S (.0 $1) (@num (.0 s)) (@num (.1 s)) (@num (.2 s)) (@num (map_len (.3 s))) (@num (.0 p)) (@num (.1 p)) m) "\t") "\n"))))
+; $1 the tools, $2 the library
+fn count([Demand] S S)->Out eff(fs.read fs.write net):
+  (let ((d (str_concat (@program) ".d/")) (a (@asks $0))
+        (from (@sh "set -e; rm -rf \"$0\"; mkdir \"$0\" \"$0r\" \"$0l\" \"$0v\"; r=$(sed -n 's/^LIBRARY_REV = \"\\([0-9a-f]*\\)\"$/\\1/p' website/build.py); git archive HEAD '*.bfc' | tar xf - -C \"$0r\"; git -C \"$1\" archive $r ':(glob)[0-9][0-9]_*/**/*.bfc' | tar xf - -C \"$0l\"; echo \"$(git rev-parse HEAD) $r\"" (@s3 d "\t" $2)))
+        (sums (@programs (@lines (@sh "find \"$0r\" \"$0l\" -name '*.bfc' | sort" d)) 0 a (map_new S (* I I))))
+        (all (@runs (@lines (@sh "ls bench/replies/runs/held/*.json" "")) 0 (str_concat d "v/") a sums)) (_s (@store (fold $0 (list Part) @seen_file) 0 (str_concat d "v/")))
+        (said (@sh "B=$1 BAIFAI_COMPILER=$4; export B BAIFAI_COMPILER; cd \"$0v\" && ls | grep '\\.w$' | xargs -n 1 -P 6 sh -c 'n=${0%.w}; ulimit -t 12; \"$B\" assemble $n.bfc $n.bf --json >$n.o 2>&1 || cmp -s $n.bfc $n.w || { cp $n.w $n.bfc; \"$B\" assemble $n.bfc $n.bf --json >>$n.o 2>&1; }; [ ! -f $n.bf ] || \"$B\" build-total $n.bfc $n.bf --full --json >>$n.o 2>&1 || [ $? -lt 128 ] || echo the proof ran out of time >>$n.o' 2>/dev/null; for s in *.seen; do echo \"=== $s\"; ls | grep '\\.o$' | xargs grep -lF -f $s; done" (@s3 d "\t" $1)))
+        (seen (fold (@lines said) (tup (map_new S Seen) "") @add_seen)))
+    (if (!= (str_len from) 82) (@bad (@s3 "no programs to count: " from "\n"))
+      (tup 0 (list FW (tup "evolution/demands/counts.tsv" (str_to_bytes (fold $0 (@s3 "; `make demands-count`: demand, versions refused to Opus, Sonnet, Haiku, in runs, programs, places, measures; counted at " from "") @count_line (.0 seen) all))))
+        (str_to_bytes (@s3 "counted in " (@num (list_len (@lines (@sh "ls \"$0v\" | grep '\\.w$'" d)))) " refused versions\n")) b"")))
+
+fn cli_main([S])->Out eff(fs.read fs.write net):
+  (let ((all (@demands (@sh "awk 'FNR==1 { print \"=== \" FILENAME } { print }' evolution/demands/*.txt" ""))) (what (@tools)) (mode (get_or $0 1 "")))
+    (if (== what "") (@bad "the command, the backend, its runtime or the compiler is missing: run `make rebuild`\n")
+      (case mode
+        (("write" "check" "list") (@whole all mode what))
+        ("run" (@run_some all (@from $0 2) what))
+        ("count" (@count all what (get_or $0 2 "")))
+        (_ (@bad "demands write, check, list, run NAME... or count LIBRARY\n")))))
+
+test reading:(let ((d (@demands "=== x/a-b.txt\nIt works\narea proof\nrows 7 12\nseen a (b)\n\nwant says X y ; sees it\n!bf2 a\n\nfn f\n--- lib.b\nq\n$ t a\n$ u\nkeep refused ; stays\nwant word\n=== c.txt\nC\n")) (a (get_or d 0 (tup "" "" (list S) (list Prog)))) (p (get_or (.3 a) 0 (@no_prog))))
+  (assert (== (map d @name_of) (list S "a-b" "c")))
+  (assert (== (tup (.1 a) (.2 a)) (tup "It works" (list S "area proof" "rows 7 12" "seen a (b)"))))
+  (assert (== p (tup "want" "says" "X y" "sees it" (list Part (tup "a.bfc" "!bf2 a\n\nfn f\n") (tup "lib.b" "q\n")) "t a\nu\n")))
+  (assert (== (get_or (.3 a) 1 (@no_prog)) (tup "keep" "refused" "" "stays" (list Part (tup "a.bfc" "want word\n")) "")))
+  (assert (== (@told_words (.2 a) "rows") (list S "7" "12")))
+  (assert (== (@measures a) "seen a (b)")))
+fn no_prog()->Prog:(tup "" "" "" "" (list Part) "")
+fn name_of(Demand)->S:(.0 $0)
+fn sample(S)->Demand:(tup "d" "D" (@add_word (list S) $0) (list Prog (tup "want" "runs" "" "" (list Part) "") (tup "want" "says" "x" "" (list Part) "") (tup "keep" "refused" "E_" "" (list Part) "")))
+; the state of a demand with the head $0 whose programs, then the wanted ones with the gene, give the answers $1
+fn state_of(S [S] I)->S:(@state_if $0 $1 $2 "")
+fn state_if(S [S] I S)->S:(let ((d (@sample $0))) (@state d (foldi (@jobs (list Demand d)) (tup 0 0 0 0) @tally $1 0) (tup 0 0 0 0 0 $2 "") $3))
+test states:(do
+  (assert (! (@passes (tup "keep" "refused" "E_" "" (list Part) "") "E_A, and then it was stopped\n")))
+  (assert (== (@state_of "" (list S "[0]\n" "x\n[1]\n" "E_A\n[1]\n") 0) "met"))
+  (assert (== (@state_of "" (list S "[1]\n" "x\n[1]\n" "E_A\n[1]\n") 0) "partly, 1 of 2"))
+  (assert (== (@state_of "" (list S "[10]\n" "y\n[0]\n" "E_A\n[2]\n") 0) "open"))
+  (assert (== (@state_of "" (list S "[0]\n" "x\n[0]\n" "E_A\n[0]\n") 0) "broken"))
+  (assert (== (@state_of "" (list S "[0]\n" "x\n[0]\n" "no\n[1]\n") 0) "broken"))
+  (assert (== (@state_of "uses w" (list S "[0]\n" "x\n[0]\n" "E_\n[1]\n") 0) "unused"))
+  (assert (== (@state_of "uses w" (list S "[0]\n" "x\n[0]\n" "E_\n[1]\n") 3) "met"))
+  (assert (== (@state_if "" (list S "[1]\n" "[1]\n" "E_\n[1]\n") 0 "too slow") "rejected"))
+  (assert (== (@state_if "" (list S "[0]\n" "x\n[0]\n" "E_\n[1]\n") 0 "too slow") "met"))
+  (assert (== (@state_of "gene g" (list S "[1]\n" "[0]\n" "[1]\n" "x\n[0]\n" "E_\n[1]\n") 0) "locked"))
+  (assert (== (@state_of "gene g" (list S "[1]\n" "[0]\n" "[1]\n" "[0]\n" "E_\n[1]\n") 0) "open")))
+test deciding:(let ((d (fold (list S "; x" "demand a built" "demand b rejected 7 too slow" "word b keep it" "demand c rejected 3 no" "demand c built") (map_new S S) @decide)))
+  (assert (== (tup (@reason (get_or d "b" "") 7) (@reason (get_or d "b" "") 8) (@reason (get_or d "c" "") 1) (@reason (get_or d "x" "") 0)) (tup "too slow" "" "" ""))))
+test linking:(let ((rec (@record "# T\n| a |\n|---|\n| b |\n\n| c |\n" "=== l/n1.md\nDemand: d\n=== l/n2.md\n=== l/n3.md\nDemand: gone 0\n")) (ds (list Demand (tup "d" "D" (list S "rows 4 9" "entry n1") (list Prog)))) (ls (@links ds rec)))
+  (assert (== (.0 rec) (list I 4 6)))
+  (assert (== (@link_faults ls rec ds) (list S
+    "row n1 is linked to two demands: d and d"
+    "evolution/ITERATIONS.md:6: no demand names this row: add its line to `rows` in a file of evolution/demands"
+    "evolution/ledger/n2.md: add a line `Demand: NAME`, with the name of a file of evolution/demands, or `Demand: none`"
+    "evolution/ledger/n3.md: behind the name in `Demand: NAME ATTEMPTS` stands a number from 1 on, or nothing"
+    "d links a row that the record does not have: 9"
+    "n3 names a demand that does not exist: gone"))))
+test faulty:(do
+  (assert (== (@demand_faults (list S) (tup "d" "A | b" (list S "area tool" "shpae x" "seen y") (list Prog)) (map_new S Count)) (list S
+    "evolution/demands/d.txt: it needs a line `area WORD`, and no | in its first line" "evolution/demands/d.txt: no program shows whether it is met"
+    "evolution/demands/d.txt: its measures are not the ones that were counted: run `make demands-count`" "evolution/demands/d.txt: unknown line: shpae x")))
+  (assert (== (@demand_faults (list S) (@sample "area tool") (map_new S Count)) (list S)))
+  (assert (== (.0 (@compare (list Row) "a\nb\n" "a\nb\n" "" 1)) 0))
+  (assert (== (.3 (@compare (list Row) "a\nb\n" "a\nc\n" "" 1)) (str_to_bytes "evolution/DEMANDS.md is not what the programs say today: run `make demands`\n- c\n+ b\n")))
+  (assert (== (.0 (@compare (list Row) "a\n" "a\n" "NO  x" 1)) 1)))
+test order:(assert (== (map (fold (list Row (tup 2 "" "a" "") (tup 5 "" "b" "") (tup 2 "" "c" "") (tup 9 "" "d" "")) (list Row) @insert) @text_of) (list S "d" "b" "a" "c")))
+fn text_of(Row)->S:(.2 $0)
+fn is_like(S S)->B:(@fits (@words $0) 0 (@words $1) 0 (map_new S (* I I)))
+test patterns:(do
+  (assert (@is_like "(match (f x) ((_) 0) ((v) v))" "(match _ ((_) _) ((?v) ?v))"))
+  (assert (! (@is_like "(match (f x) ((_) 0) ((v) w))" "(match _ ((_) _) ((?v) ?v))")))
+  (assert (@is_like "(if (< (g a) b) (g a) b)" "(if (< ?a ?b) ?a ?b)"))
+  (assert (! (@is_like "(if (< (g a) b) (g b) b)" "(if (< ?a ?b) ?a ?b)")))
+  (assert (@is_like "(tup (.0 r) (.1 r) b\"00\" \"(\")" "(tup (.0 ?r) (.1 ?r) ...)"))
+  (assert (! (@is_like "(if a b)" "(if _ _ false)"))))
+test counting:(let ((d (tup "k" "K" (list S "calls-itself") (list Prog))) (o (tup "o" "O" (list S "steps-once") (list Prog))) (n (tup "n" "N" (list S "named sort" "uses scan w+") (list Prog))) (b (tup "b" "B" (list S "body (sadd $0 $1)") (list Prog)))
+    (p (@places_in "; (w+\nfn sort_by(I)->I:(w+ (@sort_by $0) (@sort_by 1))\nfn plus(I I)->I:(sadd $0 $1)\nfn two(I I)->I:(fold (map (range 0 9) @one) (sadd $0 $1) @plus)\nfn sum([I])->I:(fold $0 0 @plus \"w+\")\ntest t:(assert (== (@sum (list I 1)) 1))" (@asks (list Demand d o n b)))))
+  (assert (== (map (list S "k" "o" "n" "b") @nth_of p) (list I 1 1 2 1))))
+fn nth_of(S {S I})->I:(get_or $1 $0 0)
+test seen:(let ((r (fold (list S "=== a.seen" "opus-x.y-0-01.o" "opus-x.y-0-100.o" "haiku-x.y-1-01.o") (tup (map_new S Seen) "") @add_seen)) (a (get_or (.0 r) "a" (tup 0 0 0 (map_new S B)))))
+  (assert (== (tup (.0 a) (.1 a) (.2 a) (map_len (.3 a))) (tup 2 0 1 2))))
+test brackets:(do
+  (assert (== (@drop_extra (str_to_bytes "fn a:(f x))\nfn b:(g \")\")) ; )\ntest c:(h\n  (i))\n)") 0 0 0 "") "fn a:(f x)\nfn b:(g \")\") ; )\ntest c:(h\n  (i))\n"))
+  (assert (== (@drop_extra (str_to_bytes "fn a:(f\nfn b:(g))") 0 0 0 "") "fn a:(f\nfn b:(g)")))
+test changes:(do
+  (assert (== (@change "" "--- \n+++ \n@@ -0,0 +1,2 @@\n+a\n+b\n") (ok R<S,S> "a\nb\n")))
+  (assert (== (@change "a\nb\nc\nd" "--- \n+++ \n@@ -2 +2,2 @@\n-b\n+x\n+y\n@@ -4 +5 @@\n-d+e") (ok R<S,S> "a\nx\ny\nc\ne")))
+  (assert (== (@change "a\nb\n" "--- \n+++ \n@@ -1,2 +0,0 @@\n-a\n-b\n") (ok R<S,S> "")))
+  (assert (== (@change "a\n" "--- \n+++ \n@@ -1 +1 @@\n-a\n+b\nz") (err R<S,S> "a stored change does not fit"))))
+test refusing:(assert (== (@refusals "{\"task\":\"new.f\",\"final\":\"z\",\"calls\":[{\"argv\":[\"guide\"],\"exit\":\"0\",\"file\":\"--- \\n+++ \\n@@ -0,0 +1 @@\\n+a\\n\"},{\"argv\":[\"build-total\",\"f.bfc\"],\"exit\":\"1\"},{\"argv\":[\"assemble\",\"f.bfc\"],\"exit\":\"1\"},{\"argv\":[\"build-total\",\"g.bfc\"],\"exit\":\"0\"},{\"argv\":[\"check\"],\"exit\":\"1\",\"file\":\"--- \\n+++ \\n@@ -1 +1 @@\\n-a\\n+b\\n\"},{\"argv\":[\"build-total\",\"f.bfc\"],\"exit\":\"0\"},{\"argv\":[\"check\"],\"exit\":\"1\",\"file\":\"--- \\n+++ \\n@@ -1 +1 @@\\n-b\\n+c\\n\"}]}")
+  (tup (list S "a\n" "b\n") "z")))
+
+!use "driver.bf" (@j_kids @j_obj_field @j_obj_str_list @j_str_or @json_parse @str_split_char)
+!use "transcript.bf" (@after @cut @lines @load @s3 @s5 @sh @txt)
