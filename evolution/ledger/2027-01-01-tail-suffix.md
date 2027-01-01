@@ -1,0 +1,9 @@
+Demand: what-a-verdict-rests-on
+
+| Iteration | Evidence | Recommendation and test | Status |
+|---|---|---|---|
+| Carry the signed index of a suspended call to its resume | The signed batch decrease requires a nonnegative start. The tail selector finds a call below the signed instruction count. The VM pushes its index and later adds one when restoring the caller. | Teach the BAIFAI checker to retain field bounds through a list append and reverse unwind. Require a proof that every saved index is nonnegative and strictly below a signed count before proving that its successor initializes the batch measure. Reject an unconstrained index or a changed resume offset. | Unsigned. [Seven Lean results](../../tests/tail_suffix.lean) bridge site selection to the restored batch. A corresponding guest proof rule remains open. |
+
+Lean 4.37.1 on Apple silicon checked every theorem against the projected interpreter. The last result applies to every retained frame on a projected path from an empty stack, for any child runner and any restored batch count. Signed comparison suffices for a representable successor even if a list size wrapped. The theorem does not establish exact mathematical list length, correctness of the restored values or execution of the native runtime. The existing [resume mutation](../../tests/vm_tail_post.py) changes addition to subtraction and requires rejection of the resume equality.
+
+An invalid record update and then two failed constructor eliminations produced 902 and 721 visible o200k_base tokens of diagnostics. Explicit equality elimination succeeded. The final source measured 1,455 tokens, the standalone replay including imports and axiom queries 1,522 and the clean report 148. The report listed only propext, Classical.choice and Quot.sound. Provider totals are unavailable.

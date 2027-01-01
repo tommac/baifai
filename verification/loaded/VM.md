@@ -122,6 +122,25 @@ The projection applies to image
 | [Regions](../../tests/tail_region.lean) | Each continuing block pays for its terminator. Each suspension pays for its call. `allTransfers` preserves both bounds and strictly decreases the remaining tick count at every continuing turn. | [Block inspection](../../tests/tail_region.py) follows the returned store through all 69 blocks and 36 successful counter paths. Conditions and successor values can be arbitrary. The analysis of those paths and the projection into Lean are trusted. |
 | [Returns](../../tests/tail_return.lean) | Empty entry stacks, consistent configurations, bounded stack growth, exact signed debt saturation, LIFO resumes and final charges compose. No supplied path or per-turn decrease is needed. | The [tail-site calculation](../../tests/tail_site.lean) distinguishes modular cost from exact cost under its explicit size bound. [Operand order](../../tests/tail_operands.lean) requires a representable operand count. |
 
+### From inspected region instructions to a result
+
+The [loop extraction](../../tests/tail_loop.py) covers the entry, all nine
+blocks and the back edge of `vm_eval_region_loop`. All seven successful
+exits of `vm_eval_one_block` must supply the current program counter as
+the predecessor. For valid initial counters the [simulation](../../tests/tail_loop.lean)
+proves that running these projected transitions gives exactly the functional
+region reply. The reply can be a return, error or suspension. Each back
+edge resets the resume offset and supplies a strictly smaller nonnegative
+tick count. Instruction and terminator semantics inside a block still use
+the projection described above.
+
+The [saved index proof](../../tests/tail_suffix.lean) follows the selected
+call through the prefix, suspension and retained frames. Starting with an
+empty stack, every retrieved frame has a nonnegative instruction index.
+Adding one to resume cannot wrap, and the restored batch starts with a
+valid signed loop measure. This does not assert that an arbitrary list
+length is representable.
+
 ### Why ordinary calls need no extra depth assumption
 
 The [capacity proof](../../tests/tail_depth.lean) takes the difference
@@ -159,6 +178,8 @@ reports 32 steps and 24 contract ticks. A budget of 31 or a depth limit of
 `8n + 8` and `5n + 9` for completed countdowns. The
 [replay](../../tests/tail_loaded.py) checks both signed extremes, denied
 permission, failed contracts, changed values, effects, trace and error replay.
+For the five direct refusals the replay also checks the node identity,
+coordinate, stack, arguments, locals and typed operands in the diagnostic.
 Changing the caller to return zero loses strict admission and the resulting
 ordinary artifact fails the VM postcondition.
 

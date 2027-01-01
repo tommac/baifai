@@ -1,4 +1,5 @@
 """Check fresh, byte-bound guest observations against independent finite Lean runs."""
+import copy
 import hashlib
 import json
 import os
@@ -133,13 +134,90 @@ STRICT_IR = "57a42c3c392f323342ec8b6a487c0fd034a12f7df57b88d455473e91d743ae5a"
 BAD_BF = "31a5beacf0ff7bece024bccc18ca30087193e1d725d376479e3bea27aaa68976"
 
 
+STRICT_ID = "40b5204ff31c46b1ce0ad3c37291795aac25a49b110c950bd64e0bd7a189e9db"
+BAD_ID = "3def3bfacf051ae45ed758c37231eb4a30db84931faf22d982caadf5e3cf7f02"
+CALLER = "c048d0575b9e2bd1678a311b35d18244624bbf91d1ab04da5422b0d251c2f80c"
+RELAY = "13b4937070f0c285472383a732743af61a41af4b556058b2e9c58448332cda77"
+CHANGED = "7131aec368338249901769ddad6448a71926f939309618245c103e0b5391893c"
+
+
+def complete(report, program):
+    return (report["success"] is True and report["status"] == "complete"
+            and report["program_id"] == program and not report.get("omitted")
+            and report["diagnostics"] == report["holes"] == [])
+
+
+def relay_failures():
+    """Expected machine-readable errors for the five exact direct invocations."""
+    def frame(node, n, reg=None, region="body"):
+        f = dict(alias="relay" if node == RELAY else "caller", node_id=node,
+                 args=[n,27], block=2 if node == RELAY else 0, region=region)
+        if reg is not None:
+            f["reg"] = reg
+        return f
+
+    def error(code, stack, coord, details, registers, operands=None):
+        top = stack[-1]
+        witness = dict(call_stack=stack, entry_args=top["args"],
+                       frame_locals={"$0":top["args"][0], "$1":27, **registers})
+        if operands is not None:
+            witness["operands"] = [dict(ref=r, type="i64", value=v) for r,v in operands]
+        return dict(alias=top["alias"], node_id=top["node_id"], severity="error", code=code,
+                    coord=coord, details=details, witness=witness)
+
+    return {
+        "short": error("E_RESOURCE", [frame(CALLER,3)], dict(region="body",block=0,op="ret"),
+                       dict(limit=31,resource="steps"), {"%0":27,"%1":None}),
+        "shallow": error("E_RESOURCE", [frame(CALLER,3,0), *[frame(RELAY,n,3) for n in (3,2,1)]],
+                         dict(region="body",block=2,reg=3,op="call_self"),
+                         dict(limit=4,resource="call_depth"), {"%0":False,"%1":None,"%2":0},
+                         [("%2",0),("$1",27)]),
+        "denied": error("E_CAPABILITY", [frame(CALLER,3,0),frame(RELAY,3,1)],
+                        dict(region="body",block=2,reg=1,op="emit"),
+                        dict(capability="io.out"), {"%0":False}, [("$0",3)]),
+        "negative": error("E_PRECONDITION", [frame(CALLER,-1,region="pre")],
+                          dict(region="pre"), dict(arguments=[-1,27]), {}),
+        "changed": error("E_POSTCONDITION", [frame(CHANGED,3,region="post")],
+                         dict(region="post"), dict(result=0), {})}
+
+
+def matches_failure(actual, expected):
+    # Textual diagnostics are outside the claim. Scope, types and the complete
+    # witness are checked even if the surrounding error code already matches.
+    return not actual.get("omitted") and same({k:actual[k] for k in expected}, expected)
+
+
+def reject_witnesses(observed, expected):
+    controls = [
+        ("short", ("witness","frame_locals","%0"), 0),
+        ("shallow", ("witness","call_stack",2,"args",0), 3),
+        ("shallow", ("witness","entry_args",0), 3),
+        ("shallow", ("witness","operands",0,"value"), False),
+        ("shallow", ("coord","reg"), 2),
+        ("denied", ("coord","block"), 0),
+        ("denied", ("witness","call_stack",1,"reg"), 3),
+        ("negative", ("witness","frame_locals","$0"), 0),
+        ("changed", ("witness","call_stack",0,"node_id"), CALLER)]
+    require(observed.keys() == expected.keys(), "missing direct failure")
+    for name, path, value in controls:
+        changed = copy.deepcopy(observed[name])
+        target = changed
+        for key in path[:-1]:
+            target = target[key]
+        require(not same(target[path[-1]],value), ("ineffective witness control", name, path))
+        target[path[-1]] = value
+        require(not matches_failure(changed,expected[name]), ("accepted changed witness",name,path))
+    return len(controls)
+
+
 def exported(invoke, root, image):
     """The same VM's eval_export boundary used in the projected entry proof."""
     bf = root/"relay.bf"
     built = json.loads(invoke("build-total",STRICT,bf,"--full","--json"))
     guest, proof = built["guest"],built["proof_scope"]
-    require(built["success"] is built["total_proven"] is guest["cross_checked"] is True
-            and guest["partial"] is False and not built.get("omitted") and built["diagnostics"]==[]
+    require(complete(built,STRICT_ID) and built["total_proven"] is True
+            and guest["success"] is guest["cross_checked"] is True and not guest.get("omitted")
+            and guest["program_id"]==STRICT_ID and guest["partial"] is False
             and guest["compiler_sha256"]==proof["compiler_sha256"]==COMPILER
             and proof["gate"]=="strict_total" and built["not_run"]==["nested"]
             and proof["artifact_sha256"]==digest(bf)==STRICT_BF, built)
@@ -150,7 +228,9 @@ def exported(invoke, root, image):
     # budgets including the four instructions of the test itself.
     report = json.loads(invoke("run",bf,"--allow-io","--max-steps","36","--max-depth","6","--full","--json"))
     case, = report["tests"]
-    require(report["success"] is True and case["status"]=="passed" and case["name"]=="nested"
+    require(complete(report,STRICT_ID) and case["status"]=="passed" and case["name"]=="nested"
+            and "diagnostic" not in case and not case.get("omitted")
+            and case["node_id"]=="2e35a122825aa232b22e661895d011a486a086ce20e8554ec279de577d918ecc"
             and same([case["steps"],case["contract_steps"],case["output"]],[36,24,"3\n2\n1\n27\n"]),report)
 
     # Hold both postconditions fixed while replacing the forwarded value.
@@ -162,10 +242,15 @@ def exported(invoke, root, image):
     denied = json.loads(invoke("build-total",changed,bad,"--full","--json",fail=True))
     diag, = denied["diagnostics"]
     require(denied["success"] is False and not bad.exists() and diag["alias"]=="caller"
-            and diag["code"]=="E_TOTAL_UNPROVEN_EFFECT_FN" and diag["coord"]["region"]=="post"
+            and not denied.get("omitted") and diag["severity"]=="error"
+            and diag["code"]=="E_TOTAL_UNPROVEN_EFFECT_FN"
+            and same(diag["coord"],dict(region="post",block=0,op="eq",reg=0))
             and diag["details"]["obligation"]=="postcondition",denied)
     raw = json.loads(invoke("assemble",changed,bad,"--full","--json"))
-    require(raw["success"] is raw["guest"]["cross_checked"] is True and not raw["guest"]["partial"]
+    require(complete(raw,BAD_ID) and raw["total_proven"] is False
+            and raw["guest"]["success"] is raw["guest"]["cross_checked"] is True
+            and raw["guest"]["partial"] is False and not raw["guest"].get("omitted")
+            and raw["guest"]["program_id"]==BAD_ID
             and raw["guest"]["compiler_sha256"]==COMPILER
             and raw["guest"]["sha256"]==digest(bad)==BAD_BF,raw)
 
@@ -178,12 +263,7 @@ def exported(invoke, root, image):
         ("denied",3,27,32,5,False),
         ("negative",-1,27,32,5,True),
         ("changed",3,27,32,5,True)]
-    failures = {
-        "short": ("caller","E_RESOURCE","body","ret",dict(limit=31,resource="steps")),
-        "shallow": ("relay","E_RESOURCE","body","call_self",dict(limit=4,resource="call_depth")),
-        "denied": ("relay","E_CAPABILITY","body","emit",dict(capability="io.out")),
-        "negative": ("caller","E_PRECONDITION","pre",None,dict(arguments=[-1,27])),
-        "changed": ("caller","E_POSTCONDITION","post",None,dict(result=0))}
+    failures, observed = relay_failures(), {}
     queries = [dict(id=0,method="load",params=dict(path=str(image)))]
     for name,n,v,steps,depth,allow in calls:
         subject = bad if name=="changed" else bf
@@ -202,8 +282,8 @@ def exported(invoke, root, image):
         if name in failures:
             require(same(value["tag"],0),name)
             d = json.loads(value["val"])
-            require(d["severity"]=="error" and same((d["alias"],d["code"],d["coord"]["region"],
-                    d["coord"].get("op"),d["details"]),failures[name]),(name,d))
+            require(matches_failure(d,failures[name]),(name,d))
+            observed[name] = d
         else:
             require(same(value["tag"],1),name)
             result,output,steps,contracts = value["val"]["tuple"]
@@ -214,7 +294,7 @@ def exported(invoke, root, image):
             claimed = f"⟨{v},{emitted},{integer(steps)},{integer(contracts)}⟩"
             claims[name] = f"caller {n} ({v}) = {claimed}"
     require(digest(bf)==STRICT_BF and digest(bad)==BAD_BF,"changed strict artifact")
-    return claims,len(calls)
+    return claims,len(calls),reject_witnesses(observed,failures)
 
 
 def test(cli, compiler, image, root):
@@ -286,7 +366,7 @@ def test(cli, compiler, image, root):
         models[label] = f"run {limit} {depth} {str(allow).lower()} ({body})"
         checks.append(f"theorem {label} : {models[label]} = {observation(stop,*v)} := by rfl")
         checks.append("#print axioms "+label)
-    direct, count = exported(invoke,root,image)
+    direct, count, witness_rejected = exported(invoke,root,image)
     for label,statement in direct.items():
         checks.extend([f"theorem {label} : {statement} := by rfl","#print axioms "+label])
     code = TEMPLATE.read_text().replace("-- OBSERVED","\n".join(checks))
@@ -334,6 +414,6 @@ def test(cli, compiler, image, root):
     return dict(vm_sha256=VM, guest_sha256=COMPILER, fixture_sha256=FIXTURE_SHA,
                 inputs={f.name:d for f,d in zip(paths,pins)}, artifacts={k:v[0] for k,v in PINS.items()},
                 kernel_sha256=before, axioms=dict(rows), rejected=len(expected), replays=len(results)+count,
-                strict_artifact_sha256=STRICT_BF, changed_artifact_sha256=BAD_BF, postcondition_control=True,
+                witness_rejected=witness_rejected, strict_artifact_sha256=STRICT_BF, changed_artifact_sha256=BAD_BF, postcondition_control=True,
                 scope="finite loaded observations, call and return values, effect order, failure and exact budgets",
                 complete_vm_refinement="unproven")

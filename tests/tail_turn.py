@@ -10,6 +10,7 @@ import tail_allocation
 import tail_chain
 import tail_cost
 import tail_export
+import tail_loop
 import tail_nested
 import tail_operands
 import tail_ordinary
@@ -81,8 +82,16 @@ turnDepth closedProgress launchStable exportStable closedExport
 """.split()
 
 
+LOOP = TEMPLATE.with_name("tail_loop.lean")
+LOOP_CLAIMS = ["beginExact","lapExact","unique","edgeFacts","backEdge","oneLap","total",
+               "runExact","simulation"]
+SUFFIX = TEMPLATE.with_name("tail_suffix.lean")
+SUFFIX_CLAIMS = ["prefixIndex","loopIndex","runIndex","bodyIndex","turnIndex","pathIndex","restoreRank"]
+
+
 def inputs():
     files = [Path(__file__), TEMPLATE, RETURN, Path(tail_allocation.__file__), *DEPTH]
+    files.extend([LOOP, Path(tail_loop.__file__), SUFFIX])
     for m in [tail_cost,tail_nested,tail_operands,tail_ordinary,tail_site,tail_region,tail_export]:
         files.extend([Path(m.__file__),m.TEMPLATE])
     return files
@@ -104,6 +113,11 @@ def check(fs, root, previous):
     code += "\n" + "\n".join(f.read_text() for f in DEPTH)
     code += "".join("#print axioms DepthVM."+name+"\n" for name in DEPTH_CLAIMS)
     groups.append(("DepthVM",DEPTH_CLAIMS))
+    code += "\n" + LOOP.read_text().replace("-- INSPECTED",tail_loop.render(fs))
+    code += "\n" + SUFFIX.read_text()
+    for ns,claims in [("LoopImage",LOOP_CLAIMS), ("SuffixVM",SUFFIX_CLAIMS)]:
+        groups.append((ns,claims))
+        code += "".join("#print axioms "+ns+"."+name+"\n" for name in claims)
     names = [ns+"."+n for ns,claims in groups for n in claims]
     lemma = root / "Progress.lean"
     lemma.write_text(code)
@@ -125,7 +139,7 @@ def check(fs, root, previous):
             "missing or untrusted transition proof")
 
     allocations = tail_allocation.validate(fs)
-    controls = tail_allocation.controls(fs) + [x for _,m in FIRST for x in m.controls(fs)]
+    controls = tail_allocation.controls(fs) + tail_loop.controls(fs) + [x for _,m in FIRST for x in m.controls(fs)]
     # These constructors and loop headers are manually projected. A stale
     # projection must fail before Lean even if the change is type correct.
     for name in tail_region.PINS:
@@ -198,6 +212,31 @@ def check(fs, root, previous):
     # For substitutions, use the unmodified dependencies and re-render just
     # the affected definition. Compare it to the independently written model.
     wrong += code[code.index("namespace Transfer\n"):]
+    for j,(pc,path,value) in enumerate([
+            (0,("t",1,2),0), (1,("i",8,3),2), (6,("i",2,1),"ge"),
+            (5,("t",1,2),"%18"), (5,("t",1,7),"%13"), (5,("t",1,8),"%14")]):
+        key = "vm_eval_region_loop"
+        changed = {**fs,key:deepcopy(fs[key])}
+        row = changed[key]["body"]["b"][pc]
+        for k in path[:-1]:
+            row = row[k]
+        row[path[-1]] = value
+        # Restrict the negative lap to one concrete tail flag so there is
+        # exactly one failing equality for each change in the guest graph.
+        name = "wrongLoop"+str(j)
+        ns = "LoopControl"+str(j)
+        part = "\nnamespace "+ns+"\nopen Invocation ChainReplay RegionsVM LoopImage\n"
+        part += "set_option maxRecDepth 8192\n"
+        part += "attribute [local irreducible] block prefixImpl ticks Int64.sub Int64.lt Int64.decLt Int64.ofNat\n"
+        part += tail_loop.render(changed)
+        if pc == 0:
+            part += "\ntheorem "+name+" : beginImpl = beginSpec := by rfl"
+        else:
+            part += "\ntheorem "+name+" (e p) (r : Request) (q s prev) :\n"
+            part += "    lapImpl e p {r with tail := true} q s prev =\n"
+            part += "    lapSpec e p {r with tail := true} q s prev := by rfl"
+        add_negative(part+"\n\nend "+ns+"\n",name)
+
     for j,(name,b,i,col,value,fn,claim,ns) in enumerate(negatives):
         changed = {**fs,name:deepcopy(fs[name])}
         changed[name]["body"]["b"][b]["i"][i][col] = value
