@@ -20,11 +20,11 @@ Each demand stands here once. Its state is what its small programs did when this
 | default-for-missing | (get_or X d) takes the value out of every option and result, and reads a byte | language | 45 | 34 (0) | 1006 in 371 | 1 | open |
 | short-form-with-types | What runs in the short form also compiles with types, one function at a time | short | 38 |  |  | 38 | open |
 | records | The fields of a value have names, and one of them is changed without writing the others | language | 34 |  | 2916 in 109 | 5 | open |
+| what-a-verdict-rests-on | A verdict is never given over nothing or by mistake, and it says what it took as given and who made it | proof | 30 |  |  | 30 | open |
 | sealed-types | Only the functions named in its declaration make a value of a sealed type | language | 24 |  |  | 24 | open |
 | short-form-replies | The short form says where a check failed and with what, tries calls that nobody wrote, and ends calls that don't | short | 23 |  |  | 23 | partly, 1 of 2 |
 | everyday-operations | Sort, compare, split, find, slice, take, drop and repeat come with the language, for every type | language | 22 |  | 647 in 187 | 16 | open |
 | proof-within-a-budget | Each function is proven once within a budget in steps, and the reply names the one that used it up | proof | 22 | 11 (44) |  | 11 | open |
-| what-a-verdict-rests-on | A verdict is never given over nothing or by mistake, and it says what it took as given and who made it | proof | 21 |  |  | 21 | open |
 | and-or-that-stop | "And" and "or" stop at the first argument that decides, and the prover knows it behind them | language | 18 |  | 1511 in 74 | 3 | open |
 | nothing-left-out-silently | A reply is short, says what it left out, and names a file that it can't read | reply | 17 |  |  | 17 | partly, 1 of 4 |
 | word-without-at | A word at the head that nothing defines is answered with what was meant: the call of a function, or the operator | reply | 16 | 14 (229) |  | 2 | open |
@@ -59,6 +59,7 @@ Each demand stands here once. Its state is what its small programs did when this
 | exact-command | A reply names the exact command and compiler, and a build can ask for one of them | tool | 4 |  |  | 4 | open |
 | foreign-callers | A caller in another language gets types for variants, and an input that breaks a precondition is refused the same way everywhere | tool | 4 |  |  | 4 | open |
 | lengths | The length of a list, text or map is at least 0 for the prover, at no extra cost | proof | 4 | 1 (22) |  | 3 | open |
+| recursion-in-a-circle | Functions that call each other are proven, and a number that is at least 0 and not 0 is at least 1 | proof | 4 |  |  | 4 | open |
 | remainders-and-shifts | A remainder and a shift to the right have a range that the prover knows | proof | 4 |  |  | 4 | open |
 | vectors-and-scenes | Games ask for vectors in fixed point, tables in columns, scenes and replicated state as declarations | language | 4 |  |  | 4 | open |
 | append-wait-swap | A program appends to a file, waits for a change, and replaces a file only if it still is what was read | language | 3 |  |  | 3 | open |
@@ -70,7 +71,6 @@ Each demand stands here once. Its state is what its small programs did when this
 | needed-version | A module names the version of the language it was written for, and an older command says so first | language | 3 |  |  | 3 | open |
 | one-command | One call gives everything about a program that nobody trusts yet, and a file of the wrong kind is answered with the missing step | tool | 3 |  |  | 3 | open |
 | order-of-effects | A declared rule says what has to happen before or after an effect, and no path may leave it out | language | 3 |  |  | 3 | open |
-| recursion-in-a-circle | Functions that call each other are proven, and a number that is at least 0 and not 0 is at least 1 | proof | 3 |  |  | 3 | open |
 | steps-with-effects | The step of a fold or map may read files, call the net or belong to a recursion, and the loop shows it | language | 3 |  |  | 3 | open |
 | text-with-holes | A text has named holes, and every value goes through the escaping that the text names | language | 3 |  |  | 3 | open |
 | difference-of-types | A type that doesn't fit is shown as the difference, and a wrong call with the operator's signature | reply | 2 |  |  | 2 | open |
