@@ -61,9 +61,9 @@ requirements in the same order as retaining all the frames. The projected
 `vm_resume` supplies the suspended block, caller parameters, updated slots and
 next instruction to the region callback. On success it applies `vm_finish`
 and `vm_charge`. Positive charges exceeding the remaining budget return
-`E_RESOURCE`. These results assume the register, region, budget and trace
-callbacks. The semantics of those callbacks and the construction of the
-initial stack by `vm_chain` remain open.
+`E_RESOURCE`. This first lemma takes the register, region, budget and trace
+callbacks as parameters. The composed result below instantiates the budget,
+region and trace transitions and derives the stack bound.
 
 In a checkout with this VM, `make vm-tail-refinement` checks the loader,
 returns, arithmetic and collections on the same interpreter image. The
@@ -93,10 +93,9 @@ stack whose length is representable, completion charges the tail debt and
 resumes the saved callers in reverse order. A stalled measure cannot
 supply a successful projected path.
 
-The turn function, storage, traces, the control-flow projection and the
-meaning of the charged operations remain assumptions. These lemmas do
-not establish that every actual turn advances a counter, that replay
-reproduces every effect, or that every loaded program meets its contract.
+These are intermediate results. The [composition check](../../tests/tail_turn.py)
+uses this exact kernel input as a dependency. It builds the path and stack
+bound for the instantiated control projection.
 
 The new entry projection checks all 40 blocks of `vm_invoke_body`.
 Both a completed body and a suspended transfer must have passed the
@@ -105,3 +104,79 @@ measure were supplied, the current measure must be nonnegative and
 strictly smaller. Correct selection of the ancestor, justification of
 the precondition bypass flag and execution of the nested region are
 separate obligations.
+
+## Progress through the binary export
+
+Run `make vm-tail-post` or `make proof-pilots`. The harness rebuilds and
+cross-checks the interpreter with the pinned v3 guest, inspects the image
+and regenerates the Lean equations. A changed input, missing theorem,
+unexpected axiom, timeout or ill-typed negative test fails the check.
+The projection applies to image
+`8d8e857feb6d0208aca72cbeeda48d5cb07b154b2f94ff0d9b9364f89b56b828`.
+
+| Layer | Checked property | Boundary |
+|---|---|---|
+| [Entry](../../tests/tail_export.lean) | A successful projected `eval_export` passes decode, static checks, target resolution, argument conversion and invocation. Both returned counters fit the actual configuration. The output and value handle come from the returned state. | Decoder, static checks, storage and serialization are parameters. Exact arity and an empty diagnostic list require representable lengths. [Allocation checks](../../tests/tail_allocation.py) track state provenance across successful JSON conversions. |
+| [Instruction batches](../../tests/tail_cost.lean) | Signed ticks consume the applicable budget. Exhaustion refuses the next tick. The fast path carries deferred charges and flushes them before dispatch. | Requires valid counters at entry. The ordinary fast result is abstract. |
+| [Call and effect paths](../../tests/tail_nested.lean) | Calls and eight effect opcodes cannot take an ordinary fast result. Normal and detailed returns write the returned handle to the caller's destination. The projection retains permissions, output, mock cursors and file overlay changes. | Native I/O and the contents of abstract stores remain outside the proof. [Ordinary routes](../../tests/tail_ordinary.py) check successful state provenance independently of the value returned. |
+| [Regions](../../tests/tail_region.lean) | Each continuing block pays for its terminator. Each suspension pays for its call. `allTransfers` preserves both bounds and strictly decreases the remaining tick count at every continuing turn. | [Block inspection](../../tests/tail_region.py) follows the returned store through all 69 blocks and 36 successful counter paths. Conditions and successor values can be arbitrary. The analysis of those paths and the projection into Lean are trusted. |
+| [Returns](../../tests/tail_return.lean) | Empty entry stacks, consistent configurations, bounded stack growth, exact signed debt saturation, LIFO resumes and final charges compose. No supplied path or per-turn decrease is needed. | The [tail-site calculation](../../tests/tail_site.lean) distinguishes modular cost from exact cost under its explicit size bound. [Operand order](../../tests/tail_operands.lean) requires a representable operand count. |
+
+### Why ordinary calls need no extra depth assumption
+
+The [capacity proof](../../tests/tail_depth.lean) takes the difference
+between the configured limit and the signed depth as a mathematical integer.
+A call admitted by the VM loses exactly one unit. The [instruction](../../tests/tail_depth_batch.lean)
+and [region](../../tests/tail_depth_region.lean) proofs carry agreement at
+smaller capacity through every call in a batch. A [saved return](../../tests/tail_depth_turn.lean)
+recovers its caller’s capacity. The [chain proof](../../tests/tail_depth_chain.lean)
+covers discarded frames, retained frames, charges and diagnostic retry.
+
+The [recursion proof](../../tests/tail_depth_fixed.lean) derives a solution
+of the projected runner equations. Every solution gives the same invocation
+reply, including the store and error. Replacing the terminal callback by
+any other callback cannot change the result once the available capacity is
+covered. For an export, starting with the positive part of the configured
+depth limit suffices. The signed-word bound in the proof is mathematical
+and changes no runtime limit. The proof uses the interpreter’s admission
+guard. A separate simulation must still connect the executing binary to
+these equations.
+
+Successful nested results carry their counters through replay and resume.
+A failed speculative attempt can restart at the original store. Administrative
+steps such as recording a trace need not increment either counter. The proof
+uses a separate index for the unwind and signed distances for batch and
+operand loops. It makes no claim that every individual VM operation spends
+a tick or that failure states have the same accounting as successful ones.
+
+### Compare real observations
+
+The [strict program](../../tests/tail_loaded.bfc) forwards a signed payload
+through an ordinary call and a recursive countdown. On input `[3,27]` the
+export returns `27`, emits four lines in order (`3`, `2`, `1`, `27`) and
+reports 32 steps and 24 contract ticks. A budget of 31 or a depth limit of
+4 fails. The [separate recurrence](../../tests/tail_loaded.lean) predicts
+`8n + 8` and `5n + 9` for completed countdowns. The
+[replay](../../tests/tail_loaded.py) checks both signed extremes, denied
+permission, failed contracts, changed values, effects, trace and error replay.
+Changing the caller to return zero loses strict admission and the resulting
+ordinary artifact fails the VM postcondition.
+
+The [instruction extraction](../../tests/relay_execution.py) uses the strict
+553-byte artifact with digest
+`4de8a9621698bdf480091a202c8a47f6842485c0ce94092e5b135220a290baa3`.
+It translates seven regions across the two functions. The [induction](../../tests/relay_execution.lean)
+derives the recursive result, signed subtraction, postconditions, output order
+and tick counts for every nonnegative signed countdown and signed payload.
+With contracts enabled, output authorized and enough space to emit it,
+the projected path requires a depth limit of at least `n + 2` and a clamped
+step limit of at least `8n + 8`. That step limit implies the contract budget
+covers `5n + 9`. The budget test concerns completed results. It does not
+specify the history of partial effects on a refused run.
+
+The strict artifact proof and interpreter projection use separate operational
+models. Concrete runs compare their predictions to the guest. Full refinement
+still requires a simulation connecting those models to the executing binary for
+unrestricted guest code. Open work includes value and error semantics, failed
+effect histories, resource limits outside these clocks and the correctness
+of the projection itself. No production trust setting changes.

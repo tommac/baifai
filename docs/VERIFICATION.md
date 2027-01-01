@@ -68,6 +68,20 @@ The 177,182-byte image must reproduce itself with the pinned compiler and with i
 | External equations required after kernel replay | 156 | 182 |
 | Postconditions in the compiler image | 0 | 2 |
 
+The [independent review](../verification/guarded-result-review.md) covers all 182 guarded functions. A separate AI reviewer classified 76 local results, 77 compositions that rely on other operations and 29 stronger requirements still open. The [review check](../tests/guarded_review.py) pins the decisions, node table, proof sources and candidate image. It tests seven malformed inputs against the public driver in both cross-check modes and records what the raw compiler export accepts. Run `make self-proof-lean` for fresh kernel evidence. The review grants no operator authority.
+
+#### The 40 previously missing results
+
+Compared with the [earlier replay](https://github.com/tommac/baifai/tree/f317e9963ea5d3748276f80a754d038c0aa5d0c8), the guarded image has the same node IDs for all 40 functions. Each now has a checked equation. The review asks a separate question about what that equation establishes for callers.
+
+| Review | Count | Functions |
+|---|---:|---|
+| Local | 2 | `sha256.rotr32`, `sha256.schedule` |
+| Composed | 16 | `bf.decode_mocks`, `bf.decode_opt_region`, `bf.intern_type`, `check.check_branch_edge`, `check.check_node`, `hash.resolve_opt_region`, `hash.scc_colors`, `hash.ty_bytes`, `sha256.digest`, `vm.map_del_vid`, `vm.map_get_vid`, `vm.map_put_vid`, `wire.init_type_pool`, `wire.parse_inst`, `wire.parse_opt_region`, `wire.parse_type_list` |
+| Open | 22 | `bf.decode_module`, `check.can_reach_dag`, `check.check_inst`, `check.check_module`, `check.check_region`, `check.compute_dominators`, `hash.integrate_wire_doc`, `hash.refine_scc`, `hash.tarjan_sccs`, `hash.verify_module_hashes`, `ir.canonicalize_region`, `json.parse`, `json.parse_int`, `json.parse_string`, `json.parse_value`, `vm.eval_region`, `vm.invoke_fn`, `vm.run_tests`, `vm.val_cmp`, `wire.parse_block`, `wire.parse_decl`, `wire.parse_document` |
+
+The open rows require properties beyond the equation. For example, matching the compiler’s bounded dominance sweeps leaves a separate proof that the computed sets equal graph dominance. See the [per-function findings](../verification/guarded-result-review.md#function-decisions).
+
 The two native postconditions cover delegation and exhaustion of the type traversal budget. The [recursive type equations](../tests/self_proof_type_parser.py) independently cover positive budgets, cycle protection and the result of each child call. A successful replay does not install the candidate.
 
 The proof boundary varies by equation.
@@ -205,6 +219,16 @@ execution, call handling, register storage, arithmetic and collection lookups.
 Run `make vm-refinement` on the 2.3.1 interpreter. On this branch,
 `make proof-pilots` includes `make vm-tail-refinement`. The tail-call edition has
 separate source and image pins. No proof transfers by version number.
+The [progress proof](../tests/tail_region.lean) derives the loop decrease and
+representable unwind length from valid initial counters in the projected
+interpreter. The [nesting proof](../tests/tail_depth_fixed.lean) derives a
+unique invocation reply from the recursive equations. It proves that the
+configured depth guard suffices for ordinary calls, including effect dispatch
+and error replay. The [export proof](../tests/tail_export.lean) binds
+returned counters to that run. The [loaded controls](../tests/tail_loaded.py)
+also run strict guest code under the same VM. The proof leaves value choices,
+the decoder and host behavior abstract. Its projected clock result does not
+grant full VM refinement.
 The pass harness checks list-register preservation against every fresh
 translation witness, including compiler successors. A strict safety proof,
 a required-result proof and a runtime simulation remain separate requirements.

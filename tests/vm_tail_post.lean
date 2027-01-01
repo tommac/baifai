@@ -144,7 +144,9 @@ theorem savedOrder (e : Sem) (missing : Done → Reply) (fuel : W)
 
 
 structure Snapped where
+  region : String
   args : Args
+  result : W
   params : Args
   slots : Args
   pc : W
@@ -156,6 +158,8 @@ structure Saved where
   index : W
   debt : W
 
+abbrev LoopReply := Failure ⊕ (Done ⊕ (Store × Snapped × W × W × Measure))
+
 structure Runtime where
   budget : Config → Store → W
   add : Store → W → Store
@@ -166,8 +170,8 @@ structure Runtime where
   write : Args → W → W → Args
   lookup : Nat → Nat → Unit ⊕ List Nat
   loop : W → Store → Context → Node → Blocks → List Nat → String → Args → W →
-    Measure → (W × Args × Args × W) → Bool → Nat
-  plain : Nat → Reply
+    Measure → (W × Args × Args × W) → Bool → LoopReply
+  plain : LoopReply → Reply
 
 -- RESUME_EQUATIONS
 

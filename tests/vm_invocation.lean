@@ -17,17 +17,28 @@ abbrev Code := Unit ⊕ Blocks
 structure Store where
   arena : Nat
   depth : W
+  steps : W
+  contracts : W
+  output : String
+  mocks : W × W × Nat
+  trace : List String × Nat × W × Bool
   rest : Nat
 structure Config where
   trust : Bool
   trace : Bool
   limit : W
+  cap : W
+  emit : Bool
   rest : Nat
 structure Context where
   library : Nat
   cfg : Config
   frames : List Nat
   rest : Nat
+  literals : Nat
+  types : Nat
+  omitted : W
+  verbose : Bool
 structure Regions where
   variant : Code
   requires : Code

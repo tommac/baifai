@@ -8,7 +8,12 @@ import sys
 import tempfile
 from copy import deepcopy
 
+import relay_execution
 import tail_chain
+import tail_cost
+import tail_nested
+import tail_turn
+import tail_loaded
 import vm_invocation as old
 from guarantee_loaded import VERSION, digest, require, same
 from vm_registers import COMPILER
@@ -134,13 +139,20 @@ def check(fs, root):
                 and "Tactic `rfl` failed" in error[2], (name, thm, run.stdout[:520]))
     require(digest(f) == original, "tail equations changed during check")
     chain = tail_chain.check(fs, root, original, CLAIMS)
+    cost = tail_cost.check(fs, root, chain["kernel_sha256"])
+    nested = tail_nested.check(fs, root, cost["kernel_sha256"])
+    progress = tail_turn.check(fs, root, nested["kernel_sha256"])
     return dict(kernel_sha256=original, axioms=dict(rows), chain=chain,
+                cost=cost, nested=nested, progress=progress,
                 rejected=len(mutations) + len(changes) + len(substitutions))
 
 
 def test(cli, compiler, source):
     paths = [cli, compiler, source, Path(__file__), PROOF, old.SPEC, Path(old.__file__),
              Path(tail_chain.__file__), tail_chain.TEMPLATE, tail_chain.CLOCK]
+    paths.extend(tail_turn.inputs())
+    paths.extend([Path(relay_execution.__file__),relay_execution.TEMPLATE])
+    paths.extend([Path(tail_loaded.__file__),tail_loaded.TEMPLATE,tail_loaded.FIXTURE,tail_loaded.STRICT])
     pins = list(map(digest, paths))
     require(pins[1:3] == [COMPILER, SOURCE], "wrong tail-call source or compiler")
     with tempfile.TemporaryDirectory() as tmp:
@@ -157,9 +169,11 @@ def test(cli, compiler, source):
                 and built["source_sha256"] == SOURCE, "wrong rebuilt interpreter")
         program = command("inspect", image, "--source")
         checked = check({f["bind"]: f for f in program["declarations"] if f["k"] == "fn"}, root)
+        checked["loaded"] = tail_loaded.test(cli, compiler, image, root)
+        checked["relay"] = relay_execution.check(cli, compiler, image, root)
         require(list(map(digest, paths)) == pins and digest(image) == IMAGE, "changed inputs")
     return dict(vm_sha256=IMAGE, compiler_sha256=COMPILER, proof=checked,
-                scope="signed unwind, projected resume, post, trace and charge with abstract region and storage operations",
+                scope="export and nested call accounting in the control projection plus finite loaded replays",
                 full_tail_transfer="unproven", complete_vm_refinement="unproven")
 
 

@@ -1,0 +1,9 @@
+Demand: what-a-verdict-rests-on
+
+| Iteration | Evidence | Recommendation and test | Status |
+|---|---|---|---|
+| Review the intended result independently of the projection | All 182 guarded functions have equations, yet seven malformed modules accepted by the raw compiler export were refused by the command. A caller needs to know where validation took place. | Let BAIFAI bind a reviewed result to the function ID, requirement digest, proof statement, semantic edition and named entry point. Refuse a transferred review when any input changes. Require an explicit proof that each caller establishes the validation conditions before granting it a callee’s guarantee. | Unsigned. The [review](../../verification/guarded-result-review.md) and [controls](../../tests/guarded_review.py) track 76 local results, 77 compositions and 29 additional open requirements. No operator authorization is inferred. |
+
+On Apple silicon, command `5065828b3026` and guarded image `2c6891f4e08d` produced the expected valid binary. The driver refused all seven controls with and without a second assembly. The harness kept the raw export observations separate and rejected a missing row, duplicate row, changed node, altered decision and stale proof source. Direct tests with the saved Lean inventory and a fast-mode inventory passed. The combined checks must replay the proofs afresh.
+
+The first image query raised StopIteration on a five-declaration patch. The first search had a malformed regular expression. The first direct-call script failed with a newline quoting error. The corrected probe read the full inspected image. The visible review, regression harness and two-mode replay script measured 9,244, 2,208 and 259 o200k_base tokens. The preceding failure record measured 35 tokens. These are artifact and record sizes. Provider totals are unavailable.

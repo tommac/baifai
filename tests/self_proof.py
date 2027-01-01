@@ -13,6 +13,7 @@ import sys
 import tempfile
 
 from guarantees import calls, digest, require, scope
+from guarded_review import check_review
 from self_proof_constants import check_constants
 from self_proof_bytes import check_bytes
 from self_proof_closure import check_closure
@@ -389,6 +390,7 @@ def exercise(cli, guest, root, lean):
     require(all(guarded["proved_functions"].get(n) == node for n, node in rechecked.items()),
             "independent equations for a different candidate")
     ledger = results_by_node(module, guarded, closure, external, rechecked)
+    review = check_review(cli, root, guarded, ledger, lean)
     if lean:
         complete_results(ledger, guarded)
         for name, field, value in [("vm.invoke_fn", "node_id", "0" * 64),
@@ -408,7 +410,7 @@ def exercise(cli, guest, root, lean):
         else:
             bad["proved_functions"].pop("vm.val_cmp")
             control(lambda: results_by_node(module, bad, closure, external, rechecked), "lost compiler result row")
-    return dict(result_ledger=ledger, **candidate_checks, guarded_entries=entries, widths=widths,
+    return dict(result_ledger=ledger, required_result_review=review, **candidate_checks, guarded_entries=entries, widths=widths,
                 cli_sha256=hashes[0], compiler_sha256=hashes[1], source_sha256=hashes[2],
                 rule_sha256=hashes[3], harness_sha256=hashes[4], baseline_sha256=hashes[5], compiler=counts,
                 closure=closure, successor=successor, guarded=guarded, quotients=quotients, list_walk=list_walk, cursors=cursors,

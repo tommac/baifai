@@ -80,6 +80,8 @@ def tail(cli, guest, model, prover):
     source = HERE.parent / "toolchain/vm_host.bfc"
     paths = [cli, guest, source, Path(guarantee_loaded.__file__)]
     paths.extend(sorted(f for f in HERE.glob("vm_*") if f.suffix in {".bfc", ".lean", ".py"}))
+    paths.extend([HERE / "relay_execution.py", HERE / "relay_execution.lean"])
+    paths.extend(sorted(f for f in HERE.glob("tail_*") if f.suffix in {".bfc", ".lean", ".py"}))
     before = list(map(digest, paths))
     require(before[2] == vm_tail_post.SOURCE, "wrong VM for tail-call proofs")
     with tempfile.TemporaryDirectory() as tmp:

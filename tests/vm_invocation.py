@@ -93,7 +93,7 @@ def expression(fields, calls, b, op, xs):
     return f"{a(0)} " + {"wsub": "-", "wadd": "+", "eq": "==", "and": "&&", "or": "||"}[op] + f" {a(1)}"
 
 
-def graph(fn, joins, fields, calls, signature, output, count, header):
+def graph(fn, joins, fields, calls, signature, output, count, header, emit=expression):
     blocks = fn["body"]["b"]
     seen = set()
 
@@ -110,7 +110,7 @@ def graph(fn, joins, fields, calls, signature, output, count, header):
             lines.append(f"let p{b} := {param}")
         for dst, op, *xs in row["i"]:
             require(type(dst) is int and dst >= 0, dst)
-            lines.append(f"let r{dst} := " + expression(fields, calls, b, op, xs))
+            lines.append(f"let r{dst} := " + emit(fields, calls, b, op, xs))
         term, test, *args = row["t"]
         if term == "ret":
             require(end is None, ("early return", b))

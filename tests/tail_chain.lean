@@ -27,7 +27,8 @@ def detailed (s : Calls) : Calls :=
 -- Body entry either returns an error, finishes a value or suspends at a
 -- tail transfer. The region loop has the type of a callback. Its execution
 -- and the validity of the prior recursive measure are separate obligations.
-abbrev BodyReply := Failure ⊕ (Done ⊕ Nat)
+abbrev Suspension := Store × Snapped × W × W × Measure
+abbrev BodyReply := Failure ⊕ (Done ⊕ Suspension)
 structure Dispatch where
   lookup : Nat → Nat → Unit ⊕ List Nat
   loop : W → Store → Context → Node → Blocks → List Nat → String → Args → W →
@@ -57,7 +58,7 @@ def bodyModel (e : Sem) (d : Dispatch) (f : W) (s : Store) (c : Context) (n : No
 theorem bodyExact232 : bodyEntry = bodyModel := by rfl
 
 theorem checkedEntry (e : Sem) (d : Dispatch) (f : W) (s : Store) (c : Context) (n : Node)
-    (a : Args) (prior : Measure) (skip : Bool) (r : Done ⊕ Nat)
+    (a : Args) (prior : Measure) (skip : Bool) (r : Done ⊕ Suspension)
     (returned : bodyEntry e d f s c n a prior skip = .inr r) :
     16 < f ∧ ∃ h k, enter e f s c n a skip = .inr h ∧ rank e f h.2 c n a prior = .inr k ∧
       regionStart d f k.2 c n a k.1 = .inr r := by
@@ -76,7 +77,7 @@ theorem checkedEntry (e : Sem) (d : Dispatch) (f : W) (s : Store) (c : Context) 
         exact ⟨space,h,k,pre,dec,returned⟩
 
 theorem recursiveEntry (e : Sem) (d : Dispatch) (f : W) (s : Store) (c : Context)
-    (n : Node) (a : Args) (prior : W) (p : Blocks) (skip : Bool) (r : Done ⊕ Nat)
+    (n : Node) (a : Args) (prior : W) (p : Blocks) (skip : Bool) (r : Done ⊕ Suspension)
     (declared : n.regions.variant = .inr p)
     (returned : bodyEntry e d f s c n a (.inr prior) skip = .inr r) :
     ∃ w t, 0 ≤ w ∧ w < prior ∧ regionStart d f t c n a (.inr w) = .inr r := by
