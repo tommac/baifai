@@ -14,9 +14,9 @@ Each demand stands here once. Its state is what its small programs did when this
 |---|---|---|---|---|---|---|---|
 | closing-brackets | A closing bracket that closes nothing is taken out when only one deletion compiles | language | 329 | 297 (343) |  | 14 | open |
 | loops | A loop is said where it is used, can stop early and needs no written measure | language | 93 | 0 (7) | 8287 in 671 | 11 | open |
-| arithmetic-in-proofs | Safe arithmetic is one step for the prover, and ways that meet again are followed once | proof | 69 | 52 (134) | 175 in 113 | 16 | open |
+| arithmetic-in-proofs | Safe arithmetic is one step for the prover, and ways that meet again are followed once | proof | 70 | 52 (134) | 175 in 113 | 17 | open |
+| what-a-verdict-rests-on | A verdict is never given over nothing or by mistake, and it says what it took as given and who made it | proof | 59 |  |  | 59 | open |
 | type-from-place | none, (some x), (ok x) and (err e) take their type from the place they stand in | language | 58 | 20 (12) | 3541 in 251 | 3 | open |
-| what-a-verdict-rests-on | A verdict is never given over nothing or by mistake, and it says what it took as given and who made it | proof | 48 |  |  | 48 | open |
 | free-names | A word is refused as a name only where it could be read in two ways | language | 47 | 46 (0) |  | 1 | open |
 | default-for-missing | (get_or X d) takes the value out of every option and result, and reads a byte | language | 45 | 34 (0) | 1006 in 371 | 1 | open |
 | short-form-with-types | What runs in the short form also compiles with types, one function at a time | short | 39 |  |  | 39 | open |

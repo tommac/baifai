@@ -1,0 +1,19 @@
+Demand: what-a-verdict-rests-on
+
+| Iteration | Evidence | Recommendation and test | Status |
+|---|---|---|---|
+| Execute inspected VM control flow | Swapping the two BR destinations changes the result on identical guest bytes. Rejecting a tick at the inclusive cap loses a valid result. | State a BAIFAI relation from input handles and body budget to result, remaining ticks and failure. Require both independent mutants to break this relation. | Checked for the two projected bodies in Lean. General VM refinement open. Unsigned. |
+
+# Prove body execution and failure together
+
+**Observation.** The loaded target needs one comparison, one branch and one return. A single mathematical branch obscures when the VM must charge the first two ticks. On the same target bytes with arguments (−1, 10), exchanging the destinations returns −1 and changing the body tick test from greater-than to greater-than-or-equal refuses the third step. Both defects survive a check of the target bytes alone.
+
+**Proposal.** Let a BAIFAI contract bind the inspected instruction graph, argument handles, arena extension, projected step counters and explicit resource error to one named result. Distinguish an unsupported proof step from a proved VM failure. A branch must preserve its register vector and pass its selected PC to the next block. A successful return at exactly the inclusive cap must be allowed. Define these obligations in BAIFAI with no external proof generator.
+
+**Acceptance test.** Run `python3 -B tests/vm_transition.py target/cli/baifai target/baifai/rebuilt.bf ../BAIFAIProver` with the five sources pinned by the loaded witness. Require the branch, checker, capacity and budget theorems, both changed VM outcomes and every rejection in the real VM replay. Reject an absent graph, an unsupported jump and changed inputs during replay.
+
+**Boundary.** The [test harness](../../tests/vm_transition.py) feeds 145 selected blocks of 24 functions from the guest-rebuilt VM into the [Lean test](../../tests/vm_transition.lean). The kernel reduces the region loop, instruction loop, fast equality dispatch, register write, BR, RET, argument lookup, step limits and error propagation. Entry assumes body execution with tracing off, zero body and contract counters, depth setting 1,000, internal fuel 16,509 and sufficient host resources. It checks the target at three and two body steps, plus an internal fuel failure at 17. The checker at nine body steps costs three, five, seven or nine according to its first mismatch. These are separate from contract steps. The direct VM calls are finite tests.
+
+The model trusts the inspector and translation to SSA data, reconstructed EQ register numbers in the two layouts, primitive meanings and the symbolic integer comparison. It erases unrelated state, strings and diagnostic details. It uses the loaded witness's append-only arena projection and bound for the target. The checker initially assumes valid handles and integer equality with each specified literal. The theorem starts after loading and outside contract execution. The slow instruction path, other budgets, other opcodes, general loading, effects, machine code and full VM refinement remain open. No change to deployment authority or signed population.
+
+**Attempts and measurement.** The first draft could not import the still-building Loaded object. A scratch import exposed an ambiguous identifier. The first assembled proof then passed. Adding EQ dispatch and budget failures passed. The first composition left an unreduced fallback guard and local binding. Explicit reduction fixed both without narrowing the domain. The first five Lean drafts contained 2,461, 2,461, 2,866, 4,415 and 4,439 visible `o200k_base` tokens. The two-mutant proof and harness contained 4,554 and 3,628 respectively. Provider totals are unavailable.

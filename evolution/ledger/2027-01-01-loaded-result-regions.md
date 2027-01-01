@@ -1,0 +1,19 @@
+Demand: what-a-verdict-rests-on
+
+| Iteration | Evidence | Recommendation and test | Status |
+|---|---|---|---|
+| Connect an export to its actual result predicate | Two postcondition-only edits left both executable bodies unchanged and the VM rejected both witness calls. | Expose the decoded contract region to BAIFAI proofs. Require independent equality with the approved result, complete consumption and refusal of stale aliases and changed operands. | Two projected entries checked. General loader and VM contract execution open. Unsigned. |
+
+# Prove which result predicate belongs to a loaded function
+
+Unsigned proposal. No change to the signed population.
+
+**Observation.** The [previous loaded experiment](../../tests/guarantee_loaded.py) skipped 50 and 86 bytes using known postcondition sizes. That was sufficient to study the two executable bodies. It could not distinguish changed requirements with those same sizes. For the same inputs and bodies, changing just the true arm of each postcondition makes the VM reject 10 for `choose(-1,10)` and 1 for `admit(0,-1,1,0)`. The strict guest reported `E_COUNTEREXAMPLE` and `E_TOTAL_UNPROVEN` respectively. The test built private uncertified images for the VM witnesses. Neither edit became an approved requirement.
+
+**Proposal.** Let BAIFAI express an exact parser result over a byte slice, with its consumed length, remaining bytes, resolved export and decoded result predicate. Enable a contract asserting that the predicate's value for every result agrees with the externally required property. Bind this to the function's node, type indexes, precondition, body and entry state. Require separate evidence that the production interpreter evaluates the predicate correctly. Preserve the original operator pin and all limits.
+
+**Acceptance test.** Repeat the [loader test](../../tests/vm_loader.py) and [composition](../../tests/vm_loader_chain.lean) with the two reviewed images and no supplied postcondition lengths. Require the single alias and node, signed comparisons, exact join, body and entire remaining container. For every signed input, check the accepted descriptor identifies the decoded branch and the projected body result satisfies the decoded predicate. Reject missing or changed alias targets, argument count, node lengths, certificate links, wrong return register, modified comparison, body and contract edits. Refuse a changed start block, including a Boolean substituted for integer zero. Keep the two-step resource control.
+
+**Boundary and build evidence.** Lean 4.37.1 checked the [parser](../../tests/vm_loader.lean) and composed it with the projected VM transitions. The 322-byte target and 406-byte checker have one pure i64 function each, an ASCII alias and a four-block result predicate. The proof assumes the reviewed translation of those instructions and the projected VM operations. The initial target arena must have length plus one below 2⁶². Python and the guest check hashes. The harness exercises 13 VM calls, including stale integrity evidence and malformed payloads with recomputed transport checksums. The general loader, JSON conversion, static checks, VM evaluation of contracts, arbitrary opcodes and native execution are outside these theorems. The production evidence scope stays unchanged.
+
+**Attempts and measurement.** The first 1,922-token parser draft left literal bounds unsolved. A 1,828-token rewrite still needed to relate the conjunction to its negation. The 2,992-token integrated draft also left two guards open. Explicit case splits and guard reduction discharged them. The first composition run waited on unresolved transition proof obligations. The final loader, replay harness and composition contain 3,141, 3,365 and 1,007 visible `o200k_base` tokens. Counts refer to file text on the development Mac. Provider totals are unavailable.

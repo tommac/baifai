@@ -179,6 +179,17 @@ Prioritize missing operations by the number of complete entry points they unlock
 5. **Move to real compiler entry points.** Connect the existing Lean models of `bin.u8` and `bin.uleb128` to their loaded functions for every 64-bit argument. Then cover calls, tuples, tagged values, bytes and terminating loops, followed by the codec, linker, static checks and parser. Prove each pass for arbitrary accepted inputs before claiming universal compiler correctness. Include frontend lowering when the claim begins at compact source.
 6. **Cover effects and other targets.** Relate observable traces and budgets over arbitrary sequences of calls to the operator policy. Check exhaustion, denied effects and target-specific behavior. Establish separate results for native code, runtime interfaces and hardware assumptions.
 
+### Replay interpreter proofs by edition
+
+The [interpreter proofs](../verification/loaded/VM.md) separate loading, checked
+execution, call handling, register storage, arithmetic and collection lookups.
+Run `make vm-refinement` on the 2.3.1 interpreter. On this branch,
+`make proof-pilots` includes `make vm-tail-refinement`. The tail-call edition has
+separate source and image pins. No proof transfers by version number.
+The pass harness checks list-register preservation against every fresh
+translation witness, including compiler successors. A strict safety proof,
+a required-result proof and a runtime simulation remain separate requirements.
+
 ### Reproduce the first three experiments
 
 Use the rebuilt guest command on Apple silicon, Lean 4.37.1, the development model sources pinned by the [decoder test](../tests/guarantee_model.py), the companion checkout in `evolution/prover.lock` and a library checkout containing the frozen commit. The two companion paths can differ.
