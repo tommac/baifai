@@ -1,5 +1,9 @@
 # Bound live activations independently of logical calls
 
+| Iteration | Evidence | Recommendation and test | Status |
+|---|---|---|---|
+| Measure live VM activations separately from logical depth | The guest exhausted its stack at 500,000 calls. The new loop passed one million, preserving the logical depth refusal. | Require a bound for self and mutual transfers. Check exact step counts and reject stale evidence or a changed return. | Execution tested. Unsigned proposal for activation bounds and continuation proofs. |
+
 ## Observation
 
 With room for 500,010 logical calls and 5,000,000 steps, the original guest

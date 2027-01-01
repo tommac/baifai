@@ -1,5 +1,9 @@
 # Require a bounded native stack at a named call
 
+| Iteration | Evidence | Recommendation and test | Status |
+|---|---|---|---|
+| Check native tail transfers across forwarding joins | The original ARM64 backend exhausted its stack on 13 million calls and missed a failing measure. | Offer a requirement for a native transfer. Reject a changed result column, a pending check or altered emitted code. | Transfer and trap regressions passed. Unsigned proposal for machine evidence. |
+
 ## Observation
 
 The previous native backends recognized a returned call through at most 32 blocks and followed a jump only if it passed exactly one value. The same recursion could therefore run with one frame or exhaust the stack after an edit that introduced a join. A separate shortcut for clamped recursive measures ignored unrelated work in the measure. A division that should fail on the second call returned success on ARM64.

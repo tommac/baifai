@@ -1,5 +1,9 @@
 # Tail transfers in WebAssembly
 
+| Iteration | Evidence | Recommendation and test | Status |
+|---|---|---|---|
+| Check Wasm transfers between functions | Copy and mutual transfers that previously overflowed ran a million steps in Node. | Check dispatch targets and stack bounds. Reject a changed column, invalid layout or skipped trap. | Execution tested. Layout and refinement proofs remain open. Unsigned. |
+
 The WebAssembly backend recognized self calls through at most 32 simple
 forwarding blocks. A return through a copy in the call block and a pair of
 mutually recursive functions exhausted the Node stack at a million steps.
