@@ -32,8 +32,8 @@ Each demand stands here once. Its state is what its small programs did when this
 | tree-in-a-list | An adt may hold itself anywhere, also in a list | language | 14 | 12 (31) |  | 2 | open |
 | decode-by-type | A declared type reads and writes its own text and JSON, and every fault is named with its place | language | 13 |  |  | 13 | open |
 | bare-machine | A function for a kernel takes booleans and bytes, runs in bounded stack and registers, and its machine code is checked | machine | 12 |  |  | 12 | open |
+| where-a-fault-is | Every fault has the line and the function that the author wrote, in generated helpers, in a stop at run time and in a native program too | reply | 12 |  |  | 12 | open |
 | types-of-one-base | Two types over the same base are different types, at no cost when running | language | 11 |  |  | 11 | open |
-| where-a-fault-is | Every fault has the line and the function that the author wrote, in generated helpers, in a stop at run time and in a native program too | reply | 11 |  |  | 11 | open |
 | edit-in-parts | An agent reads and changes one declaration of a file, with as much around it as it asks for | tool | 9 |  |  | 9 | partly, 1 of 3 |
 | equal-values | What is equal is one value for the prover: the same call twice, a product turned round, an argument known to be 3 | proof | 9 |  |  | 9 | partly, 1 of 3 |
 | nested-types | A type between < and > is written as anywhere else: O<[I]>, R<{I S},S> | language | 9 | 8 (11) |  | 1 | open |
