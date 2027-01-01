@@ -102,7 +102,9 @@ class Indexed:
 
     def key_op(self, ty):
         kind = ty["map"][0]
-        if ty["map"][1] == "i64":
+        if kind == {"tuple": ["bytes", {"sum": ["unit", "str"]}, "i64"]}:
+            name = "memberKeys"
+        elif ty["map"][1] == "i64":
             name = {"str": "textKeys", "bytes": "blobKeys"}[kind]
         else:
             name = {"str": "aliasKeys", "bytes": "nodeKeys"}[kind]
@@ -135,8 +137,12 @@ class Indexed:
             sub, bound, count = self.defs[params[-1]]
             require(sub == "wsub" and bound == stop and self.defs[count] == ["wadd", idx, 1], params)
             return f"(Sum.inr {state})"
+        # The walk equation holds for every signed bound. Negative decoded
+        # counts execute zero iterations, just as the signed guard requires.
+        counted = self.defs[stop][0] == "list_len"
+        decoded = self.fn["bind"] == "bf.decode_opt_region" and self.defs[stop][:2] == ["proj", 0]
         require(params[0] == 0 and type(params[0]) is int and params[-1] == stop
-                and self.defs[stop][0] == "list_len", (head, params))
+                and (counted or decoded), (head, params))
         suffix = str(head)
         i, s = "i" + suffix, "s" + suffix
         ty = " × ".join(map(shape, types[1:-1])) or "Unit"
@@ -180,6 +186,8 @@ def indexed_equations(root, nodes, spec, label, definitions=""):
         body, callees = projection(fn, refs, indexed=indexed)
         k = ident(name)
         args = [(ident(f["bind"]), " → ".join(map(shape, [*f["in"], f["out"]]))) for f in callees]
+        if any(ins[1] == "call_self" for b in fn["body"]["b"] for ins in b["i"]):
+            args.append(("again", " → ".join(map(shape, [*fn["in"], fn["out"]]))))
         if any(ins[1] == "map_len" for b in fn["body"]["b"] for ins in b["i"]):
             args.append(("countKeys", "(String → Option Octets) → W"))
         args += list(indexed.keys.items()) + [(f"x{i}", shape(t)) for i, t in enumerate(fn["in"])]

@@ -31,6 +31,25 @@ from self_proof_traversals import check_traversals
 from self_proof_modules import check_modules
 from self_proof_assembly import check_assembly
 from self_proof_sections import check_sections
+from self_proof_region import check_region
+from self_proof_binary import check_binary
+from self_proof_type_parser import check_type_parser
+from self_proof_checker_results import check_checker_results
+from self_proof_tarjan import check_tarjan
+from self_proof_integrate import check_integrate
+from self_proof_scanner import check_scanner
+from self_proof_wire_results import check_wire_results
+from self_proof_json_values import check_json_values
+from self_proof_invoke import check_invoke
+from self_proof_region_reader import check_region_reader
+from self_proof_components import check_components
+from self_proof_compare import check_compare
+from self_proof_module_checks import check_module_checks
+from self_proof_compiler_types import check_compiler_types
+from self_proof_decimal import check_decimal
+from self_proof_maps import check_maps
+from self_proof_graphs import check_graphs
+from self_proof_words import check_words
 from self_proof_sleb import check_sleb
 from self_proof_conversions import check_conversions
 from self_proof_pipeline import check_pipeline
@@ -153,6 +172,17 @@ def results_by_node(original, guarded, closure, external, rechecked):
             and table["pinned"]["no_result_evidence"] == external["remaining"],
             "incomplete result ledger")
     return table
+
+
+def complete_results(ledger, guarded):
+    """Even an existing native postcondition cannot replace a missing result equation."""
+    candidate = ledger["guarded"]
+    ids = guarded["proved_functions"]
+    proved = {name: row["node_id"] for name, row in candidate["functions"].items()
+              if row["strict"] and row["external_equation"]}
+    require(len(proved) == 182 and proved == ids and not candidate["no_result_evidence"],
+            ("lost guarded result", sorted(ids.keys() - proved.keys())))
+    return True
 
 
 def exercise(cli, guest, root, lean):
@@ -313,23 +343,60 @@ def exercise(cli, guest, root, lean):
     sections = check_sections(cli, guest, root, module, lean, closure)
     conversions = check_conversions(cli, guest, root, module, lean, closure)
     sleb = check_sleb(cli, guest, root, module, lean, closure)
-    projected = (encoders, sleb, conversions, dispatch, traversals, formats, filesystem, decoding, pipeline, modules, assembly, sections)
+    words = check_words(cli, guest, root, module, lean, closure)
+    graphs = check_graphs(cli, guest, root, module, lean)
+    maps = check_maps(cli, guest, root, lean, guarded)
+    decimal = check_decimal(cli, guest, root, module, lean, guarded)
+    compiler_types = check_compiler_types(cli, guest, root, module, lean, closure)
+    module_checks = check_module_checks(cli, guest, root, module, lean, closure)
+    compare = check_compare(cli, guest, root, lean, guarded)
+    components = check_components(cli, guest, root, module, lean, closure)
+    region_reader = check_region_reader(cli, guest, root, module, lean, closure)
+    invoke = check_invoke(cli, guest, root, lean, guarded)
+    json_values = check_json_values(cli, guest, root, module, lean, guarded)
+    wire_results = check_wire_results(cli, guest, root, module, lean, guarded)
+    scanner = check_scanner(cli, guest, root, module, lean, closure)
+    integrate = check_integrate(cli, guest, root, module, lean, closure)
+    tarjan = check_tarjan(cli, guest, root, module, lean, closure)
+    checker_results = check_checker_results(cli, guest, root, module, lean, closure)
+    region = check_region(cli, guest, root, lean, guarded)
+    type_parser = check_type_parser(cli, guest, root, module, lean, guarded)
+    binary = check_binary(cli, guest, root, module, lean, guarded)
+    projected = (encoders, dispatch, traversals, formats, filesystem, decoding, pipeline, modules,
+                 assembly, sections, conversions, sleb, words, graphs, compiler_types, module_checks,
+                 components, region_reader, scanner, integrate, tarjan, checker_results)
+    candidate_checks = dict(maps=maps, decimal=decimal, compare=compare, invoke=invoke,
+                            json_values=json_values, wire_results=wire_results, region=region,
+                            type_parser=type_parser, binary=binary)
     evidence_names = set(constants["entries"]) | set(selected) | set(remap["closure"]) | set(structural["linked_safety"])
     for suite in projected:
         evidence_names.update(suite["covered"])
     require(sorted(evidence_names) == baseline["external_results"]
             and evidence_names <= set(closure["proved_functions"]), "lost external result evidence")
     if lean:
-        kernels = (*projected, entries, widths, padded, visited, loop_rules, remap, structural, signed, guarded)
+        kernels = (*projected, *candidate_checks.values(), entries, widths, padded, visited,
+                   loop_rules, remap, structural, signed, guarded)
         require(evidence and all(suite["kernel"] for suite in kernels), "missing independent result theorem")
     external = dict(covered=sorted(evidence_names if lean else constants["entries"]),
                     remaining=sorted(fns.keys() - (evidence_names if lean else constants["entries"].keys())),
                     kernel_replayed=lean, contracts_in_compiler=counts["declared_results"])
     require(hashes == [digest(p) for p in tracked], "inputs changed during the check")
-    rechecked = {**entries["node_ids"], **widths["covered"]} if lean else {}
+    rechecked = {}
+    if lean:
+        for claims in (entries["node_ids"], widths["covered"], *(c["covered"] for c in candidate_checks.values())):
+            require(claims and rechecked.keys().isdisjoint(claims), "empty or duplicate successor proof")
+            rechecked.update(claims)
     require(all(guarded["proved_functions"].get(n) == node for n, node in rechecked.items()),
             "independent equations for a different candidate")
     ledger = results_by_node(module, guarded, closure, external, rechecked)
+    if lean:
+        complete_results(ledger, guarded)
+        for name, field, value in [("vm.invoke_fn", "node_id", "0" * 64),
+                                   ("wire.parse_type", "external_equation", False),
+                                   ("sha256.digest", "strict", False)]:
+            damaged = deepcopy(ledger)
+            damaged["guarded"]["functions"][name][field] = value
+            control(lambda: complete_results(damaged, guarded), "lost guarded evidence " + name)
     for fault in ("stale", "missing"):
         bad = deepcopy(guarded)
         if fault == "stale":
@@ -341,12 +408,22 @@ def exercise(cli, guest, root, lean):
         else:
             bad["proved_functions"].pop("vm.val_cmp")
             control(lambda: results_by_node(module, bad, closure, external, rechecked), "lost compiler result row")
-    return dict(result_ledger=ledger, guarded_entries=entries, widths=widths,
+    return dict(result_ledger=ledger, **candidate_checks, guarded_entries=entries, widths=widths,
                 cli_sha256=hashes[0], compiler_sha256=hashes[1], source_sha256=hashes[2],
                 rule_sha256=hashes[3], harness_sha256=hashes[4], baseline_sha256=hashes[5], compiler=counts,
                 closure=closure, successor=successor, guarded=guarded, quotients=quotients, list_walk=list_walk, cursors=cursors,
                 loop_rules=loop_rules, equivalence=equivalence, progress=progress, refutation=refused,
                 modules=modules, assembly=assembly, sections=sections, pipeline=pipeline,
+                checker_results=checker_results,
+                tarjan=tarjan,
+                integrate=integrate,
+                scanner=scanner,
+                region_reader=region_reader,
+                components=components,
+                module_checks=module_checks,
+                compiler_types=compiler_types,
+                graphs=graphs,
+                words=words,
                 sleb=sleb,
                 conversions=conversions, filesystem=filesystem, decoding=decoding, signed=signed,
                 dispatch=dispatch, traversals=traversals, formats=formats,

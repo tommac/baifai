@@ -448,7 +448,8 @@ def projection(fn, refs, traversal=None, indexed=None):
         active.add(index)
         visited.add(index)
         row = blocks[index]
-        keys = {"i", "p", "t", "dec", "loop"} if index == header else {"i", "p", "t"}
+        loop = index == header or index in getattr(indexed, "cutpoint_headers", ())
+        keys = {"i", "p", "t", "dec", "loop"} if loop else {"i", "p", "t"}
         require(set(row) == keys and len(slots) == len(row["p"]), row)
         env = {k: v for k, v in inherited.items() if not k.startswith("^")}
         env.update({f"^{i}": (s, t) for i, (s, t) in enumerate(zip(slots, row["p"]))})
@@ -504,6 +505,9 @@ def projection(fn, refs, traversal=None, indexed=None):
             if op == "copy":
                 return val(operands[0])
             a, ty = val(operands[0])
+            if op == "not":
+                require(ty == "bool" and len(operands) == 1, operands)
+                return f"!{a}", "bool"
             if op == "str_to_bytes":
                 return f"encodeUtf8 {a}", "bytes"
             if op == "bytes_to_str":
@@ -526,6 +530,9 @@ def projection(fn, refs, traversal=None, indexed=None):
                 return f"{a} {b}", {"sum": ["unit", ty["map"][1]]}
             if op == "map_put":
                 return f"putMap {a} {b} {arg(operands[2])}", ty
+            if op == "list_set" and hasattr(indexed, "cutpoint_headers"):
+                require(val(operands[2])[1] == ty["list"], operands)
+                return f"writeAt {a} {b} {arg(operands[2])}", {"sum": ["unit", ty]}
             if op == "list_get":
                 return f"readAt {a} {b}", {"sum": ["unit", ty["list"]]}
             if op == "byte_at":
@@ -568,6 +575,8 @@ def projection(fn, refs, traversal=None, indexed=None):
                 out = indexed.enter(dest, env, params, actual, region)
             else:
                 out = visit(env, actual) if dest == header else region(dest, env, actual)
+        elif label == "trap" and hasattr(indexed, "trap"):
+            out = indexed.trap(index, operand)
         elif label == "ret":
             out, ty = val(operand)
             require(ty == fn["out"], ty)
@@ -594,7 +603,8 @@ def projection(fn, refs, traversal=None, indexed=None):
         active.remove(index)
         return "".join(lets) + out
 
-    body = region(0, {f"${i}": (f"x{i}", t) for i, t in enumerate(fn["in"])}, [])
+    initial = {f"${i}": (f"x{i}", t) for i, t in enumerate(fn["in"])}
+    body = indexed.cases(region, initial) if hasattr(indexed, "cutpoint_headers") else region(0, initial, [])
     require(visited == set(range(len(blocks))), fn["bind"])
     return body, [refs[key] for key in sorted(deps)]
 

@@ -1,0 +1,9 @@
+Demand: what-a-verdict-rests-on
+
+| Iteration | Evidence | Recommendation and test | Status |
+|---|---|---|---|
+| Preserve parser results through ordered state changes | Parsing a type, instruction, region or declaration can extend both the pool and the reverse index. Returning a valid earlier state can silently discard an alias or a parsed instruction. | Express parser contracts as ordered folds that retain the first error and thread both outputs into the next field. Require the final alias table, type IDs, payloads, loop flag, block list, declaration kind and document aliases. Reject an isolated change to each. | The [guarded wire suite](../../tests/self_proof_wire_results.py) passed seven examples on the strictly checked candidate. The VM rejected all seven mutants. Lean 4.37.1 replayed eleven claims and rejected all seven altered equations at their equality checks. Unsigned. |
+
+The result model quantifies over typed calls, including the child parsers, and the supplied map key order. It assumes the inspector, projected operations, representable collection lengths and faithful argument forwarding. It checks the unchanged guarded node identities against the strict module evidence. These external equations do not certify an independent JSON standard, the meaning of every helper or VM and native execution.
+
+Apple silicon, guest compiler `e1ecab698581`. The examples and first combined report measured 699 and 840 visible o200k_base tokens. Failures included an incomplete comparison lemma, errors expanding a continuation and a mismatched alternative order. Six successive Lean logs measured 18,382, 18,283, 1,758, 9,657, 9,723 and 230 tokens. One run detected a changed projection input and refused its evidence. That refusal and the fresh successful run measured 233 and 959. The harness and the two final kernel files measured 8,329, 226,361 and 226,270. Provider totals are unavailable.

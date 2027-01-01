@@ -1,0 +1,9 @@
+Demand: what-a-verdict-rests-on
+
+| Iteration | Evidence | Recommendation and test | Status |
+|---|---|---|---|
+| State the unique recursive parser result | The two native postconditions require correct delegation and rejection on exhausted fuel. A walk that interns tuples as sums still passes the exhausted-fuel requirement. | Add a recursive result contract with a checked rank, a path map shared by siblings and an updated type pool threaded from one child to the next. Reject changes to the entry fuel, tuple tag, descent, ancestor insertion, map child pool or sum arity. | The [type parser suite](../../tests/self_proof_type_parser.py) preserved both guarded contracts. Two guest examples passed. The guest refused the changed wrapper at its original postcondition and the wrong tuple at the answer assertion. Lean replayed twelve claims and rejected all six altered equations. Unsigned. |
+
+The result applies to the pinned guarded parser and walk with arbitrary pure arena lookup, word lookup, field counts and type interning. It includes both indexed folds, the projected signed rank and uniqueness independent of the fallback answer. The model assumes typed inspected SSA and representable collection lengths. It leaves individual reader and interner semantics, VM refinement and native behavior separate.
+
+Apple silicon, guest compiler `e1ecab698581`. The first diagnostic check expected a test assertion where the native postcondition failed earlier. The harness now requires that precise failure and its payload. Initial Lean attempts failed on matcher transparency and normalization of the signed rank guard. The first diagnostic and successive replay logs measured 968, 825, 825, 825, 705 and 733 visible o200k_base tokens. The final harness, fixture and positive and negative Lean files measured 5,447, 686, 8,174 and 22,345. Provider totals are unavailable.

@@ -1,0 +1,11 @@
+Demand: what-a-verdict-rests-on
+
+| Iteration | Evidence | Recommendation and test | Status |
+|---|---|---|---|
+| Require the result of a recursive JSON value and its container loops | Guarded `json.parse_value` descends on every accepted call and loop backedge. Changes to the cursor, child position, node tag, object key, refusal path or rank operands can still lose the required result. | Add a native rule combining recursive equations with ranked container folds. Derive the complete ordered arena, key updates, root, first error and next cursor. Require equal answers for any fallback at exhaustion and prove the fallback unreachable. Refuse changed child IDs, keys, tags, cursors, guards and errors. | Unsigned. The [test harness](../../tests/self_proof_json_values.py) checks the guarded node and 14 Lean claims, 32 guest cases and 12 isolated faulty implementations. The native result contract remains open. |
+
+The guarded node starts with `038c0246068f`. The test projects the actual SSA and rank, checks both latch transfers and their refusal block, and projects the arena append helper. Lean 4.37.1 checks the element and key transitions, proves strict descent of accepted transfers, removes the artificial fuel and fallback from the result equations, and proves uniqueness for every byte sequence, signed starting index and initial arena.
+
+The claim uses the same typed whitespace, string, integer and byte-slice operations on both sides. It trusts guest inspection, projection, primitive semantics and the link to the VM. This supplies no proof of grammar compliance, memory or runtime sufficiency, or native execution. In particular, the guarded guest accepts an unescaped newline inside quotes, bytes `22 0a 22`. A direct string test returned newline and cursor 3. The value fixture preserves this as a limitation of the shared reader.
+
+The standalone test used the saved guarded receipt. The integrated test supplies current evidence. Visible o200k_base token counts in the retained logs were 289 and 137 for the separate newline check, 18, 177, 0, 98 and 0 for the projection and induction trials, then 444 and 573 for the combined tests. The failed trials exposed two Lean name collisions and a signed comparison rewrite. The final harness measured 7,436 and generated Lean 9,313. Provider totals unavailable.

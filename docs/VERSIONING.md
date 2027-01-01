@@ -1,5 +1,9 @@
 # BAIFAI — Versioning and Release Boundary
 
+## Version 2.3.3
+
+The verifier checks additional loop, recursive call and result obligations. Re-run strict checks on the exact bytes. The release retains the v3 guest and the 2.3.2 VM. The guarded compiler and its separate result proofs are regression targets. They do not authorize replacing the pinned compiler. See [self-proof checks](VERIFICATION.md#self-proof-checks).
+
 ## Version 2.3.2
 
 The guest VM runs [tail calls](LANGUAGE.md#tail-calls) without growing the machine stack per call. Logical depth and step limits still apply. Native backends follow longer return paths and preserve traps in recursive measures. The WebAssembly backend supports cross-function tail transfers with its existing contract policy.
