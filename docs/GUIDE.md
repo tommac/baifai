@@ -857,6 +857,7 @@ show square(7)
 - In the short form `"none"` is text. A missing list element read as `xs[i]` can report `no place 2 (list index)`. Written tests can match the list, text or tuple suffix. The typed `show` display shortens a message in the form `line 3: no place 2 (list index)` to `line 3: no place 2`, including when an explicit failure uses that exact diagnostic format. The portable assertion is `fails "no place 2"`.
 - A missing item in `xs.index(x)` for a list raises `ValueError` without formatting `x` in the untyped interpreter. A handler sees `list.index(x): x not in list`, as on CPython 3.14. A scalar missing from a list can still appear in an uncaught `show` diagnostic such as `7 is not in list`. CPython 3.13 uses that older wording even in a handler.
 - In untyped Python, empty bytes decode to empty text without looking up the codec. The encoding and error names must still be text without embedded NULs. In `bisect`, a negative integer `lo` raises `ValueError` before the sequence is inspected.
+- An empty untyped `range` can have integer bounds or a step beyond signed 64 bits. A zero step still raises `ValueError`. A nonempty range with any argument beyond signed 64 bits still raises `OverflowError`.
 - Assigned `None` is a value. Unassigned reads fail, including after zero loop iterations.
 - `match` can name a local (`match = re.fullmatch(r"([a-z]+)" s)`). For patterns use `match x` with indented cases.
 - In the interpreter, `m.lastindex` identifies the last capture to close, even after a repeat.

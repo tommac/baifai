@@ -1152,6 +1152,40 @@ def insert(a, x, lo):
     print(f"{len(calls)} codec and sequence boundary calls checked")
 
 
+def empty_wide_ranges():
+    """67e168517d. Direction must be decided before narrowing any argument."""
+    src = """def describe(r):
+    return r.start, r.stop, r.step, repr(r), len(r), list(r), bool(r), r == range(0)
+def sliced(r, step):
+    return describe(r[::step])
+def construct(x, y, s):
+    try:
+        return describe(range(x, y, s))
+    except Exception as e:
+        return type(e).__name__
+"""
+    calls = ["list(range(255577498328323693956078763928809039121500432, 3228447))",
+             "describe(range(-2**80))", "describe(range(2**80, 1))",
+             "describe(range(-2**80, 4, -1))", "describe(range(7, 7, 2**80))",
+             "describe(range(2**80+1, 2**80))", "sliced(range(2**80, 1), -1)",
+             "sliced(range(7, 7, 2**80), -3)", "sliced(range(2**80, 1), 2**80)",
+             "describe(range(4, -1, -2))", "construct(2**80, 0, 0)",
+             "construct(0, 0, 0)", "construct(2**80, None, 1)"]
+    want = python(src, calls)
+    with tempfile.TemporaryDirectory() as td:
+        code, got = free(Path(td), src, calls)
+        if not want or code or got != want:
+            raise AssertionError(("empty wide ranges", code, want, got))
+        # Never materialize a large reference range. Nonempty wide ranges
+        # are still outside this interpreter's signed iteration domain.
+        for expr in ["range(2**80)", "range(2**80, 2**80+1)", "range(1, 0, -2**80)"]:
+            code, got = free(Path(td), src, [expr])
+            why = "a range of whole numbers with more than 64 bits isn't there yet"
+            if code or not re.fullmatch(r'fails: line \d+: OverflowError: ' + re.escape(why + f'\n"{MARK}0"\n'), got):
+                raise AssertionError(("wide range refusal", expr, code, got))
+    print(f"{len(calls)} range comparisons and three wide refusals checked")
+
+
 def json_quoting():
     """A top-level string needs quoting before any attempt to expand indent."""
     # 1c54b156b4, python_calls. Keep the original size, signs and surrounding failures.
@@ -1323,6 +1357,7 @@ def main():
     failure_rendering()
     list_index_failures()
     decode_and_bisect()
+    empty_wide_ranges()
     json_quoting()
     sheet_spelling(not o.free and o.only is None)
     if not o.free and o.only is None: late_locals()
