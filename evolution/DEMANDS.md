@@ -14,12 +14,12 @@ Each demand stands here once. Its state is what its small programs did when this
 |---|---|---|---|---|---|---|---|
 | closing-brackets | A closing bracket that closes nothing is taken out when only one deletion compiles | language | 329 | 297 (343) |  | 14 | open |
 | loops | A loop is said where it is used, can stop early and needs no written measure | language | 93 | 0 (7) | 8287 in 671 | 11 | open |
-| arithmetic-in-proofs | Safe arithmetic is one step for the prover, and ways that meet again are followed once | proof | 67 | 52 (134) | 175 in 113 | 14 | open |
+| arithmetic-in-proofs | Safe arithmetic is one step for the prover, and ways that meet again are followed once | proof | 69 | 52 (134) | 175 in 113 | 16 | open |
 | type-from-place | none, (some x), (ok x) and (err e) take their type from the place they stand in | language | 58 | 20 (12) | 3541 in 251 | 3 | open |
 | free-names | A word is refused as a name only where it could be read in two ways | language | 47 | 46 (0) |  | 1 | open |
 | default-for-missing | (get_or X d) takes the value out of every option and result, and reads a byte | language | 45 | 34 (0) | 1006 in 371 | 1 | open |
+| what-a-verdict-rests-on | A verdict is never given over nothing or by mistake, and it says what it took as given and who made it | proof | 44 |  |  | 44 | open |
 | short-form-with-types | What runs in the short form also compiles with types, one function at a time | short | 38 |  |  | 38 | open |
-| what-a-verdict-rests-on | A verdict is never given over nothing or by mistake, and it says what it took as given and who made it | proof | 37 |  |  | 37 | open |
 | records | The fields of a value have names, and one of them is changed without writing the others | language | 34 |  | 2916 in 109 | 5 | open |
 | sealed-types | Only the functions named in its declaration make a value of a sealed type | language | 24 |  |  | 24 | open |
 | short-form-replies | The short form says where a check failed and with what, tries calls that nobody wrote, and ends calls that don't | short | 23 |  |  | 23 | partly, 1 of 2 |

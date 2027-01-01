@@ -133,16 +133,17 @@ def check_cursors(cli, guest, root, module, lean=False):
             and build["guest"]["compiler_sha256"] == identities[1] and not checked["partial"]
             and helper["node_id"] == SOURCES and "post" in helper and "pre" not in helper
             and not helper["eff"], "review cursor helper guarantee")
-    result = run("build-total", src, out, "--link", verifier, refuse=True)
-    error, = result["diagnostics"]
-    require(not result["success"] and not result.get("total_proven") and not out.exists()
-            and "proof_scope" not in result and error["alias"] == "cursor_sources"
-            and error["code"] == "E_TOTAL_UNPROVEN" and error["details"]["obligation"] == "form"
-            and "overruled_proof" not in error["details"], "review cursor helper result")
+    result = run("build-total", src, out, "--link", verifier)
+    report, = [r for r in result["verification"] if r.get("alias") == "cursor_sources"]
+    require(result["success"] and result["total_proven"] and not result["diagnostics"]
+            and result["proof_scope"] == scope(out, guest) and result["guest"] == build["guest"]
+            and result["program_id"] == checked["program_id"] and report["node_id"] == SOURCES
+            and report["certificate"] == dict(status="proven", tier=1, solver="native-return-paths"),
+            "lost cursor helper result")
     kernel = cursor_kernel(root, checked, helper) if lean else None
     require(identities == list(map(digest, inputs)), "changed cursor proof inputs")
     return dict(scope=positive, refusals=sorted(e["alias"] for e in errors),
-                open_helper=dict(cursor_sources=SOURCES), kernel=kernel)
+                proved_helper=dict(cursor_sources=SOURCES), helper_scope=result["proof_scope"], kernel=kernel)
 
 
 def cursor_expression(node, region):

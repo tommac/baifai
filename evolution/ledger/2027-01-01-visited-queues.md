@@ -1,0 +1,5 @@
+Demand: what-a-verdict-rests-on
+
+| Iteration | Evidence | Recommendation and test | Status |
+|---|---|---|---|
+| Prove queue progress from a visited set | The original two graph functions stopped at moving queue bounds. A private six-operand rank change proved a different program. The original uses a vertex count. An initial proof draft used a local before its definition. | Track the number of true bits through paired conditional queue and visited-list updates. Check adjacency bounds, successful list operations and every incoming edge. Preserve the original graph bodies, reject a forged getter or dropped mark, and accept a changed return for safety only. | Unsigned. The unmodified twelve-node native strict subset rose from ten to twelve proofs. All 32 mutated graphs were refused. Lean checked six list and arithmetic claims. Termination and safety are covered. Output correctness and concrete machine refinement remain open. The isolated BAIFAI fragment and test measured 3,350 whitespace tokens and 31,133 bytes. Provider totals were unavailable. |

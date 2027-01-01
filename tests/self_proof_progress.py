@@ -6,6 +6,7 @@ import os
 import subprocess
 
 from guarantees import digest, require, scope
+from self_proof_paths import check_path_results
 from self_proof_rank import check_rank
 from self_proof_native_results import check_native_results
 
@@ -197,7 +198,7 @@ def check_rules(run, cli, guest, root, baseline):
     identity = digest(verifier)
     expected = baseline["rule_helpers"]
     closed = set(baseline["rule_closed"])
-    require(len(expected) == 36 and closed < expected.keys(), "missing verifier obligation")
+    require(len(expected) == 37 and closed == expected.keys() and not baseline["rule_refusals"], "missing verifier obligation")
     def imports(label, names):
         src = root / (label + ".bfc")
         ids = " ".join("@" + name for name in sorted(names))
@@ -215,22 +216,17 @@ def check_rules(run, cli, guest, root, baseline):
             and all("post" in f and "pre" not in f and "cert" not in f and f["eff"] == []
                     and module["aliases"][name] == "#" + f["node_id"] for name, f in rows.items()),
             "changed rule body or contract")
-    denied = root / "denied.bf"
-    res = run("build-total", src, denied, "--link", verifier, refuse=True)
-    errors = res["diagnostics"]
-    actual = {e.get("alias") or "#" + e["node_id"]: e["details"]["obligation"] for e in errors}
-    require(not denied.exists() and not res["success"] and not res.get("total_proven") and "proof_scope" not in res
-            and all(e["code"] == "E_TOTAL_UNPROVEN" and "overruled_proof" not in e["details"] for e in errors)
-            and len(actual) == len(errors) and actual == baseline["rule_refusals"], ("review helper gaps", actual))
-
+    # A refusal from any dependency now fails the gate. Demand the entire original
+    # module with a fresh proof on every node, including unaliased definitions.
     strict = root / "closed-rules.bf"
-    proof = run("build-total", imports("closed-rules", closed), strict, "--link", verifier)
+    proof = run("build-total", src, strict, "--link", verifier)
     checked = run("inspect", strict)
     reports = {r["node_id"]: r for r in proof["verification"]}
     require(proof["total_proven"] and proof["success"] and not proof["diagnostics"]
             and proof["proof_scope"] == scope(strict, guest) and proof["guest"]["cross_checked"]
             and proof["guest"]["compiler_sha256"] == digest(guest)
-            and checked["program_id"] == proof["program_id"] and not checked["partial"]
+            and checked["program_id"] == proof["program_id"] == module["program_id"] and not checked["partial"]
+            and proof["guest"]["sha256"] == digest(raw) and sorted(reports) == baseline["rule_dependencies"]
             and len(reports) == len(proof["verification"]) == len(checked["declarations"])
             and {n for n, node in expected.items() if node in reports} == closed, "incomplete rule proof")
     for fn in checked["declarations"]:
@@ -239,6 +235,11 @@ def check_rules(run, cli, guest, root, baseline):
         require(cert["status"] == "proven" and cert["solver"] and report.get("alias") == fn.get("bind")
                 and fn["cert"] == dict(cert, status="claimed", verdict="proven"), ("rule proof", fn["node_id"]))
 
+    original = deepcopy(checked)
+    for fn in original["declarations"]:
+        del fn["cert"]
+    require(original == module, "proof annotations changed the checked helper module")
+    paths = check_path_results(run, root, checked, reports, guest)
     controls = COUNT.with_name("verification-inputs.bfc")
     image = root / "inputs.bf"
     assembled = run("assemble", controls, image, "--link", verifier)
@@ -253,5 +254,5 @@ def check_rules(run, cli, guest, root, baseline):
             == {"empty_queue_graph", "duplicates", "product_no_slots", "missing_true", "failure_sticks"}
             and identity == digest(verifier) == digest(cli.parent / "1/verifier.bf"), "verifier input regression")
     return dict(program_id=module["program_id"], proof_scope=proof["proof_scope"], verifier_sha256=identity,
-                controls_sha256=digest(controls), failures=actual, proven_results=sorted(closed),
+                controls_sha256=digest(controls), paths=paths, failures={}, dependencies=len(reports), proven_results=sorted(closed),
                 open_results=sorted(expected.keys() - closed))

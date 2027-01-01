@@ -10,7 +10,7 @@ This guide is also [a web page](https://baifai.dev/docs/guide/) and [plain text]
 
 ## Write for the machine
 
-State the required result of each new function with `!` and prove it with `build-total`. Keep the original input domain and requirements if the proof fails. Report the missing proof. A safety proof alone allows wrong answers. Specify tests, limits and requirements. [Report](https://github.com/tommac/baifai/issues) needless manual steps when authorized.
+State the required result of each new function with `!` and prove it with `build-total`. Keep the original input domain and requirements if the proof fails. Report the missing proof. A safety proof alone allows wrong answers. A branch can meet a result bound even when its test compares lists. For example, both branches of `(if (== $0 $1) 0 1)` meet `(>= $ret 0)`. A negative branch must still be ruled out or rejected. Specify tests, limits and requirements. [Report](https://github.com/tommac/baifai/issues) needless manual steps when authorized.
 
 ## The language in one minute
 

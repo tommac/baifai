@@ -1,7 +1,7 @@
 """Regression tests for guest proof scope and observable VM behavior.
 
 Run python3 -B tests/guarantees.py target/cli/baifai target/baifai/rebuilt.bf.
-Append --replay to validate the compiler's own translation and the five division fixtures.
+Append --replay to validate the compiler, both successor candidates and the five division fixtures.
 The output records this run only. Nothing reads it to decide a later build.
 """
 import hashlib
@@ -279,6 +279,7 @@ def replay(cli, guest, folder, results):
     """Use a fresh build of the locked companion. Compare only to guest-produced bytes."""
     from guarantee_compiler import compiler_replay, unique
     from self_proof_successor import edition, SOURCE, IMAGE
+    import self_proof_guarded as guard
 
     root = Path(__file__).resolve().parents[1]
     require(cli == (root / "target/cli/baifai").resolve()
@@ -302,9 +303,12 @@ def replay(cli, guest, folder, results):
     proposal = folder / "type-arena.bf2.json"
     proposal.write_text(edition())
     require(digest(proposal) == SOURCE, "different parser proposal")
-    for case in ["compiler", "extra-" + SOURCE, *("extra-" + r["wire_sha256"] for r in cases)]:
+    guarded = folder / "guarded.bf2.json"
+    guarded.write_text(guard.edition())
+    require(digest(guarded) == guard.SOURCE, "different progress proposal")
+    for case in ["compiler", "extra-" + SOURCE, "extra-" + guard.SOURCE, *("extra-" + r["wire_sha256"] for r in cases)]:
         (out / case / "verified.json").unlink(missing_ok=True)
-    subprocess.run([sys.executable, "-B", "verification/run.py", "compiler", *wires, proposal], cwd=root, env=env,
+    subprocess.run([sys.executable, "-B", "verification/run.py", "compiler", *wires, proposal, guarded], cwd=root, env=env,
                    check=True, stdout=sys.stderr)
     for r in cases:
         record = out / ("extra-" + r["wire_sha256"])
@@ -319,18 +323,21 @@ def replay(cli, guest, folder, results):
         r["translation"] = dict(prover=pin, receipt_sha256=digest(record / "verified.json"),
                                 lean=receipt["lean_toolchain"], regions=receipt["regions"], rows=receipt["replay_rows"])
     report = compiler_replay(root, guest, src, pin)
-    record = out / ("extra-" + SOURCE)
-    receipt = json.loads((record / "verified.json").read_bytes(), object_pairs_hook=unique)
-    require(receipt["source_sha256"] == receipt["wire_sha256"] == digest(proposal) == SOURCE
-            and receipt["compiler_sha256"] == digest(guest)
-            and receipt["output_sha256"] == digest(record / "verified.bf") == IMAGE
-            and receipt["library_theorem"] == "program" and receipt["replay_rows"] > 0
-            and receipt["witness_sha256"] == digest(record / "Witness.lean")
-            and receipt["labels_sha256"] == digest(record / "labels.json")
-            and receipt["lean_regions"] == receipt["regions"] == 196, "missing candidate translation proof")
-    report["candidate_translation"] = dict(prover=pin, receipt_sha256=digest(record / "verified.json"),
-                                            source_sha256=SOURCE, image_sha256=IMAGE, released=False,
-                                            regions=receipt["regions"], rows=receipt["replay_rows"])
+    for key, path, src_hash, image_hash, regions in (
+            ("candidate_translation", proposal, SOURCE, IMAGE, 196),
+            ("guarded_translation", guarded, guard.SOURCE, guard.IMAGE, 196)):
+        record = out / ("extra-" + src_hash)
+        receipt = json.loads((record / "verified.json").read_bytes(), object_pairs_hook=unique)
+        require(receipt["source_sha256"] == receipt["wire_sha256"] == digest(path) == src_hash
+                and receipt["compiler_sha256"] == digest(guest)
+                and receipt["output_sha256"] == digest(record / "verified.bf") == image_hash
+                and receipt["library_theorem"] == "program" and receipt["replay_rows"] > 0
+                and receipt["witness_sha256"] == digest(record / "Witness.lean")
+                and receipt["labels_sha256"] == digest(record / "labels.json")
+                and receipt["lean_regions"] == receipt["regions"] == regions, ("missing translation proof", key))
+        report[key] = dict(prover=pin, receipt_sha256=digest(record / "verified.json"),
+                           source_sha256=src_hash, image_sha256=image_hash, released=False,
+                           regions=receipt["regions"], rows=receipt["replay_rows"])
     return report
 
 
