@@ -1,3 +1,5 @@
+Demand: short-form-replies
+
 | Iteration | Evidence | Recommendation and test | Status |
 |---|---|---|---|
 | Distinguish a failure class from its text | The Mac comparison for c60c6b05a5/124 read the bare message ValueErrorValueError as the class. The short interpreter caught ValueError and kept the correct arguments. | Return the actual failure class, message, call index and origin in a structured diagnostic separate from display bytes. A message containing a class name, a line prefix or an empty string must preserve the underlying class. Keep both positive and negative text assertions unchanged. | Unsigned. The differential test now checks the class independently for ambiguous generated calls. Structured diagnostics for these displays remain open. |

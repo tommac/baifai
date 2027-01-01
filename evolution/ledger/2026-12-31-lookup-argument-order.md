@@ -1,3 +1,5 @@
+Demand: short-form-with-types
+
 | Iteration | Evidence | Recommendation and test | Status |
 |---|---|---|---|
 | Preserve an explicit argument even when a value is found | A typed lookup selected a present tuple and skipped division by zero or a missing-key lookup in its default. Pop, setdefault and next could also skip the failure. | Distinguish evaluated call arguments from deferred alternatives in the lowered representation. Probe both a successful lookup and a miss, ordered maps, nested defaults, failed replacement and an iterator with a default. Require the same first failure and forbid any artifact on a false assertion. | Unsigned repair under test. |

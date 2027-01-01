@@ -1,3 +1,5 @@
+Demand: short-form-with-types
+
 | Iteration | Evidence | Recommendation and test | Status |
 |---|---|---|---|
 | Preserve the stopping point of a generator | Eagerly materializing an input can make an expected failure pass after the consumer has already stopped. Reusing the same generator can restart it. | Lower an iterator to a cursor with a single next operation. Run one test per possible failure position, compare the ordered trace and require the correct answer and its opposite. Include a fresh and a partly consumed cursor. Recover the refused right cases without accepting their opposites. | Unsigned conservative filter. Full cursor support remains open. |

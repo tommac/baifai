@@ -1,3 +1,5 @@
+Demand: short-form-replies
+
 | Iteration | Evidence | Recommendation and test | Status |
 |---|---|---|---|
 | Keep test truth separate from observed values | The plain interpreter accepted True == False. A successful comparison and a failed comparison with true on the left both carried true. A generator shortcut also skipped explicit defaults. | Represent a checked comparison as its own tagged observation. Keep truth, value, position and failure separate through rendering. Require the original expected value, the converse assertion, True == 1, True == 2 and a failing default with a nonempty generator. | Unsigned local repair. |

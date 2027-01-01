@@ -1,3 +1,5 @@
+Demand: equal-values
+
 | Iteration | Evidence | Recommendation and test | Status |
 |---|---|---|---|
 | Distinguish reading a guard from asserting a new fact | Both commands rejected engine program 1c54b156b4/6 for a separate precondition violation. They disagreed on f9. Its pure calls have the same input, so subtracting their results gives zero. 2.3.0 and the initial guest proved it. The frozen command could not exclude different arms from the two calls. | Carry the origin of an equality, including the original region and arguments, in the proof record. Admit an inlined relation only when both calls are proved safe and their identities and ordered inputs can be matched by independently checked evidence. Require the original f9 and a reversed guard, reject mismatched arguments and replay each trap. | Withdrawn: an exact judge replaced the comparison that asked for it, see [the judge](2026-12-31-an-exact-judge-for-proofs.md). Before that: unsigned. The conservative change gives up the f9 safety proof. The stronger witness and independent replay remain open. |

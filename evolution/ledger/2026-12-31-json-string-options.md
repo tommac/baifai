@@ -1,3 +1,5 @@
+Demand: python-spelling
+
 | Iteration | Evidence | Recommendation and test | Status |
 |---|---|---|---|
 | Evaluate only the options needed to quote a JSON string | Mac comparison 1c54b156b4 failed on the empty string with a 57-digit indent. Text quoted with ASCII escaping also left U+007F literal. | Derive library compatibility tests from the order of validation, conversion and allocation. Test positive and negative oversized indents, malformed separator pairs, non-string values and nested control bytes against CPython. | Unsigned local repair. |

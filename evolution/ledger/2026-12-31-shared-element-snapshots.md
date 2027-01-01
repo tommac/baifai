@@ -1,3 +1,5 @@
+Demand: short-form-with-types
+
 | Iteration | Evidence | Recommendation and test | Status |
 |---|---|---|---|
 | A fresh container can still share its elements | The guest e6d01b7317d0 accepted the claim that after a shallow list copy and a write to its first list, the original first list still had length one. In 62 additional pairs, with repetitions, it accepted 26 wrong answers. Following the inputs of direct initializers stopped the slice failure but left writes through branches and helpers. Grouping those statements and refusing unsafe captures stopped all 26. Two valid scalar uses were refused. A separate ten-pair trial still exposed four stale snapshots through helpers. | Make a read depend on the identity and version of the path it observes. Distinguish changes to an outer list from changes to its elements, including slices, map copies, loops and returned aliases. Require a transitive helper read to see its own program point. Keep all negative refusals and restore scalar uses only when their dependencies establish the observed version. | Conservative lowering repair and paired controls. Precise read sets proposed, unsigned. Signed population unchanged. |

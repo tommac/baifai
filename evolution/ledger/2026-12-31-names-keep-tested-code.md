@@ -1,3 +1,5 @@
+Demand: requirements-stay
+
 | Iteration | Evidence | Recommendation and test | Status |
 |---|---|---|---|
 | Keep a tested name on the code that was tested | The public 2.3.0 accepted four edits under one approved policy that made `fee` return 0. Each reply had `success: true`, the unchanged `policy_sha256` and the approved test `bill(3) == 250` as passed, because `bill` still had the old `fee`. Policy version 2 refuses all four, in both pin modes where both apply, and accepts four honest edits of a helper or an entry. | Let an approved test follow an honest edit of what it reaches through another function: identify such a caller by its code with the entry left open, so that `bill` keeps its identity when only `fee` changes inside it. Test: an equivalent `fee` is accepted under `--edit-entry fee` with a test that calls only `bill`, and all refusals of `tests/guarantee_callers.py` stay. | Repaired on this branch. The proposal is open. Unsigned. |

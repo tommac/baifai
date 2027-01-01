@@ -1,3 +1,5 @@
+Demand: short-form-replies
+
 | Iteration | Evidence | Recommendation and test | Status |
 |---|---|---|---|
 | Distinguish an observed error from a required answer | A typed file with `f(x) = 1 // x`, `? f(1) == 1` and `show f(0)` prints a division failure and reports one passing assertion. Replacing the display with `? f(0) == 0` refuses the check and compile with `E_SHORT_TEST` and no artifact. | Give each displayed expression a typed outcome tied to its source span, separate from assertions and generated calls. Count outcomes from evaluator results, never by reading output. Try a real trap, text resembling the same trap, a successful display, no display, a trapped assertion and an exhausted run. Require the original assertion outcomes, byte identity and refusal rules. Add a field only if independent agents spend fewer tokens reaching a correct final change. | Unsigned proposal. Guide clarification and an isolated Linux regression prepared. No new language field or proof. |

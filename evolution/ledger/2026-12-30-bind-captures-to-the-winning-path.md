@@ -1,3 +1,5 @@
+Demand: python-spelling
+
 | Iteration | Evidence | Recommendation and test | Status |
 |---|---|---|---|
 | Bind captures to the matching path | Python comparison on tree 4f9cdbf9e3 returned different spans for repeated captures. In a full match of `ba` with two alternative groups for `a` and `b`, group 2 retained a value, but group 1 closed last. Guessing from the highest group number lost that order. Replaying the search for positions also duplicated matching work. | Give a successful match a typed projection of the capture offsets and last closed group from the same path. Require numbers, names and spans to agree for nested groups, abandoned alternatives, empty repetitions, stale sibling captures, bounded and Unicode input. Ensure that an unobserved group remains absent and no internal slot can be indexed as a group. Compare retrieval cost and peak space on dense and sparse matches before admitting a new type. | Interpreter repair and comparison test. Additional type proposed, unsigned. No signed population change. |

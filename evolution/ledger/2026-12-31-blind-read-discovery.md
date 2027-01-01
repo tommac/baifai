@@ -1,3 +1,5 @@
+Demand: none
+
 | Iteration | Evidence | Recommendation and test | Status |
 |---|---|---|---|
 | Separate a replay from blind discovery | The historical 30-case census takes the completed change message as the request. All 30 prompts occur verbatim within the corresponding message, 19 equal the entire message. | Register prompts before work starts, expose only the verified parent, pin source and policy externally, and keep the child diff and missed-line judge outside the reader. Reject any child ID in a request. Recover every changed line at or below 50% of the charged original characters. | Unsigned measurement proposal. Step 1.4 remains open. |

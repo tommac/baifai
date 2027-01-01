@@ -1,3 +1,5 @@
+Demand: short-form-with-types
+
 | Iteration | Evidence | Recommendation and test | Status |
 |---|---|---|---|
 | 2026-12-31, typed short form on Apple silicon | On tree `6012a8ede`, 30 incorrect successes among 80 targeted cases (78 distinct inputs). The released Mac command also accepted five incorrect programs in the smaller 19-case comparison. | Give each observation a proved input version and an explicit path through all preceding initializer steps. Cover reads through calls, failure propagation and early returns. Compare the check, explicit compilation, artifact replay and plain execution on the same unmodified requirement. | Unsigned. Conservative guard and eager execution tested below. General version tracking remains open. |
