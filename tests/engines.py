@@ -1315,6 +1315,23 @@ def sampled_fold():
             raise Wrong("lost proof comparison coverage after restoring the step")
 
 
+def late_proof():
+    """Of what goes wrong with a proof, only the time limit is counted, also for programs with the clock and random numbers in them."""
+    global prove
+    kept, said = prove, ""
+    def prove(left, here, seed): raise Wrong(said)
+    try:
+        for said, counted in (("cli build-total: no end after 60 seconds", True), ("release build-total: no end after 60 seconds", True),
+                              ("cli assemble: no end after 60 seconds", False), ("build-total: BAIFAI says True, Rust says False: []", False),
+                              ("FALSE PROOF of f0: (@f0 0) gives E_DIV_ZERO", False), ("cli build-total: no reply, exit -9: ", False)):
+            try: found = chance([], None, "", "")["proofs without an end"] == 1
+            except Wrong as wrong:
+                if str(wrong) != said: raise
+                found = False
+            if found != counted: raise RuntimeError(f"a proof check that says {said!r} is {'counted' if found else 'not counted'}")
+    finally: prove = kept
+
+
 def shared_step():
     """Both folds must be named even if they share a single generated helper."""
     fns = {f.name: declare(f) for f in functions(Edge("3eb40b30fb/244").calls)}
@@ -1484,7 +1501,7 @@ def prove(left, here, seed):
 
 def chance(calls, here, seed, linux):
     """What the strict gate accepts of functions with the clock and random numbers in them."""
-    return collections.Counter(programs=1) + (collections.Counter() if linux else prove([f for f in functions(calls) if quick(f, seed)], here, seed))
+    return collections.Counter(programs=1) + (collections.Counter() if linux else in_time([f for f in functions(calls) if quick(f, seed)], here, seed))
 
 
 def told(t): return f"(@{' '.join([t[0].name, *map(lit, t[0].params, t[1])])})"
@@ -1582,6 +1599,7 @@ def main():
         sampled_fold()
         projected_inputs()
         inlined_guards()
+        late_proof()
         # Keep the byte list hidden behind a local name and the inlined calls
         # whose literal remainders made the two safety checks disagree.
         for case in ("238608f343/243", "small-guard-check/11", "3eb40b30fb/244", "d1fa5b35db/145", "2a9ba3e1a2/386", "141130f531/159", "3d777068b2/236", "eac1b3fab1/265", "1c54b156b4/6"):
