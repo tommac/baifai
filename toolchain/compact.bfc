@@ -17,7 +17,8 @@ type TPool = (* [(* I [I])] {S I} [I] I Budget Budget)
 type CTyNode = (* I S [I])
 type PField = (* I I I I)            ; offset, width, 0 unsigned 1 signed 2 bool, its number in the declaration
 ; its type parameters, its type, the place, and for a `sealed` type who may make its values: a function here, or `#` and the id of an imported one
-type AliasDef = (* [S] I Span [S])
+; Last the limits of a type with a range, as they stand there, `LO..HI`.
+type AliasDef = (* [S] I Span [S] S)
 type AdtDef = (* S [S] [(* S I)] Span)
 type RecShape = (* I B [(* B I)])
 type RecAdt = (* S [(* S RecShape)] I I)
@@ -53,6 +54,8 @@ type Author = (* B S I I)
 ; number of its word, that loop: its first block, its position, the rounds left (unit if nobody counts them), its step, the names and types of the
 ; values it carries, and the type of its result, resolved and as the source writes it.
 type LoopAt = (* I Op Op I [S] [I] I I)
+; an exact calculation: the state, the value, and the block for what doesn't fit, -1 as long as every step fits
+type Exact = (* RegState Op I)
 
 type JNode = (* I B I S [I] [(* S I)])
 
@@ -251,7 +254,7 @@ fn is_operator(S)->B:
       "bi<=" "bi==" "bi>" "bi>=" "bi_add" "bi_cmp" "bi_eq" "bi_from_i64" "bi_ge" "bi_gt" "bi_le" "bi_lt" "bi_mul" "bi_neg" "bi_sub" "bi_to_str"
       "bit_and" "bit_or" "bit_xor" "bits" "bor" "bxor" "byte_at" "bytes_concat" "bytes_from_u8_list" "bytes_len" "bytes_rep" "bytes_slice"
       "bytes_to_str" "call" "call_inst" "call_scc" "call_self" "cas" "case" "cata" "cfg" "clamp" "clock_now" "copy" "ctor" "div" "do" "emit" "eq"
-      "err" "field" "field_offset" "filter" "fold" "fold_adt" "foldi" "fs_read" "fs_remove" "fs_rename" "fs_write" "ge" "get_or" "gt" "hole" "i64_to_str"
+      "err" "exact" "field" "field_offset" "filter" "fold" "fold_adt" "foldi" "fs_read" "fs_remove" "fs_rename" "fs_write" "ge" "get_or" "gt" "hole" "i64_to_str"
       "if" "inj" "lane4" "le" "let" "list" "list_filter" "list_fold" "list_get" "list_len" "list_map" "list_new" "list_of" "list_push"
       "list_range" "list_scan" "list_set" "list_tabulate" "loop" "lt" "map" "map_del" "map_get" "map_keys" "map_len" "map_new" "map_put" "match"
       "match_adt" "mod" "mul" "mul_shr" "mul_shr_q12" "ne" "neg" "net_call" "newer" "next" "next_at" "none" "not" "ok" "or" "pack4" "pipe" "proj" "putbits"
@@ -2456,12 +2459,21 @@ fn duplicate_type(S Span)->S:(@syntax_err $1 (@cat3 "duplicate type/ADT definiti
 fn is_known_type(TEnv S)->B:
   (| (match (map_get (.2 $0) $1) ((_) false) ((_) true))
      (match (map_get (.3 $0) $1) ((_) false) ((_) true)))
+fn no_alias()->AliasDef:(tup (list S) 2 (tup 1 1 0) (list S) "")
 fn register_alias(TEnv S AliasDef Span)->(+ S TEnv):
   (if (match (map_get (.1 $0) $1) ((_) false) ((_) true))
     (err (@syntax_err $3 "cannot replace a packed record with a type alias"))
     (let ((_ (@check_type_name $1 (.0 $2) $3)?))
       (if (@is_known_type $0 $1) (err (@duplicate_type $1 $3))
-        (ok (tup (.0 $0) (.1 $0) (map_put (.2 $0) $1 $2) (.3 $0) (.4 $0) (.5 $0) (.6 $0))))))
+        (ok (tup (.0 $0) (.1 $0) (map_put (.2 $0) $1 $2) (.3 $0) (.4 $0) (.5 $0) (if (== (.4 $2) "") (.6 $0) (map_put (.6 $0) (@RANGED) true)))))))
+; the mark of a module that has types with a range
+fn RANGED()->S:"a range"
+fn is_ranged(TEnv)->B:(get_or (.6 $0) (@RANGED) false)
+; A type that is named in a body: a list or a map of it would seem to keep a range that nothing keeps.
+fn check_kept(TEnv I {S I} Span)->(+ S U):
+  (if (! (@is_ranged $0)) (ok ())
+    (match (@given_in_range $0 $1 (map_keys $2) "") ((e) (err (@diag_at "E_RANGE" $3 e))) ((_) (ok ()))))
+fn check_all_kept((+ S U) I TEnv {S I} Span)->(+ S U):(let ((_ $0?)) (@check_kept $2 $1 $3 $4))
 
 fn reg_packed_pairs([FNode] [I] I Span I {S PField})->(+ S {S PField}) ~ (if (> (list_len $1) $2) (ssub (list_len $1) $2) 0):
   (if (>= $2 (list_len $1)) (ok $5)
@@ -2494,7 +2506,7 @@ fn register_packed(TEnv [FNode] S I Span)->(+ S TEnv):
               (let ((lay (@reg_packed_pairs $1 items 0 $4 0 (map_new S PField))?))
                 (ok (tup (.0 $0)
                          (map_put (.1 $0) $2 lay)
-                         (map_put (.2 $0) $2 (tup (list S) 2 $4 (list S)))
+                         (map_put (.2 $0) $2 (tup (list S) 2 $4 (list S) ""))
                          (.3 $0) (.4 $0) (.5 $0) (.6 $0))))))))))
 
 fn reg_bitstruct_loop([FNode] [I] I S I {S PField})->(+ S {S PField}) ~ (if (> (list_len $1) $2) (ssub (list_len $1) $2) 0):
@@ -2569,7 +2581,7 @@ fn register_bitstruct_specs(TEnv [FNode] S [I] Span)->(+ S TEnv):
         (let ((lay (@reg_bitstruct_loop $1 $3 0 $2 0 (map_new S PField))?))
           (ok (tup (.0 $0)
                    (map_put (.1 $0) $2 lay)
-                   (map_put (.2 $0) $2 (tup (list S) 2 $4 (list S)))
+                   (map_put (.2 $0) $2 (tup (list S) 2 $4 (list S) ""))
                    (.3 $0) (.4 $0) (.5 $0) (.6 $0)))))))
 
 fn lookup_packed_field(TEnv [FNode] I I)->(+ S PField):
@@ -3195,6 +3207,117 @@ fn emit_sdiv_mod(RegState Op Op Op B)->(* RegState Op):
         (r15 (@rs_set_cur r14 (.1 b_join))))
     (@rs_emit r15 "copy" (list Op (@op_bparam 0)) 3))
 
+; (exact E) and (exact E ERR)
+;
+; `+ - * / %` and `neg` in E, one in another, give a number if every step fits into 64 bits. Any other expression in E is an ordinary one, whose value is a
+; number, or an option of one: nothing there is nothing here. The value is `(some n)` or `none`, with ERR `(ok n)` or `(err ERR)`. Every step that can
+; fail leaves for one block that the steps share, so what follows a step is known to have fitted.
+; The state, the value, and the number of that block, -1 as long as no step can fail.
+fn MOST()->I:9223372036854775807
+fn LEAST()->I:-9223372036854775808
+fn known_number(Op)->O<I>:(if (== (.0 $0) 2) (some (.1 $0)) none)
+fn test_num(RegState S Op Op)->(* RegState Op):(@rs_emit $0 $1 (list Op $2 $3) 2)
+fn calc_num(RegState S Op Op)->(* RegState Op):(@rs_emit $0 $1 (list Op $2 $3) 3)
+; goes on in a new block unless $1 says that it doesn't fit
+fn leave_if(RegState Op I)->(* RegState I):
+  (let ((out (if (< $2 0) (@rs_alloc_block $0 (list I)) (tup $0 $2)))
+        (on (@rs_alloc_block (.0 out) (list I)))
+        (r (@rs_set_term (.0 on) (.11 (.0 on)) (@tm_br $1 (.1 out) (list Op) (.1 on) (list Op)))))
+    (tup (@rs_set_cur r (.1 on)) (.1 out)))
+; $1 leads to the first of two new blocks, and otherwise to the second
+fn two_ways(RegState Op)->(* RegState I I):
+  (let ((a (@rs_alloc_block $0 (list I))) (b (@rs_alloc_block (.0 a) (list I))))
+    (tup (@rs_set_term (.0 b) (.11 (.0 b)) (@tm_br $1 (.1 a) (list Op) (.1 b) (list Op))) (.1 a) (.1 b)))
+; in the block $1: leaves for $2 if the comparison $3 of $4 and $5 holds, and goes to $6 otherwise
+fn way_on(RegState I I S Op Op I)->RegState:
+  (let ((c (@test_num $0 $3 $4 $5))) (@rs_set_term (.0 c) $1 (@tm_br (.1 c) $2 (list Op) $6 (list Op))))
+
+; $4: is it a difference? A number fits below or above a limit that depends on the sign of the other one.
+fn exact_sum(RegState Op Op I B)->Exact:
+  (let ((edge (if $4 "add" "sub")) (op (if $4 "wsub" "wadd")))
+    (match (@known_number $2)
+      ((some k)
+        (if (== k 0) (tup $0 $1 $3)
+          (let ((up (if $4 (< k 0) (> k 0)))
+                (end (if up (@MOST) (@LEAST)))
+                (c (@test_num $0 (if up "gt" "lt") $1 (@op_i64 (if $4 (w+ end k) (w- end k)))))
+                (on (@leave_if (.0 c) (.1 c) $3))
+                (v (@calc_num (.0 on) op $1 $2)))
+            (tup (.0 v) (.1 v) (.1 on)))))
+      ((none)
+        (let ((c (@test_num $0 (if $4 "lt" "gt") $2 (@op_i64 0)))
+              (w (@two_ways (.0 c) (.1 c)))
+              (out (if (< $3 0) (@rs_alloc_block (.0 w) (list I)) (tup (.0 w) $3)))
+              (on (@rs_alloc_block (.0 out) (list I)))
+              (hi (@calc_num (@rs_set_cur (.0 on) (.1 w)) edge (@op_i64 (@MOST)) $2))
+              (r1 (@way_on (.0 hi) (.1 w) (.1 out) "gt" $1 (.1 hi) (.1 on)))
+              (lo (@calc_num (@rs_set_cur r1 (.2 w)) edge (@op_i64 (@LEAST)) $2))
+              (r2 (@way_on (.0 lo) (.2 w) (.1 out) "lt" $1 (.1 lo) (.1 on)))
+              (v (@calc_num (@rs_set_cur r2 (.1 on)) op $1 $2)))
+          (tup (.0 v) (.1 v) (.1 out))))))
+
+fn exact_times(RegState Op I I)->Exact:
+  (if (== $2 0) (tup $0 (@op_i64 0) $3)
+    (if (== $2 1) (tup $0 $1 $3)
+      (if (== $2 -1) (@exact_sum $0 (@op_i64 0) $1 $3 true)
+        (let ((a (@test_num $0 "gt" $1 (@op_i64 (/ (if (> $2 0) (@MOST) (@LEAST)) $2))))
+              (b (@test_num (.0 a) "lt" $1 (@op_i64 (/ (if (> $2 0) (@LEAST) (@MOST)) $2))))
+              (c (@rs_emit (.0 b) "or" (list Op (.1 a) (.1 b)) 2))
+              (on (@leave_if (.0 c) (.1 c) $3))
+              (v (@calc_num (.0 on) "wmul" $1 (@op_i64 $2))))
+          (tup (.0 v) (.1 v) (.1 on))))))
+; in the block $1: the product of $3 and $4 fits unless the comparison $5 of $6 and the quotient of $7 and $8 holds
+fn way_times(RegState I I S Op I Op I)->RegState:
+  (let ((q (@calc_num (@rs_set_cur $0 $1) "div" (@op_i64 $5) $6))) (@way_on (.0 q) $1 $2 $3 $4 (.1 q) $7))
+fn exact_product(RegState Op Op I)->Exact:
+  (match (@known_number $2) ((some k) (@exact_times $0 $1 k $3))
+    ((none) (match (@known_number $1) ((some k) (@exact_times $0 $2 k $3))
+      ((none)
+        (let ((out (if (< $3 0) (@rs_alloc_block $0 (list I)) (tup $0 $3)))
+              (on (@rs_alloc_block (.0 out) (list I)))
+              (c (@test_num (.0 on) "gt" $1 (@op_i64 0)))
+              (w (@two_ways (.0 c) (.1 c)))
+              (up (@test_num (@rs_set_cur (.0 w) (.1 w)) "gt" $2 (@op_i64 0)))
+              (wu (@two_ways (.0 up) (.1 up)))
+              (r1 (@way_times (.0 wu) (.1 wu) (.1 out) "gt" $1 (@MOST) $2 (.1 on)))
+              (r2 (@way_times r1 (.2 wu) (.1 out) "lt" $2 (@LEAST) $1 (.1 on)))
+              (dn (@test_num (@rs_set_cur r2 (.2 w)) "gt" $2 (@op_i64 0)))
+              (wd (@two_ways (.0 dn) (.1 dn)))
+              (r3 (@way_times (.0 wd) (.1 wd) (.1 out) "lt" $1 (@LEAST) $2 (.1 on)))
+              (ng (@test_num (@rs_set_cur r3 (.2 wd)) "lt" $1 (@op_i64 0)))
+              (wn (@rs_alloc_block (.0 ng) (list I)))
+              (r4 (@rs_set_term (.0 wn) (.2 wd) (@tm_br (.1 ng) (.1 wn) (list Op) (.1 on) (list Op))))
+              (r5 (@way_times r4 (.1 wn) (.1 out) "lt" $2 (@MOST) $1 (.1 on)))
+              (v (@calc_num (@rs_set_cur r5 (.1 on)) "wmul" $1 $2)))
+          (tup (.0 v) (.1 v) (.1 out)))))))
+
+; $4: "div" or "mod"
+fn exact_quotient(RegState Op Op I S)->Exact:
+  (match (@known_number $2)
+    ((some k)
+      (if (== k -1) (if (== $4 "mod") (tup $0 (@op_i64 0) $3) (@exact_sum $0 (@op_i64 0) $1 $3 true))
+        (if (== k 0)
+          (let ((on (@leave_if $0 (@op_bool true) $3))) (tup (.0 on) (@op_i64 0) (.1 on)))
+          (let ((v (@calc_num $0 $4 $1 $2))) (tup (.0 v) (.1 v) $3)))))
+    ((none)
+      (let ((out (if (< $3 0) (@rs_alloc_block $0 (list I)) (tup $0 $3)))
+            (on (@rs_alloc_block (.0 out) (list I 3)))
+            (c (@test_num (.0 on) "gt" $2 (@op_i64 0)))
+            (w (@two_ways (.0 c) (.1 c)))
+            (up (@calc_num (@rs_set_cur (.0 w) (.1 w)) $4 $1 $2))
+            (r1 (@rs_set_term (.0 up) (.1 w) (@tm_jmp (.1 on) (list Op (.1 up)))))
+            (b (@test_num (@rs_set_cur r1 (.2 w)) "lt" $2 (@op_i64 -1)))
+            (wb (@two_ways (.0 b) (.1 b)))
+            (dn (@calc_num (@rs_set_cur (.0 wb) (.1 wb)) $4 $1 $2))
+            (r2 (@rs_set_term (.0 dn) (.1 wb) (@tm_jmp (.1 on) (list Op (.1 dn)))))
+            (z (@test_num (@rs_set_cur r2 (.2 wb)) "eq" $2 (@op_i64 0)))
+            (one (@rs_alloc_block (.0 z) (list I)))
+            (r3 (@rs_set_term (.0 one) (.2 wb) (@tm_br (.1 z) (.1 out) (list Op) (.1 one) (list Op))))
+            (e (if (== $4 "mod") (tup (@rs_set_cur r3 (.1 one)) (@op_i64 0) (.1 out)) (@exact_sum (@rs_set_cur r3 (.1 one)) (@op_i64 0) $1 (.1 out) true)))
+            (r4 (@rs_set_term (.0 e) (.11 (.0 e)) (@tm_jmp (.1 on) (list Op (.1 e)))))
+            (v (@rs_emit (@rs_set_cur r4 (.1 on)) "copy" (list Op (@op_bparam 0)) 3)))
+        (tup (.0 v) (.1 v) (.1 out)))))
+
 ; --- Packed Bitfield Read/Replace/Check Helpers ---
 
 fn emit_read_field(RegState PField Op)->(* RegState Op):
@@ -3701,9 +3824,16 @@ fn cfg_canon_op_name(S I)->S:
     (("|" "or") "or")
     (_ ""))
 
+; the type of the elements of a new list or map
+fn resolve_element_type(ModState I)->(+ S (* ModState I)):
+  (let ((_ (if (! (@is_ranged (.1 $0))) (ok (+ S U) ())
+             (let ((pc (@parse_ctype (.0 (.1 $0)) (.2 $0) $1 10000000)?) (all (@cty_push (.0 pc) (tup 12 "" (list I (.1 pc))))))
+               (@check_kept (@tenv_with_cty (.1 $0) (.0 all)) (.1 all) (.11 $0) (@fa_span (.2 $0) $1))))?))
+    (@resolve_form_type $0 $1))
 ; The type that a form names. Only here does a type parameter stand for a type: elsewhere its name is a name.
 fn resolve_form_type(ModState I)->(+ S (* ModState I)):
   (let ((pc (@parse_ctype (.0 (.1 $0)) (.2 $0) $1 10000000)?)
+        (_ (@check_kept (@tenv_with_cty (.1 $0) (.0 pc)) (.1 pc) (.11 $0) (@fa_span (.2 $0) $1))?)
         (sc (@cty_subst (.0 pc) (.1 pc) (.11 $0) 10000000))
         (te1 (@tenv_with_cty (.1 $0) (.0 sc)))
         (rr (@resolve_type (.0 $0) te1 (.1 sc) (@fa_span (.2 $0) $1))?))
@@ -3799,12 +3929,12 @@ fn parse_cfg_inst(ModState I B)->(+ S (* ModState RInst)):
                           (ok (tup (.0 rt) (tup dst "list_new" 0 (.1 rt) 0 "" b"" (list Op))))))
                       (("list" "list_of")
                         (if (< ac 1) (err (@syntax_err sp "'list' requires element type"))
-                          (let ((rt (@resolve_form_type $0 (get_or ch 2 0))?)
+                          (let ((rt (@resolve_element_type $0 (get_or ch 2 0))?)
                                 (ops (@parse_cfg_ops_from fa ch 3 (list Op))?))
                             (ok (tup (.0 rt) (tup dst "list_of" 0 (.1 rt) 0 "" b"" ops))))))
                       ("map_new"
-                        (let ((rk (@resolve_form_type $0 (get_or ch 2 0))?)
-                              (rv (@resolve_form_type (.0 rk) (get_or ch 3 0))?))
+                        (let ((rk (@resolve_element_type $0 (get_or ch 2 0))?)
+                              (rv (@resolve_element_type (.0 rk) (get_or ch 3 0))?))
                           (ok (tup (.0 rv) (tup dst "map_new" 0 (.1 rk) (.1 rv) "" b"" (list Op))))))
                       ("clock_now" (ok (tup $0 (@mk_inst dst "clock_now" (list Op)))))
                       ("rand_i64"  (ok (tup $0 (@mk_inst dst "rand_i64" (list Op)))))
@@ -4400,7 +4530,7 @@ fn put_written(TEnv S [I] I)->TEnv:
   (if (== (map_len (.3 $0)) 0) $0
     (let ((all (@cty_push (.0 $0) (tup 14 "" $2)))
           (sp (tup 1 1 0)))
-      (tup (.0 all) (.1 $0) (map_put (map_put (.2 $0) (str_concat $1 " takes") (tup (list S) (.1 all) sp (list S))) (str_concat $1 " gives") (tup (list S) $3 sp (list S)))
+      (tup (.0 all) (.1 $0) (map_put (map_put (.2 $0) (str_concat $1 " takes") (tup (list S) (.1 all) sp (list S) "")) (str_concat $1 " gives") (tup (list S) $3 sp (list S) ""))
         (.3 $0) (.4 $0) (.5 $0) (.6 $0))))
 fn written_for(TEnv S S)->I:(match (map_get (.2 $0) (str_concat $1 $2)) ((_) -1) ((al) (.1 al)))
 ; A written type without the aliases that name it.
@@ -5588,6 +5718,7 @@ fn rec_ctor_tup_fields(RegState RecAdt [Op] [(* B I)] I (* B Op) [Op] [I] I)->(+
 
 fn parse_ctype_fids(ModState [I] [I])->(+ S (* ModState [I])):
   (let ((rl (@parse_ctype_list (.0 (.1 $0)) (.2 $0) $1 0 $2 10000000)?)
+        (_ (fold (.1 rl) (ok (+ S U) ()) @check_all_kept (@tenv_with_cty (.1 $0) (.0 rl)) (.11 $0) (@fa_span (.2 $0) (get_or $1 0 0)))?)
         (sl (@cty_subst_list (.0 rl) (.1 rl) 0 (.11 $0) (list I) 10000000))
         (te1 (@tenv_with_cty (.1 $0) (.0 sl))))
     (ok (tup (@ms_with_tp_te $0 (.0 $0) te1) (.1 sl))))
@@ -5815,6 +5946,84 @@ fn parse_u32_form([FNode] I S)->(+ S I):
         (if (.0 rn) (ok (.1 rn))
           (err (@syntax_err (@fa_span $0 $1) $2))))))
 
+fn exact_op(S I)->S:
+  (let ((op (@bin_arith_op_name $0)))
+    (case op (("add" "mul" "div" "mod") op) ("sub" (if (== $1 1) "neg" "sub")) (_ (if (== $0 "neg") "neg" ""))))
+; the ways through a step that isn't about a known number. The prover follows each of them, and all pairs of two steps.
+fn exact_ways(S)->I:(case $0 ("mul" 5) (("div" "mod") 3) (_ 2))
+fn is_known(Op)->B:(== (.0 $0) 2)
+; takes the number out of the option $1, or leaves
+fn take_number(RegState Op I)->Exact:
+  (let ((entry (.11 $0))
+        (out (if (< $2 0) (@rs_alloc_block $0 (list I)) (tup $0 $2)))
+        (no (@rs_alloc_block (.0 out) (list I 1)))
+        (on (@rs_alloc_block (.0 no) (list I 3)))
+        (r1 (@rs_set_term (.0 on) entry (@tm_match $1 (list BrTgt (tup (.1 no) (list Op)) (tup (.1 on) (list Op))))))
+        (r2 (@rs_set_term r1 (.1 no) (@tm_jmp (.1 out) (list Op))))
+        (v (@rs_emit (@rs_set_cur r2 (.1 on)) "copy" (list Op (@op_bparam 0)) 3)))
+    (tup (.0 v) (.1 v) (.1 out)))
+; The step as a function of its own, which is proven once and has one way through it here.
+fn exact_apart(RegState S Op Op I I)->(+ S Exact) ~ (if (> $5 0) $5 0):
+  (if (<= $5 0) (err (@diag_raw "E_COMPACT_SYNTAX" "fuel exhausted"))
+    (let ((ty (@tp_opt (.0 (.0 $0)) 3))
+          (sh (@synth_bfc_fn (@ms_with_tp (.0 $0) (.0 ty)) (str_concat "__fp.exact_" $1) (list I 3 3) (.1 ty) (@cat3 "(exact (" $1 " $0 $1))") (- $5 1))?)
+          (c (@rs_emit_call_alias (@rs_with_ms $0 (.0 sh)) (.1 sh) (list Op $2 $3) (.1 ty))))
+      (ok (@take_number (.0 c) (.1 c) $4))))
+; $1: the expression, $2: the block to leave for, $3: the ways so far. The last part of the result: the ways with this.
+fn lower_exact_value(RegState I I I {S Op} I)->(+ S (* Exact I)) ~ (if (> $5 0) $5 0):
+  (if (<= $5 0) (err (@diag_raw "E_COMPACT_SYNTAX" "fuel exhausted"))
+    (let ((fa (.2 (.0 $0))) (its (if (== (@fa_kind fa $1) 3) (.3 (@fa_get fa $1)) (list I))) (word (.1 (@fa_sym fa (get_or its 0 -1))))
+          (ac (- (list_len its) 1)) (op (@exact_op word ac)) (f1 (- $5 1)))
+      (if (== op "") (let ((e (@lower_exact_part $0 $1 $2 $4 f1)?)) (ok (tup e $3)))
+        (let ((_c (@check_arity word ac (if (== op "neg") 1 2) (@fa_span fa $1))?)
+              (a (@lower_exact_value $0 (get_or its 1 0) $2 $3 $4 f1)?) (ea (.0 a)) (x (.1 ea)))
+          (if (== op "neg") (ok (tup (@exact_sum (.0 ea) (@op_i64 0) x (.2 ea) true) (sadd (.1 a) (.1 a))))
+            (let ((b (@lower_exact_value (.0 ea) (get_or its 2 0) (.2 ea) (.1 a) $4 f1)?) (eb (.0 b)) (rs (.0 eb)) (y (.1 eb)) (out (.2 eb))
+                  (known (if (@is_known y) true (& (@is_known x) (| (== op "add") (== op "mul")))))
+                  (ways (if known (.1 b) (smul (.1 b) (@exact_ways op)))))
+              (if (> ways 8) (let ((e (@exact_apart rs op x y out f1)?)) (ok (tup e (.1 b))))
+                (ok (tup (case op
+                  ("add" (if (@is_known x) (@exact_sum rs y x out false) (@exact_sum rs x y out false)))
+                  ("sub" (@exact_sum rs x y out true))
+                  ("mul" (@exact_product rs x y out))
+                  (_ (@exact_quotient rs x y out op))) ways)))))))))
+; a number, or an option of one
+fn lower_exact_part(RegState I I {S Op} I)->(+ S Exact) ~ (if (> $4 0) $4 0):
+  (if (<= $4 0) (err (@diag_raw "E_COMPACT_SYNTAX" "fuel exhausted"))
+    (let ((re (@lower_expr $0 $1 $3 (- $4 1))?) (rs (.0 re)) (tp (.0 (.0 rs))) (ty (@rs_read_ty rs (.1 re))) (parts (@tp_args tp ty)))
+      (if (== ty 3) (ok (tup rs (.1 re) $2))
+        (if (& (== (@tp_tag tp ty) 11) (== (list_len parts) 2) (== (get_or parts 0 0) 1) (== (@inside tp (get_or parts 1 0)) 3))
+          (ok (@take_number rs (.1 re) $2))
+          (err (@syntax_err (@fa_span (.2 (.0 rs)) $1) (str_concat "'exact' calculates with numbers and options of numbers, and this is " (@tp_display tp ty 10000000))))))))
+
+; the type of the result as the source would write it, $1 being the error
+fn exact_type(RegState Op)->(* TEnv I):
+  (let ((wt (@written_type $0 $1 1000000)) (te (.0 wt)))
+    (if (== (map_len (.3 te)) 0) (tup te -1)
+      (if (>= (.1 wt) 0) (@cty_new te (tup 15 "" (list I (.1 wt) 2)))
+        (let ((cc (@concrete_ty_to_cty (.0 (.0 $0)) (.0 te) (@rs_op_ty $0 $1) 10000000 15)))
+          (@cty_new (@tenv_with_cty te (.0 cc)) (tup 15 "" (list I (.1 cc) 2)))))))
+fn lower_exact(RegState [I] Span {S Op} I)->(+ S (* RegState Op)) ~ (if (> $4 0) $4 0):
+  (if (<= $4 0) (err (@diag_raw "E_COMPACT_SYNTAX" "fuel exhausted"))
+    (let ((_c (if (& (!= (list_len $1) 2) (!= (list_len $1) 3)) (err (+ S U) (@syntax_err $2 "'exact' takes an expression and, if you like, the error: (exact E) or (exact E ERR)")) (ok (+ S U) ()))?)
+          (all (@lower_exact_value $0 (get_or $1 1 0) -1 1 $3 (- $4 1))?)
+          (e (.0 all))
+          (given (== (list_len $1) 3))
+          (_f (if (& given (< (.2 e) 0)) (err (+ S U) (@syntax_err $2 "every step of this 'exact' fits, so nothing gives its error: leave the error out")) (ok (+ S U) ()))?))
+     (if (< (.2 e) 0)
+      (let ((ty (@tp_opt (.0 (.0 (.0 e))) 3)) (te (@exact_type (.0 e) (@op_unit))))
+        (ok (@keep_type (@rs_emit_full (@rs_with_ms (.0 e) (@ms_with_tp_te (.0 (.0 e)) (.0 ty) (.0 te))) "inj" 1 (.1 ty) 0 "" b"" (list Op (.1 e)) (.1 ty)) (.1 te))))
+     (let ((bad (if given (@lower_expr (@rs_set_cur (.0 e) (.2 e)) (get_or $1 2 0) $3 (- $4 1)) (ok (+ S (* RegState Op)) (tup (@rs_set_cur (.0 e) (.2 e)) (@op_unit))))?)
+          (ty (@tp_sum (.0 (.0 (.0 bad))) (list I (@rs_op_ty (.0 bad) (.1 bad)) 3)))
+          (te (@exact_type (.0 bad) (.1 bad)))
+          (r0 (@rs_with_ms (.0 bad) (@ms_with_tp_te (.0 (.0 bad)) (.0 ty) (.0 te))))
+          (no (@rs_emit_full r0 "inj" 0 (.1 ty) 0 "" b"" (list Op (.1 bad)) (.1 ty)))
+          (join (@rs_alloc_block (.0 no) (list I (.1 ty))))
+          (r1 (@rs_set_term (.0 join) (.11 (.0 no)) (@tm_jmp (.1 join) (list Op (.1 no)))))
+          (yes (@rs_emit_full (@rs_set_cur r1 (.11 (.0 e))) "inj" 1 (.1 ty) 0 "" b"" (list Op (.1 e)) (.1 ty)))
+          (r2 (@rs_set_term (.0 yes) (.11 (.0 e)) (@tm_jmp (.1 join) (list Op (.1 yes))))))
+      (ok (@keep_type (@rs_emit (@rs_set_cur r2 (.1 join)) "copy" (list Op (@op_bparam 0)) (.1 ty)) (.1 te)))))))
+
 fn lower_compound(RegState S [I] Span {S Op} I)->(+ S (* RegState Op)) ~ (if (> $5 0) $5 0):
   (if (<= $5 0) (err (@diag_raw "E_COMPACT_SYNTAX" "fuel exhausted"))
     (let ((ac (- (list_len $2) 1))
@@ -5951,6 +6160,7 @@ fn lower_compound(RegState S [I] Span {S Op} I)->(+ S (* RegState Op)) ~ (if (> 
             (ok (@rs_emit (.0 ra) "copy" (list Op (.1 ra)) ty))))
         ("do" (@lower_expr_seq $0 $2 1 $4 (@op_unit) f1))
         ("loop" (@lower_loop $0 $2 $3 $4 f1))
+        ("exact" (@lower_exact $0 $2 $3 $4 f1))
         (("next" "next_at") (@lower_next $0 $2 $3 $4 f1))
         ("let"
           (if (< ac 2)
@@ -6357,7 +6567,7 @@ fn lower_compound(RegState S [I] Span {S Op} I)->(+ S (* RegState Op)) ~ (if (> 
             (ok (@keep_type (@rs_emit_full (@rs_with_te rs1 (.0 wt)) "list_new" 0 (.1 rt) 0 "" b"" (list Op) (.1 rl)) (.1 wt)))))
         (("list" "list_of")
           (if (== ac 0) (err (@syntax_err $3 "'list' requires element type '(list T ...)'"))
-            (let ((rt (@resolve_form_type (.0 $0) (get_or $2 1 0))?)
+            (let ((rt (@resolve_element_type (.0 $0) (get_or $2 1 0))?)
                   (rl (@lower_expr_list (@rs_with_ms $0 (.0 rt)) $2 2 $4 (list Op) (list I) f1)?)
                   (lt (@tp_list (.0 (.0 (.0 rl))) (.1 rt)))
                   (rs1 (@rs_with_ms (.0 rl) (@ms_with_tp (.0 (.0 rl)) (.0 lt))))
@@ -6398,8 +6608,8 @@ fn lower_compound(RegState S [I] Span {S Op} I)->(+ S (* RegState Op)) ~ (if (> 
             (ok (@rs_emit rs2 "list_set" (list Op (.1 ra) (.1 rb) (.1 rc)) (.1 ro)))))
         ("map_new"
           (let ((_c (@check_arity $1 ac 2 $3)?)
-                (rk (@resolve_form_type (.0 $0) (get_or $2 1 0))?)
-                (rv (@resolve_form_type (.0 rk) (get_or $2 2 0))?)
+                (rk (@resolve_element_type (.0 $0) (get_or $2 1 0))?)
+                (rv (@resolve_element_type (.0 rk) (get_or $2 2 0))?)
                 (rm (@tp_map (.0 (.0 rv)) (.1 rk) (.1 rv)))
                 (rs1 (@rs_with_ms $0 (@ms_with_tp (.0 rv) (.0 rm))))
                 (wk (@given_ctype rs1 (get_or $2 1 0))?)
@@ -7149,17 +7359,42 @@ fn is_t_interned_header(S)->B:
 type ParsedTop = (* S TPool TEnv [FNode] [FnTmpl] {S FnTmpl} [TestDecl] [(* S S Span)] {S RNode} {S S} (* B (* S Span Span)))
 
 ; `sealed Au = (* I I) by grant`: only `grant` can make an `Au`. Several functions stand in brackets. $3: where the declaration starts
+; Where the two dots of a range stand in the word, -1 if it is none.
+fn dots_in(S)->I:
+  (let ((bs (str_to_bytes $0)) (at (@find_byte_from bs 0 (bytes_len bs) 46)))
+    (if (& (> at 0) (== (@b_at bs (sadd at 1)) 46)) at -1))
+fn limits_of(S)->(* B I I):
+  (let ((at (@dots_in $0)) (lo (@parse_compact_i64 (@s_slice $0 0 (clamp at 0 1000)))) (hi (@parse_compact_i64 (@s_slice $0 (sadd at 2) (str_len $0)))))
+    (tup (& (>= at 0) (.0 lo) (.0 hi) (<= (.1 lo) (.1 hi))) (.1 lo) (.1 hi)))
+; the range behind the type of a `type`, which is `I` if $2, empty if there is none
+fn range_at([Tok] I B)->(+ S S):
+  (let ((tk (@tok_get $0 $1)))
+    (if (if (== (.0 tk) 6) (< (@dots_in (.1 tk)) 0) true) (ok "")
+      (if (! $2) (err (@syntax_err (.3 tk) "only numbers have a range, as in 'type Place = I 0..1000'"))
+        (if (.0 (@limits_of (.1 tk))) (ok (.1 tk)) (err (@syntax_err (.3 tk) "a range is written LO..HI with two numbers, the smaller one first"))))))
+; `@Place.of` makes a `Place` of a number that is one: the declaration, for each type with a range whose maker a word of the source names.
+fn range_maker([Tok] I [Tok])->[Tok]:
+  (let ((name (.1 (@tok_get $2 (sadd $1 1)))) (word (.1 (@tok_get $2 (sadd $1 4)))) (lim (@limits_of word)))
+    (if (! (& (@is_tok_sym $2 $1 "type") (& (@is_tok_sym $2 (sadd $1 2) "=") (.0 lim)))) $0
+      (if (! (fold $2 false @is_word_tok (@cat3 "@" name ".of"))) $0
+        (match (@lex_compact (@cat7 "fn " name ".of(I)->(O " name "):(if (& (>= $0 " (i64_to_str (.1 lim)) (@cat3 ") (<= $0 " (i64_to_str (.2 lim)) ")) (some $0) none)")))
+          ((_) $0)
+          ((more) (fold more $0 @add_tok))))))
+fn is_word_tok(B Tok S)->B:(| $0 (== (.1 $1) $2))
+fn add_tok([Tok] Tok)->[Tok]:(list_push $0 $1)
+
 fn parse_sealed([Tok] S I Span TEnv [FNode])->(+ S (* TEnv [FNode] I)):
   (if (! (@is_tok_sym $0 $2 "=")) (err (@syntax_err $3 (@cat3 "expected 'sealed " $1 " = TYPE by FUNCTION'")))
     (let ((rf (@parse_form_at $0 (+ $2 1) $5 10000000)?)
           (pc (@parse_ctype (.0 $4) (.0 rf) (.1 rf) 10000000)?)
-          (at (.2 rf))
+          (range (@range_at $0 (.2 rf) (== (.1 (@cty_get (.0 pc) (.1 pc))) "I"))?)
+          (at (+ (.2 rf) (if (== range "") 0 1)))
           (_ (if (@is_tok_sym $0 at "by") (ok (+ S U) ()) (err (+ S U) (@syntax_err $3 (@cat5 "expected 'by' and the function that makes each '" $1 "', as in 'sealed " $1 " = (* I I) by grant'"))))?)
           (rm (@parse_form_at $0 (+ at 1) (.0 rf) 10000000)?)
           (who (@fa_get (.0 rm) (.1 rm)))
           (makers (if (== (.0 who) 3) (fold (.3 who) (list S) @add_word (.0 rm)) (@add_word (list S) (.1 rm) (.0 rm))))
           (_ (if (& (> (list_len makers) 0) (! (@list_has_str makers 0 ""))) (ok (+ S U) ()) (err (+ S U) (@syntax_err $3 "behind 'by' stands the name of a function, or several in brackets")))?)
-          (te (@register_alias (@tenv_with_cty $4 (.0 pc)) $1 (tup (list S) (.1 pc) $3 makers) $3)?))
+          (te (@register_alias (@tenv_with_cty $4 (.0 pc)) $1 (tup (list S) (.1 pc) $3 makers range) $3)?))
       (ok (tup te (.0 rm) (.2 rm)))))
 ; the word at $1, without the `@` that it may have; empty if it is none
 fn add_word([S] I [FNode])->[S]:
@@ -7218,8 +7453,9 @@ fn parse_top_loop([Tok] I S S TPool TEnv [FNode] [FnTmpl] {S FnTmpl} [TestDecl] 
                           (tps (if (== (list_len (.1 rtp)) 0)
                                  (@infer_debruijn_tparams (.0 pc) (list I (.1 pc)))
                                  (.1 rtp)))
-                          (te1 (@register_alias (@tenv_with_cty $5 (.0 pc)) tname (tup tps (.1 pc) sp (list S)) sp)?))
-                      (@parse_top_loop $0 (.2 rf) $2 $3 $4 te1 (.0 rf) $7 $8 $9 $10 $11 $12 $13))))))
+                          (range (@range_at $0 (.2 rf) (& (== (.1 (@cty_get (.0 pc) (.1 pc))) "I") (== (list_len tps) 0)))?)
+                          (te1 (@register_alias (@tenv_with_cty $5 (.0 pc)) tname (tup tps (.1 pc) sp (list S) range) sp)?))
+                      (@parse_top_loop $0 (if (== range "") (.2 rf) (+ (.2 rf) 1)) $2 $3 $4 te1 (.0 rf) $7 $8 $9 $10 $11 $12 $13))))))
             ("sealed"
               (let ((rn (@expect_tok_sym $0 p1 "name of the sealed type")?)
                     (rs (@parse_sealed $0 (.0 rn) (.2 rn) sp $5 $6)?))
@@ -7328,7 +7564,7 @@ fn parse_top_loop([Tok] I S S TPool TEnv [FNode] [FnTmpl] {S FnTmpl} [TestDecl] 
                            (tps (if (== (list_len (.1 rtp)) 0)
                                   (@infer_debruijn_tparams (.0 pc) (list I (.1 pc)))
                                   (.1 rtp)))
-                           (te1 (@register_alias (@tenv_with_cty $5 (.0 pc)) kw (tup tps (.1 pc) sp (list S)) sp)?))
+                           (te1 (@register_alias (@tenv_with_cty $5 (.0 pc)) kw (tup tps (.1 pc) sp (list S) "") sp)?))
                        (@parse_top_loop $0 (.2 rf) $2 $3 $4 te1 (.0 rf) $7 $8 $9 $10 $11 $12 $13))))
                  (err (@syntax_err sp (@cat3 "unexpected top-level token '" kw "'"))))))))))
 
@@ -8116,10 +8352,112 @@ fn parse_compact_top(S S Needs S)->(+ S ParsedTop):
                (let ((rm (@expect_tok_sym toks 1 "module name")?))
                  (ok (+ S (* S I)) (tup (.0 rm) (.2 rm))))
                (ok (+ S (* S I)) (tup def_m 0))))
-        (hi hdr?))
-    (@parse_top_loop (@split_signs toks (.1 hi)) (.1 hi) (.0 hi) $3 (@tp_new) (@empty_tenv) (list FNode)
+        (hi hdr?)
+        (split (@split_signs toks (.1 hi)))
+        (all (fold (range (.1 hi) (ssub (list_len split) (.1 hi))) split @range_maker split)))
+    (@parse_top_loop all (.1 hi) (.0 hi) $3 (@tp_new) (@empty_tenv) (list FNode)
       (list FnTmpl) (map_new S FnTmpl) (list TestDecl) (list (* S S Span))
       (.1 $2) (map_new S RNode) (map_new S S)))
+
+; --- Ranges: `type Place = I 0..1099511627776` ---
+;
+; A range says what a function may be given and what it gives: for each parameter that holds a `Place`, also inside a tuple, an option or a variant, the
+; function requires it, and for its result it promises it. So callers and the function itself are checked like those of a written contract, and so are
+; the importers of the module. A list or a map of them would need a promise about each element, which no contract can keep, so it is refused.
+
+; The condition that the value $2 of the type $1 is in its ranges, empty if it has none. $3: the names of the types around it, $4: how deep it stands.
+fn in_range(TEnv I S [S] I)->(+ S S) ~ (if (> $4 0) $4 0):
+  (if (| (<= $4 0) (< $1 5)) (ok "")
+    (let ((nd (@cty_get (.0 $0) $1)) (name (.1 nd)) (parts (.2 nd)) (al (get_or (.2 $0) name (@no_alias))) (f (- $4 1)))
+      (case (.0 nd)
+        (14 (@parts_in_range $0 parts 0 $2 $3 "" f))
+        (15 (@arms_in_range $0 (map (range 0 (list_len parts)) @plain_variant parts) 0 $2 $3 "" false f))
+        ((12 13)
+          (let ((inside (@parts_in_range $0 parts 0 $2 $3 "" f)?))
+            (if (== inside "") (ok "") (err "a range isn't kept inside a list or a map: store plain numbers there, and check each one that is taken out"))))
+        ((10 16)
+          (if (!= (.4 al) "") (let ((l (@limits_of (.4 al)))) (ok (@cat7 "(& (>= " $2 " " (i64_to_str (.1 l)) ") (<= " $2 (@cat3 " " (i64_to_str (.2 l)) "))"))))
+            (if (@list_has_str $3 0 name) (ok "")
+              (let ((ad (@adt_named $0 name)) (is_alias (match (map_get (.2 $0) name) ((_) false) ((_) true)))
+                    (given (fold (range 0 (list_len parts)) (map_new S I) @put_part (if is_alias (.0 al) (.1 ad)) parts)) (names (list_push $3 name)))
+                (if is_alias
+                  (let ((to (@cty_subst (.0 $0) (.1 al) given 10000000))) (@in_range (@tenv_with_cty $0 (.0 to)) (.1 to) $2 names f))
+                  (let ((vs (fold (.2 ad) (tup (.0 $0) (list (* S I))) @put_variant given))
+                        (text (@arms_in_range (@tenv_with_cty $0 (.0 vs)) (.1 vs) 0 $2 names "" false f)?))
+                    (if (& (!= text "") (match (map_get (.4 $0) name) ((_) false) ((_) true)))
+                      (err (@cat3 "a range isn't kept inside '" name "', which contains itself: store plain numbers there, and check each one that is taken out"))
+                      (ok text))))))))
+        (_ (ok "")))))
+fn plain_variant(I [I])->(* S I):(tup "" (get_or $1 $0 0))
+fn put_part({S I} I [S] [I])->{S I}:(map_put $0 (get_or $2 $1 "") (get_or $3 $1 0))
+fn put_variant((* [CTyNode] [(* S I)]) (* S I) {S I})->(* [CTyNode] [(* S I)]):
+  (let ((to (@cty_subst (.0 $0) (.1 $1) $2 10000000))) (tup (.0 to) (list_push (.1 $0) (tup (.0 $1) (.1 to)))))
+; $5: the conditions so far
+fn parts_in_range(TEnv [I] I S [S] S I)->(+ S S) ~ (if (> $6 0) $6 0):
+  (if (| (<= $6 0) (>= $2 (list_len $1))) (ok $5)
+    (let ((one (@in_range $0 (get_or $1 $2 0) (@cat5 "(." (i64_to_str $2) " " $3 ")") $4 (- $6 1))?))
+      (@parts_in_range $0 $1 (+ $2 1) $3 $4 (if (== one "") $5 (if (== $5 "") one (@cat5 "(& " $5 " " one ")"))) (- $6 1))))
+; $5: the arms so far, $6: does one of them have a condition?
+fn arms_in_range(TEnv [(* S I)] I S [S] S B I)->(+ S S) ~ (if (> $7 0) $7 0):
+  (if (<= $7 0) (ok "")
+    (match (list_get $1 $2)
+      ((_) (ok (if $6 (@cat5 "(match " $3 $5 ")" "") "")))
+      ((v)
+        (let ((bound (str_concat "__in" (i64_to_str $7))) (one (@in_range $0 (.1 v) bound $4 (- $7 1))?) (none_in (== one "")) (name (if none_in "_" bound))
+              (head (if (== (.0 v) "") (@cat3 " ((" name ") ") (if (== (.1 v) 0) (@cat3 " ((" (.0 v) ") ") (@cat5 " ((" (.0 v) " " name ") ")))))
+          (@arms_in_range $0 $1 (+ $2 1) $3 $4 (@cat4 $5 head (if none_in "true" one) ")") (| $6 (! none_in)) (- $7 1))))))
+
+; the clause $1 behind the condition $2: where the value is out of its range, what was written about it isn't asked
+fn with_range([FNode] (* B I) S Span)->(* [FNode] (* B I)):
+  (if (== $2 "") (tup $0 $1)
+    (match (@lex_compact $2)
+      ((_) (tup $0 $1))
+      ((toks)
+        (match (@parse_form_at (map toks @tok_at_span $3) 0 $0 10000000)
+          ((_) (tup $0 $1))
+          ((form)
+            (if (! (.0 $1)) (tup (.0 form) (tup true (.1 form)))
+              (let ((i (@fa_push (.0 form) (tup 0 "if" b"" (list I) $3))) (no (@fa_push (.0 i) (tup 0 "false" b"" (list I) $3)))
+                    (all (@fa_push (.0 no) (tup 3 "" b"" (list I (.1 i) (.1 form) (.1 $1) (.1 no)) $3))))
+                (tup (.0 all) (tup true (.1 all))))))))))
+fn tok_at_span(Tok Span)->Tok:(tup (.0 $0) (.1 $0) (.2 $0) $1)
+; the condition for the type $1 in a signature, where the names $2 stand for any type
+fn given_in_range(TEnv I [S] S)->(+ S S):
+  (let ((any (@cty_push (.0 $0) (tup 10 "" (list I)))) (to (@cty_subst (.0 any) $1 (fold $2 (map_new S I) @put_nameless (.1 any)) 10000000)))
+    (@in_range (@tenv_with_cty $0 (.0 to)) (.1 to) $3 (list S) 1000))
+fn both_in_range((+ S S) I [I] TEnv [S])->(+ S S):
+  (let ((text $0?) (one (@given_in_range $3 (get_or $2 $1 0) $4 (str_concat "$" (i64_to_str $1)))?))
+    (ok (if (== one "") text (if (== text "") one (@cat5 "(& " text " " one ")")))))
+fn range_err(FnTmpl S)->S:(@diag_at "E_RANGE" (.9 $0) (@cat5 "in the signature of '" (.0 $0) "': " $1 ""))
+fn ranged_fn([FNode] FnTmpl TEnv)->(+ S (* [FNode] FnTmpl)):
+  (let ((takes (match (fold (range 0 (list_len (.2 $1))) (ok (+ S S) "") @both_in_range (.2 $1) $2 (.1 $1)) ((e) (err (+ S S) (@range_err $1 e))) ((t) (ok (+ S S) t)))?)
+        (gives (match (@given_in_range $2 (.3 $1) (.1 $1) "$ret") ((e) (err (+ S S) (@range_err $1 e))) ((t) (ok (+ S S) t)))?)
+        (pre (@with_range $0 (.6 $1) takes (.9 $1)))
+        (post (@with_range (.0 pre) (.7 $1) gives (.9 $1))))
+    (ok (tup (.0 post) (tup (.0 $1) (.1 $1) (.2 $1) (.3 $1) (.4 $1) (.5 $1) (.1 pre) (.1 post) (.8 $1) (.9 $1)))))
+fn add_ranged((+ S (* [FNode] [FnTmpl])) FnTmpl TEnv)->(+ S (* [FNode] [FnTmpl])):
+  (let ((at $0?) (one (@ranged_fn (.0 at) $1 $2)?)) (ok (tup (.0 one) (list_push (.1 at) (.1 one)))))
+fn put_ranged((+ S (* [FNode] {S FnTmpl})) S {S FnTmpl} TEnv)->(+ S (* [FNode] {S FnTmpl})):
+  (let ((at $0?)) (match (map_get $2 $1) ((_) (ok at)) ((t) (let ((one (@ranged_fn (.0 at) t $3)?)) (ok (tup (.0 one) (map_put (.1 at) $1 (.1 one))))))))
+; whether the form $1 names the parameter $2
+fn names_param([FNode] I S I)->B ~ (if (> $3 0) $3 0):
+  (if (<= $3 0) true (let ((nd (@fa_get $0 $1))) (if (== (.0 nd) 0) (== (.1 nd) $2) (@one_names_param $0 (.3 nd) 0 $2 (- $3 1)))))
+fn one_names_param([FNode] [I] I S I)->B ~ (if (> $4 0) $4 0):
+  (if (| (<= $4 0) (>= $2 (list_len $1))) (<= $4 0) (if (@names_param $0 (get_or $1 $2 0) $3 (- $4 1)) true (@one_names_param $0 $1 (+ $2 1) $3 (- $4 1))))
+fn clause_names([FNode] (* B I) S)->B:(& (.0 $1) (@names_param $0 (.1 $1) $2 1000000))
+; A parameter of which only its range is asked counts as unread: the contract that came with its type isn't a use. As `NAME.$0`, as in the reply.
+fn range_only([S] I FnTmpl [FNode] TEnv)->[S]:
+  (let ((word (str_concat "$" (i64_to_str $1))) (cond (match (@given_in_range $4 (get_or (.2 $2) $1 0) (.1 $2) word) ((_) "") ((t) t))))
+    (if (| (== cond "") (| (@names_param $3 (.8 $2) word 1000000)
+                           (| (@clause_names $3 (.5 $2) word) (| (@clause_names $3 (.6 $2) word) (@clause_names $3 (.7 $2) word))))) $0
+      (list_push $0 (@cat3 (.0 $2) "." word))))
+fn only_ranged([S] FnTmpl [FNode] TEnv)->[S]:(fold (range 0 (list_len (.2 $1))) $0 @range_only $1 $2 $3)
+fn with_ranges(ParsedTop TEnv)->(+ S (* ParsedTop [S])):
+  (if (! (@is_ranged $1)) (ok (tup $0 (list S)))
+    (let ((fns (fold (.4 $0) (ok (+ S (* [FNode] [FnTmpl])) (tup (.3 $0) (list FnTmpl))) @add_ranged $1)?)
+          (named (fold (map_keys (.5 $0)) (ok (+ S (* [FNode] {S FnTmpl})) (tup (.0 fns) (map_new S FnTmpl))) @put_ranged (.5 $0) $1)?))
+      (ok (tup (tup (.0 $0) (.1 $0) (.2 $0) (.0 named) (.1 fns) (.1 named) (.6 $0) (.7 $0) (.8 $0) (.9 $0) (.10 $0))
+               (fold (.4 $0) (list S) @only_ranged (.3 $0) $1)))))
 
 ; Stores the recursive types. A type that nothing uses is written out once as well, so that a mistake in it is named.
 fn check_declared(TPool TEnv)->(+ S (* TPool TEnv)):
@@ -8130,7 +8468,7 @@ fn check_declared(TPool TEnv)->(+ S (* TPool TEnv)):
 fn check_alias((+ S U) S TPool TEnv)->(+ S U):
   (match $0
     ((e) (err e))
-    ((_) (let ((al (get_or (.2 $3) $1 (tup (list S) 2 (tup 1 1 0) (list S))))) (@check_type $2 $3 $1 (list_len (.0 al)) (.2 al)))))
+    ((_) (let ((al (get_or (.2 $3) $1 (@no_alias)))) (@check_type $2 $3 $1 (list_len (.0 al)) (.2 al)))))
 fn check_adt((+ S U) S TPool TEnv)->(+ S U):
   (match $0
     ((e) (err e))
@@ -8365,7 +8703,7 @@ fn is_made_up(S)->B:(& (@str_starts_with $0 "__") (fold (str_to_bytes $0) false 
 ; The names of the seals that the function $2 may set: those made by it. The arms of a `cata` stand in a function of their own and may do what the one
 ; around them may.
 fn sets_seal({S B} S {S AliasDef} [S])->{S B}:
-  (let ((makers (.3 (get_or $2 $1 (tup (list S) 0 (tup 1 1 0) (list S))))))
+  (let ((makers (.3 (get_or $2 $1 (@no_alias)))))
     (if (& (> (list_len $3) 0) (fold $3 true @is_among makers)) (map_put $0 $1 true) $0))
 fn is_among(B S [S])->B:(& $0 (@list_has_str $2 0 $1))
 fn who_calls([S] RNode S)->[S]:(if (fold (@calls_of $1) false @same_str $2) (list_push $0 (.1 $1)) $0)
@@ -8386,23 +8724,23 @@ fn node_due(SealSum RNode {S (* [I] I)} {S AliasDef} [RNode])->SealSum:
         (nd (.1 env))
         (at (fold (list OptReg (.7 nd) (.8 nd) (.9 nd)) (tup (.0 view) (map_new I I) "" "") @region_due env 0))
         (at (@region_due at (.10 nd) env (.4 nd))))
-    (tup (.0 at) (if (== (.2 at) "") (.1 $0) (list_push (.1 $0) (tup name (@seal_text (.2 at) (.3 at) (.3 (get_or $3 (.2 at) (tup (list S) 0 (tup 1 1 0) (list S))))))))))
+    (tup (.0 at) (if (== (.2 at) "") (.1 $0) (list_push (.1 $0) (tup name (@seal_text (.2 at) (.3 at) (.3 (get_or $3 (.2 at) (@no_alias)))))))))
 fn maker_word(S)->S:(if (@str_starts_with $0 "#") "the function that makes them in the imported module" (str_concat "@" $0))
 fn seal_text(S S [S])->S:
   (let ((who (@join_strs (map $2 @maker_word) 0 " or " "")))
    (if (== $0 "?") (@cat3 "the signature of " $1 " isn't known here, and this module has sealed types: call the function by a name that '!use' brings")
     (@cat6 $1 " and not a sealed '" $0 "': only " who " makes one. Call it, or pass on a value that it gave")))
 
-fn is_sealed_alias(S {S AliasDef})->B:(> (list_len (.3 (get_or $1 $0 (tup (list S) 0 (tup 1 1 0) (list S))))) 0)
+fn is_sealed_alias(S {S AliasDef})->B:(> (list_len (.3 (get_or $1 $0 (@no_alias)))) 0)
 ; A maker has to be a function of this module, with its types, and no generic one.
 fn check_maker((+ S U) S S {S AliasDef} [FnTmpl])->(+ S U):
   (let ((_ $0?))
     (if (| (@str_starts_with $1 "#") (fold $4 false @is_template $1)) (ok ())
-      (err (@diag_at "E_SEALED" (.2 (get_or $3 $2 (tup (list S) 0 (tup 1 1 0) (list S))))
+      (err (@diag_at "E_SEALED" (.2 (get_or $3 $2 (@no_alias)))
         (@cat5 "'" $1 "' makes the sealed type '" $2 "', so it has to be a function of this module without type parameters")))))
 fn is_template(B FnTmpl S)->B:(| $0 (== (.0 $1) $2))
 fn check_makers((+ S U) S {S AliasDef} [FnTmpl])->(+ S U):
-  (fold (.3 (get_or $2 $1 (tup (list S) 0 (tup 1 1 0) (list S)))) $0 @check_maker $1 $2 $3)
+  (fold (.3 (get_or $2 $1 (@no_alias))) $0 @check_maker $1 $2 $3)
 
 ; the message about the first wrong place, with the names of the other functions that have one
 fn test_span(Span TestDecl S)->Span:(if (== (.0 $1) $2) (.4 $1) $0)
@@ -8429,7 +8767,7 @@ fn sig_line([S] S TPool {S (* [I] I)})->[S]:
     (if (| (@is_made_up $1) (! (@sealed_sig sig $2))) $0
       (list_push $0 (@cat6 "fn " $1 " (" (@join_strs (@tp_fmt_compact_list $2 (.0 sig) 0 (list S) 10000000) 0 " " "") ") -> " (@tp_fmt_compact $2 (.1 sig) 10000000)))))
 fn seal_line([S] S TPool TEnv)->[S]:
-  (let ((al (get_or (.2 $3) $1 (tup (list S) 0 (tup 1 1 0) (list S)))))
+  (let ((al (get_or (.2 $3) $1 (@no_alias))))
     (if (== (list_len (.3 al)) 0) $0
       (match (@resolve_type $2 $3 (.1 al) (.2 al))
         ((_) $0)
@@ -8517,7 +8855,7 @@ fn read_lines([Tok] I Tables {S S} {S S} {S B})->(+ S Tables) ~ (ssub (list_len 
                 (makers (map (fold (.3 (@fa_get (.0 rm) (.1 rm))) (list S) @add_word (.0 rm)) @id_of $3))
                 (text (str_concat (@join_strs makers 0 " " "") (@cat_words "" $0 (sadd $1 3) (.2 rf))))
                 (te1 (@tenv_with_cty te (.0 pc)))
-                (al (tup (list S) (.1 pc) (tup 1 1 0) makers))
+                (al (tup (list S) (.1 pc) (tup 1 1 0) makers ""))
                 (te2 (if (! (get_or $5 name false)) (ok (+ S TEnv) te1) (match (map_get (.3 $2) name)
                        ((_) (if (@is_known_type te1 name) (err (+ S TEnv) (@sealed_twice name te1)) (@register_alias te1 name al (tup 1 1 0))))
                        ((before) (if (== before text) (ok (+ S TEnv) te1) (err (+ S TEnv) (@diag_raw "E_SEALED" (@cat3 "two imported modules have a different sealed type '" name "'")))))))?)
@@ -8558,6 +8896,8 @@ fn lower_compact_plain(S S Needs S)->(+ S (* S [S])):
       (let ((tr (.1 (.10 pt))))
         (err (@diag_trailing_paren (.0 tr) (.1 tr) (.2 tr) "")))
       (let ((types (@check_declared (.1 pt) (.2 pt))?)
+            (ranged (@with_ranges pt (.1 types))?)
+            (pt (.0 ranged))
             (_ (fold (.7 pt) (ok (+ S U) ()) @check_target (.5 pt) (.0 types) (.1 types))?)
             (_ (@check_two_kinds (.4 pt) (.5 pt))?)
             (_ (if (& (!= $3 (@PRINTED)) (fold (.4 pt) false @is_template (@SEAL_TABLE))) (@printed_seals) (ok (+ S U) ()))?)
@@ -8613,7 +8953,7 @@ fn lower_compact_plain(S S Needs S)->(+ S (* S [S])):
               (sec_al (@resolve_extra_aliases (.7 pt) 0 bset_all all_known sec_al0)?)
               (_ (@check_measures unodes0 (.4 pt) (.5 pt) (.2 ms_fin))?))
           (ok (tup (@emit_canonical_wire_json (.0 pt) (.0 bare) all_n2 nid_prim sec_al)
-                   (fold (map_keys (.3 ms_fin)) (list S) @uncalled (.6 ms_fin)))))))
+                   (fold (map_keys (.3 ms_fin)) (.1 ranged) @uncalled (.6 ms_fin)))))))
 
 ; The text $0 with what it needs: the module as JSON, or the closing bracket that is one too many
 fn lower_or_closer(S Needs)->(+ S (+ RCloser S)):

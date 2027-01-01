@@ -76,6 +76,7 @@ On Apple silicon, `make start && make rebuild` builds `target/cli/baifai` from s
 | `fn name 2:body` | Short for `(I I)->I`. Any digit from 0 to 8. |
 | `fn name[A B](A B)->A:body` | Generic. `'0` and `'1` in the types do the same without the list of names. |
 | `type Name = T` | Another name for a type. |
+| `type Name = I 0..99` | A number with limits (see "Exact numbers"). |
 | `sealed Name = T by f` | A type whose values only `@f` makes. |
 | `packed Name(field u8 flag B)` | Bit fields of one word, from the lowest bit up. |
 | `bitstruct Name((field lo width) ...)` | Bit fields at places you choose. |
@@ -153,6 +154,37 @@ fn go(S I)->S:(match (@port $1) ((_) "no port") ((p) (@host $0 p)))
 ```
 
 `(@host $0 $1)` in `go` is refused (`E_SEALED`), and so is a list, an option or a variant with such a number in it. `by (f g)` names several makers, functions of the same module without type parameters. In them a plain value becomes sealed where the result says so, everywhere else a `Port` can only be passed on. Everybody reads it as the `I` that it is, but `(sadd p 1)` is an `I` again. Two sealed types with the same inside are two types, as for metres and seconds. The program is the same as with `type`: nothing is checked while it runs, and a value from outside, as in `run --call`, is taken as it is. `!use` brings the type along with the functions that name it: don't declare it again. Change such a module in its source: a patch and a printed module no longer say what is sealed.
+
+## Exact numbers: overflow as a value, and ranges
+
+`sadd` and `smul` give a wrong number without a word once the right one doesn't fit, and the gate takes them: such a program is proven and wrong. `(exact E)` gives `(some n)` if every step of E fits in an `I`, and `none` if one doesn't or divides by zero. `(exact E ERR)` gives `(ok n)` or `(err ERR)` instead, so `?` passes it on:
+
+```bfc
+!bf2 exact_numbers
+adt Bad = TooBig | NoRate(I)
+type Place = I 0..1099511627776
+
+fn cross(I I I I)->O<I>:(exact (- (* $0 $3) (* $1 $2)))
+fn price(I I I)->R<Bad,I>:(let ((net (exact (* $0 $1) TooBig)?) (share (exact (/ net $2) (NoRate $2))?)) (exact (+ net share) TooBig))
+fn total([I])->O<I>:(loop (x $0) ((s 0)) (next (exact (+ s x))?) (some s))
+fn after(Place I)->I ? (& (>= $1 0) (<= $1 4096)):(+ $0 $1)
+fn read(I)->O<I>:(match (@Place.of $0) ((none) none) ((some p) (some (@after p 8))))
+
+test t:(do
+  (assert (== (@cross 1 2 3 4) (some O<I> -2)))
+  (assert (== (@cross 4000000000 3900000000 3000000000 3000000000) (none O<I>)))
+  (assert (== (@price 5 4 0) (err R<Bad,I> (NoRate 0))))
+  (assert (== (@total (list I 9223372036854775807 1)) (none O<I>)))
+  (assert (== (exact (neg (- 0 5))) (some O<I> 5)))
+  (assert (== (mul_shr 6144 8192 12) (mul_shr_q12 6144 8192)))
+  (assert (== (sadd 9223372036854775807 1) 9223372036854775807))
+  (assert (== (@read 4) (some O<I> 12)))
+  (assert (== (@read -1) (none O<I>))))
+```
+
+- Inside E, `+ - * / %` and `neg` are exact, also nested. Anything else in it is an ordinary value, an `I` or an `O<I>`: with `none` the whole is `none`. Each step has to fit: `(exact (- (* a b) c))` is `none` if `(* a b)` doesn't fit, even where the difference would. ERR is only computed when it is needed. The gate never asks for a precondition.
+- `type Place = I LO..HI` is an `I` with a promise: a function requires it of each `Place` among its parameters, also in a tuple, an option or a variant, and promises it for its result. So `+` on places needs no test, and a caller who may be outside is refused. It is the same program as with the contracts written out. `(@Place.of n)` gives `O<Place>`. Inside a function a number has no range until it is passed on or returned.
+- No contract can speak about each element, so a `Place` in a list, a map or a type that contains itself is refused (`E_RANGE`): store an `I` and use `@Place.of` on what you take out. `sealed Port = I 1..65535 by port` has both, a range and a maker.
 
 ## Expressions
 
@@ -361,11 +393,12 @@ A recursive `adt` can't be generic, and the recursion must be direct: `Node([Tre
 
 ## Arithmetic and proofs
 
-Three families, and the choice matters:
+The choice matters:
 
 | Operators | On overflow | Use when |
 |---|---|---|
-| `sadd` `ssub` `smul` | stay at the largest or smallest value | default |
+| `(exact (- (* a d) (* b c)))` | gives `none`, else `(some n)` | a wrong number is a wrong answer |
+| `sadd` `ssub` `smul` | stay at the largest or smallest value, silently | that value is right there, or never reached |
 | `+` `-` `*` `/` `%`, `(neg x)` or `(- x)` | stop the program (a trap) | the values are known to be small and you prove it |
 | `w+` `w-` `w*` | wrap around | hashes, checksums, bit tricks |
 
@@ -386,16 +419,9 @@ fn middle_percent(I I)->I:(@midpoint (@percent $0) (@percent $1))
 test numbers:(do
   (assert (== (@mean (list I 1 2 6)) 3))
   (assert (== (@mean (list_new I)) 0))
-  (assert (== (sadd 9223372036854775807 1) 9223372036854775807))
   (assert (== (w+ 9223372036854775807 1) -9223372036854775808))
-  (assert (== (/ -7 2) -3))
-  (assert (== (% -7 2) -1))
   (assert (!= (>> -7 1) (/ -7 2)))
-  (assert (== (>>> -1 60) 15))
-  (assert (== (- 5) (neg 5)))
-  (assert (== (- (* 6 7) 2) 40))
   (assert (== (w- 1 (w* 2 3)) -5))
-  (assert (== (mul_shr 6144 8192 12) (mul_shr_q12 6144 8192)))
   (assert (== (@middle_percent 40 500) 70)))
 ```
 
@@ -441,7 +467,7 @@ test two:(assert (== (@count (list I 5 1 7) 3) 2))
 
 1. Where a test or precondition limits the operands, write `+ - * / %`, such as `(- n 2)` below: `sadd`, `ssub`, `smul`, `sdiv_or` and `clamp` expand into branches, and the prover follows a limited number of paths.
 2. Move other arithmetic into helpers of one line, such as `fn plus(I I)->I:(sadd $0 $1)`. The gate accepts a function of any length at once if it has no arithmetic except `w+ w- w*` and bits, no contract, effect or recursion, and calls only proven functions without a precondition.
-3. Where anything can arrive, use the saturating or checked form.
+3. Where anything can arrive, use `exact`, or the saturating form if its limit is right.
 4. For recursion, make the measure the work that remains, or use a `fold`.
 5. Give a helper a postcondition if its caller relies on something about the result.
 
@@ -705,6 +731,7 @@ test large:(do
 | `E_RESERVED_NAME` | Avoid `true`, `none`, `$0`, numbers, function `self`, operator variants and types `I`, `str`, `P [T]`. Use `@` only on calls. Put success second for `Ok`, `?`, `try`, `ok`, `err`, `some`, `none` or match explicitly by variant. |
 | `E_MATCH_CTOR` | a pattern that names no variant of this value, one with only names for the payload where the type has names for its variants (write `((Circle r) ...)`), `error` in the arm for `ok`, or a variant that has different places in two types |
 | `E_TYPE_FIELD_UNKNOWN` | in prefix form: a field that the record doesn't have, or a value whose type isn't known at this place |
+| `E_RANGE` | a type with a range in a list, a map or a type that contains itself: store an `I` there. See "Exact numbers" |
 | `E_SEALED` | a value of a `sealed` type that none of its makers gave: call the maker that the message names, or pass on what it gave. See "Sealed types". |
 | `E_DUPLICATE` | one name for two functions, tests or types; in a patch, a name given twice or a block changed twice |
 | `E_WIRE` `E_PATCH` | in JSON: a field that isn't known or stands twice, an operand too many, a number that no `I` holds, a block that no jump reaches, a measure that nothing compares, or a name that `.bfc` can't write |
