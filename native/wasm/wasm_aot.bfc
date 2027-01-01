@@ -615,7 +615,7 @@ fn rt_utf8ok(I)->Bytes:
 
 ; ---------------------------------------------------------------------------
 ; 4. Function lowering
-;    Fx = (nparams bpbase scratch self_fidx nblocks fmap scc strv blobv in_tys prim_base own_nid)
+;    Fx = (nparams bpbase scratch entry_pc dispatch_size fmap scc strv blobv in_tys prim_base own_nid)
 ;    St = (code regtys types unsupported_count)
 ;    Locals: params | registers | block params | 3 scratch i64 | pc:i32
 ; ---------------------------------------------------------------------------
@@ -659,13 +659,23 @@ fn opd_tys(Fx Blk {I I} [Opd] I [I])->[I] ~ (clamp (- (list_len $3) $4) 0 100000
 fn ty_class([Ty] I)->I:
   (let ((tag (.0 (get_or $0 $1 (tup 17 (list I))))))
     (if (<= tag 2) 0 (if (<= tag 4) 1 2)))
+fn target_id(Inst [Bytes] Bytes)->Bytes
+  ! (== $ret (if (== (.2 $0) 1) $2 (if (== (.2 $0) 2) (get_or $1 (.3 $0) b"") (.4 $0)))):
+  (case (.2 $0) (1 $2) (2 (get_or $1 (.3 $0) b"")) (_ (.4 $0)))
 
 ; (function index, result type) of a call target; index -1 when unresolved.
 fn callee(Fx Inst)->(* I I):
-  (let ((ck (.2 $1)))
-    (if (== ck 1) (get_or (.5 $0) (.11 $0) (tup -1 0))
-      (if (== ck 2) (get_or (.5 $0) (get_or (.6 $0) (.3 $1) b"") (tup -1 0))
-        (get_or (.5 $0) (.4 $1) (tup -1 0)))))
+  (get_or (.5 $0) (@target_id $1 (.6 $0) (.11 $0)) (tup -1 0))
+; A tail site is the instruction index and exact callee ID. Track the result
+; through copies and unconditional block arguments. A cycle cannot reach ret.
+type Site = (* I Bytes)
+fn alias_of(Opd {I B} [B])->B
+  ! (== $ret (| (& (== (.0 $0) 6) (get_or $2 (.1 $0) false))
+                (& (== (.0 $0) 7) (get_or $1 (.1 $0) false)))):
+  (case (.0 $0)
+    (6 (get_or $2 (.1 $0) false))
+    (7 (get_or $1 (.1 $0) false))
+    (_ false))
 
 fn inst_ty(Fx Blk {I I} [Ty] Inst)->(* I [Ty]):
   (let ((op (.1 $4)) (x (.2 $4)) (y (.3 $4)) (ops (.5 $4)) (pb (.10 $0))
@@ -775,18 +785,17 @@ fn inst_code(Fx Blk I {I I} [Ty] Inst)->(* Bytes I):
       (120 (tup (bytes_concat a b"500440000b4200") 0))
       (_ (tup b"00" 1))))
 
-; $6 = how the last instruction ends the block: 0 plain, 1 self tail call (becomes a
-; jump to the entry block), 2 option result consumed only by this block's match (tag and
-; payload stay in scratch locals, nothing is boxed). $7 = branch depth of the dispatch loop.
-fn insts_code(Fx Blk I [Inst] I St I I)->St ~ (clamp (- (list_len $3) $4) 0 100000):
+; $6 = (tail instruction or -1, target pc, fuse option with match).
+; Push all argument values before assigning any parameter, including cycles.
+fn insts_code(Fx Blk I [Inst] I St (* I I B) I)->St ~ (clamp (- (list_len $3) $4) 0 100000):
   (if (>= $4 (list_len $3)) $5
     (let ((ins (get_or $3 $4 (@nil_inst 0)))
           (code (.0 $5)) (rt (.1 $5)) (tys (.2 $5)) (errs (.3 $5)))
-      (if (& (!= $6 0) (== (+ $4 1) (list_len $3)))
+      (if (| (== $4 (.0 $6)) (& (.2 $6) (== (+ $4 1) (list_len $3))))
         (let ((args (.5 ins))
-              (tc (if (== $6 1)
+              (tc (if (== $4 (.0 $6))
                     (@cats (list Bytes (@opds_code $0 $2 args 0 b"") (@sets_rev 0 (list_len args) b"")
-                                       b"4100" (@s (+ (.2 $0) 3)) (@brl $7)))
+                                       (@i32c (.1 $6)) (@s (+ (.2 $0) 3)) (@brl $7)))
                     (@cats (list Bytes (@opt_code $0 $2 ins) (@s (+ (.2 $0) 2))
                                        b"2301" (@s (+ (.2 $0) 1)))))))
           (tup (bytes_concat code tc) rt tys errs))
@@ -797,77 +806,122 @@ fn insts_code(Fx Blk I [Inst] I St I I)->St ~ (clamp (- (list_len $3) $4) 0 1000
             (tup nc (map_put rt (.0 ins) (.0 it)) (.1 it) (+ errs (.1 ic))) $6 $7)))))
 
 ; $4 = the edge carries a match payload (held in scratch 1) as its first block parameter.
-fn edge_code(Fx I Edge I B)->Bytes:
+fn edge_code(Fx I Edge I B)->R<S,Bytes>:
   (let ((tg (.0 $2)) (args (.1 $2))
         (base (get_or (.1 $0) (.0 $2) 0))
         (n (+ (list_len (.1 $2)) (if $4 1 0))))
-    (@cats (list Bytes
-      (if $4 (@g (+ (.2 $0) 1)) b"")
-      (@opds_code $0 $1 args 0 b"")
-      (@sets_rev base n b"")
-      (@i32c tg) (@s (+ (.2 $0) 3)) (@brl $3))))
+    (if (| (< tg 0) (>= tg (list_len (.1 $0))) (< (.3 $0) 0) (if (< tg 0) true (> (.3 $0) (- 4294967295 tg)))
+           (< (.2 $0) 0) (> (.2 $0) 4294967292))
+      (err "E_MODULE_DECODE: Wasm jump target out of range")
+      (ok (@cats (list Bytes
+        (if $4 (@g (+ (.2 $0) 1)) b"")
+        (@opds_code $0 $1 args 0 b"")
+        (@sets_rev base n b"")
+        (@i32c (+ (.3 $0) tg)) (@s (+ (.2 $0) 3)) (@brl $3))))))
 
-fn match_arms(Fx I [Edge] I I Bytes)->Bytes ~ (clamp (- (list_len $2) $3) 0 100000):
-  (if (>= $3 (list_len $2)) $5
+fn match_arms(Fx I [Edge] I I Bytes)->R<S,Bytes> ~ (clamp (- (list_len $2) $3) 0 100000):
+  (if (>= $3 (list_len $2)) (ok $5)
     (@match_arms $0 $1 $2 (+ $3 1) $4
       (@cats (list Bytes $5 (@g (+ (.2 $0) 2)) (@k $3) b"510440"
-                         (@edge_code $0 $1 (get_or $2 $3 (tup 0 (list Opd))) (+ $4 1) true) b"0b"))))
+                         (@edge_code $0 $1 (get_or $2 $3 (tup 0 (list Opd))) (+ $4 1) true)? b"0b"))))
 
 ; $4 = the match tag and payload are already in scratch locals 2 and 1.
-fn term_code(Fx Blk I I B)->Bytes:
+fn term_code(Fx Blk I I B)->R<S,Bytes>:
   (let ((tk (.2 $1)) (topd (.3 $1)) (edges (.4 $1)) (sb (.2 $0))
         (e0 (get_or (.4 $1) 0 (tup 0 (list Opd))))
         (e1 (get_or (.4 $1) 1 (tup 0 (list Opd)))))
     (case tk
-      (0 (bytes_concat (@opd_code $0 $2 topd) b"0f"))
+      (0 (ok (bytes_concat (@opd_code $0 $2 topd) b"0f")))
       (1 (@edge_code $0 $2 e0 $3 false))
-      (2 (@cats (list Bytes (@opd_code $0 $2 topd) b"a70440"
-                         (@edge_code $0 $2 e0 (+ $3 1) false) b"05"
-                         (@edge_code $0 $2 e1 (+ $3 1) false) b"0b00")))
-      (3 (@cats (list Bytes
+      (2 (ok (@cats (list Bytes (@opd_code $0 $2 topd) b"a70440"
+                         (@edge_code $0 $2 e0 (+ $3 1) false)? b"05"
+                         (@edge_code $0 $2 e1 (+ $3 1) false)? b"0b00"))))
+      (3 (ok (@cats (list Bytes
            (if $4 b""
              (@cats (list Bytes (@opd_code $0 $2 topd) (@t sb) b"a7290300" (@s (+ sb 2))
                                 (@g sb) b"a7290308" (@s (+ sb 1)))))
-           (@match_arms $0 $2 edges 0 $3 b"") b"00")))
-      (_ b"00")))
+           (@match_arms $0 $2 edges 0 $3 b"")? b"00"))))
+      (_ (ok b"00"))))
 
 fn opd_is(Opd I I)->B:(& (== (.0 $0) $1) (== (.1 $0) $2))
+fn copy_step((* B {I B}) I [Inst] [B])->(* B {I B})
+  ! (let ((ins (get_or $2 $1 (@nil_inst 0))) (keep (& (.0 $0) (== (.1 ins) 3))))
+      (& (== (.0 $ret) keep)
+         (== (.1 $ret) (if keep (map_put (.1 $0) (.0 ins) (@alias_of (@o (.5 ins) 0) (.1 $0) $3)) (.1 $0))))):
+  (let ((ins (get_or $2 $1 (@nil_inst 0))))
+    (if (| (! (.0 $0)) (!= (.1 ins) 3)) (tup false (.1 $0))
+      (tup true (map_put (.1 $0) (.0 ins) (@alias_of (@o (.5 ins) 0) (.1 $0) $3)))))
 
-; A block that only hands its single parameter to `ret`, possibly through more such blocks.
-fn is_fwd([Blk] I I)->B ~ (clamp $2 0 64):
-  (if (<= $2 0) false
-    (let ((blk (get_or $0 $1 (@nil_blk 0)))
-          (n (list_len (.1 blk)))
-          (tk (.2 blk))
-          (e0 (get_or (.4 blk) 0 (tup 0 (list Opd))))
-          (i0 (get_or (.1 blk) 0 (@nil_inst 0)))
-          (one_copy (& (== n 1) (& (== (.1 i0) 3) (@opd_is (@o (.5 i0) 0) 6 0))))
-          (vk (if (== n 0) 6 7))
-          (vv (if (== n 0) 0 (.0 i0)))
-          (shape_ok (& (== (list_len (.0 blk)) 1) (| (== n 0) one_copy))))
-      (if (! shape_ok) false
-        (if (== tk 0) (@opd_is (.3 blk) vk vv)
-          (if (== tk 1)
-            (if (& (== (list_len (.1 e0)) 1) (@opd_is (@o (.1 e0) 0) vk vv))
-              (@is_fwd $0 (.0 e0) (- $2 1))
-              false)
-            false)))))
+; Stop at any work other than copy, jump, or returning the same value.
+fn is_fwd([Blk] I I {I B} [B] I)->B ~ $5:
+  (let ((blk (get_or $0 $1 (@nil_blk 0))))
+    (if (| (< $2 0) (> $2 (list_len (.1 blk)))) false
+      (let ((r (fold (range $2 (- (list_len (.1 blk)) $2)) (tup true $3) @copy_step (.1 blk) $4)))
+        (if (! (.0 r)) false
+          (case (.2 blk)
+            (0 (@alias_of (.3 blk) (.1 r) $4))
+            (1 (if (<= $5 0) false
+                 (let ((edge (get_or (.4 blk) 0 (tup 0 (list Opd)))))
+                   (@is_fwd $0 (.0 edge) 0 (.1 r) (map (.1 edge) @alias_of (.1 r) $4) (- $5 1)))))
+            (_ false))))))
+fn last_op([Inst] I)->I ~ (if (< $1 0) 0 $1)
+  ! (if (| (< $1 0) (>= $1 (list_len $0))) (== $ret -1)
+      (if (!= (.1 (get_or $0 $1 (@nil_inst 0))) 3) (== $ret $1)
+        (| (== $ret -1) (& (>= $ret 0) (< $ret $1) (!= (.1 (get_or $0 $ret (@nil_inst 0))) 3))))):
+  (if (| (< $1 0) (>= $1 (list_len $0))) -1
+    (if (!= (.1 (get_or $0 $1 (@nil_inst 0))) 3) $1
+      (if (== $1 0) -1 (@last_op $0 (- $1 1)))))
+; Only lower a transfer when a body and all its arguments are present.
+fn tail_arity({Bytes I} Node)->{Bytes I}
+  ! (== $ret (if (> (list_len (.5 $1)) 0) (map_put $0 (.0 $1) (list_len (.2 $1))) $0)):
+  (if (== (list_len (.5 $1)) 0) $0 (map_put $0 (.0 $1) (list_len (.2 $1))))
+fn tail_site(I Node {Bytes I})->Site
+  ! (let ((ops (.1 (get_or (.5 $1) $0 (@nil_blk 0)))) (i (.0 $ret))
+          (ins (get_or ops i (@nil_inst 0))))
+      (if (== i -1) (== (.1 $ret) b"")
+        (& (>= i 0) (< i (list_len ops)) (== (.1 ins) 96) (== (.1 $ret) (@target_id ins (.4 $1) (.0 $1)))
+           (== (get_or $2 (.1 $ret) -1) (list_len (.5 ins)))
+           (@is_fwd (.5 $1) $0 (+ i 1) (map_put (map_new I B) (.0 ins) true) (list B) (list_len (.5 $1)))))):
+  (let ((bs (.5 $1)) (ops (.1 (get_or bs $0 (@nil_blk 0))))
+        (i (@last_op ops (- (list_len ops) 1))) (ins (get_or ops i (@nil_inst 0)))
+        (id (@target_id ins (.4 $1) (.0 $1))))
+    (if (| (!= (.1 ins) 96) (!= (get_or $2 id -1) (list_len (.5 ins)))) (tup -1 b"")
+      (if (@is_fwd bs $0 (+ i 1) (map_put (map_new I B) (.0 ins) true) (list B) (list_len bs))
+        (tup i id) (tup -1 b""))))
+fn tail_sites(Node {Bytes I})->[Site]
+  ! (== $ret (tabulate (list_len (.5 $0)) @tail_site $0 $1)):
+  (map (range 0 (list_len (.5 $0))) @tail_site $0 $1)
+; Only nodes joined by cross-function tail calls share a dispatch loop.
+; Their original signatures remain as entry points for exports and ordinary calls.
+type Group = (* {Bytes I} I I I)
+fn mark_cross({Bytes I} Site Bytes)->{Bytes I}
+  ! (== $ret (if (& (>= (.0 $1) 0) (!= (.1 $1) $2)) (map_put (map_put $0 $2 1) (.1 $1) 1) $0)):
+  (if (| (< (.0 $1) 0) (== (.1 $1) $2)) $0
+    (map_put (map_put $0 (.1 $1) 1) $2 1))
+fn mark_node({Bytes I} I [Node] [[Site]])->{Bytes I}
+  ! (== $ret (fold (get_or $3 $1 (list Site)) $0 @mark_cross (.0 (get_or $2 $1 (@nil_node 0))))):
+  (fold (get_or $3 $1 (list Site)) $0 @mark_cross (.0 (get_or $2 $1 (@nil_node 0))))
+; ID -> entry pc, block count, scratch base, parameter count.
+; Reject an unencodable layout before computing offsets. No wrapping.
+fn plan_node(R<S,Group> Node {Bytes I})->R<S,Group>
+  ! (match $0
+      ((e) (== $ret $0))
+      ((g) (if (== (get_or $2 (.0 $1) 0) 0) (== $ret $0)
+             (match $ret
+               ((e) (== e "E_MODULE_DECODE: Wasm block layout out of range"))
+               ((r) (& (== (.0 r) (map_put (.0 g) (.0 $1) (.1 g)))
+                       (== (.1 r) (+ (.1 g) (list_len (.5 $1))))
+                       (>= (.2 r) (.2 g)) (>= (.2 r) (+ (list_len (.2 $1)) (.6 $1)))
+                       (== (.3 r) (if (> (list_len (.2 $1)) (.3 g)) (list_len (.2 $1)) (.3 g))))))))):
+  (let ((g $0?) (np (list_len (.2 $1))) (nb (list_len (.5 $1))))
+    (if (== (get_or $2 (.0 $1) 0) 0) $0
+      (if (| (< (.1 g) 0) (> (.1 g) (- 4294967295 nb))
+             (< (.6 $1) 0) (> (.6 $1) (- 4294967292 np)))
+        (err "E_MODULE_DECODE: Wasm block layout out of range")
+        (let ((sb (.1 (@bp_bases (.5 $1) 0 (+ np (.6 $1)) (list I)))))
+          (ok (tup (map_put (.0 g) (.0 $1) (.1 g)) (+ (.1 g) nb)
+                   (if (> sb (.2 g)) sb (.2 g)) (if (> np (.3 g)) np (.3 g))))))))
 
-; Block $1 ends in a self call whose result is returned unchanged ($2 = own node id).
-fn is_tail([Blk] I Bytes)->B:
-  (let ((blk (get_or $0 $1 (@nil_blk 0)))
-        (n (list_len (.1 blk)))
-        (last (get_or (.1 blk) (- n 1) (@nil_inst 0)))
-        (tk (.2 blk))
-        (e0 (get_or (.4 blk) 0 (tup 0 (list Opd))))
-        (self_call (& (== (.1 last) 96) (| (== (.2 last) 1) (& (== (.2 last) 0) (== (.4 last) $2))))))
-    (if (| (== n 0) (! self_call)) false
-      (if (== tk 0) (@opd_is (.3 blk) 7 (.0 last))
-        (if (== tk 1)
-          (if (& (== (list_len (.1 e0)) 1) (@opd_is (@o (.1 e0) 0) 7 (.0 last)))
-            (@is_fwd $0 (.0 e0) 32)
-            false)
-          false))))
 
 fn count_opds([Opd] I I I)->I ~ (clamp (- (list_len $0) $1) 0 100000):
   (if (>= $1 (list_len $0)) $3
@@ -901,49 +955,85 @@ fn is_fused([Blk] I)->B:
         (== (@reg_uses $0 0 (.0 last) 0) 1)
         false)))
 
-fn any_tail([Blk] I Bytes)->B ~ (clamp (- (list_len $0) $1) 0 100000):
-  (if (>= $1 (list_len $0)) false
-    (if (@is_tail $0 $1 $2) true (@any_tail $0 (+ $1 1) $2)))
 
 ; Returns (first block-parameter local of each block, first free local).
 fn bp_bases([Blk] I I [I])->(* [I] I) ~ (clamp (- (list_len $0) $1) 0 100000):
   (if (>= $1 (list_len $0)) (tup $3 $2)
     (@bp_bases $0 (+ $1 1) (+ $2 (list_len (.0 (get_or $0 $1 (@nil_blk 0))))) (list_push $3 $2)))
 
-fn blocks_code(Fx [Blk] I St B)->St ~ (clamp (- (list_len $1) $2) 0 100000):
-  (if (>= $2 (list_len $1)) $3
-    (let ((blk (get_or $1 $2 (@nil_blk 0)))
-          (depth (- (- (list_len $1) 1) $2))
-          (mode (if (@is_tail $1 $2 (.11 $0)) 1 (if (@is_fused $1 $2) 2 0)))
-          (st0 (if $4 (tup (bytes_concat (.0 $3) b"0b") (.1 $3) (.2 $3) (.3 $3)) $3))
-          (st1 (@insts_code $0 blk $2 (.1 blk) 0 st0 mode depth))
-          (tc (if (== mode 1) b"00" (@term_code $0 blk $2 depth (== mode 2)))))
-      (@blocks_code $0 $1 (+ $2 1) (tup (bytes_concat (.0 st1) tc) (.1 st1) (.2 st1) (.3 st1)) $4)))
+fn blocks_code(Fx [Blk] I St B [Site] {Bytes I})->R<S,St> ~ (clamp (- (list_len $1) $2) 0 100000):
+  (if (| (< $2 0) (< (.3 $0) 0) (< (.4 $0) 0) (> (.4 $0) 4294967295)
+         (if (< (.4 $0) 0) true (> (.3 $0) (- (.4 $0) (list_len $1)))) (< (.2 $0) 0) (> (.2 $0) 4294967292))
+    (err "E_MODULE_DECODE: Wasm dispatch range mismatch")
+    (if (>= $2 (list_len $1)) (ok $3)
+      (let ((blk (get_or $1 $2 (@nil_blk 0)))
+            (depth (- (- (.4 $0) 1) (+ (.3 $0) $2)))
+            (site (get_or $5 $2 (tup -1 b"")))
+            (mode (tup (.0 site) (get_or $6 (.1 site) 0) (@is_fused $1 $2)))
+            (st0 (if $4 (tup (bytes_concat (.0 $3) b"0b") (.1 $3) (.2 $3) (.3 $3)) $3))
+            (st1 (@insts_code $0 blk $2 (.1 blk) 0 st0 mode depth))
+            (tc (if (>= (.0 site) 0) b"00" (@term_code $0 blk $2 depth (.2 mode))?)))
+        (@blocks_code $0 $1 (+ $2 1) (tup (bytes_concat (.0 st1) tc) (.1 st1) (.2 st1) (.3 st1)) $4 $5 $6))))
 
 fn br_labels(I I Bytes)->Bytes ~ (clamp (- $0 $1) 0 100000):
   (if (>= $1 $0) $2 (@br_labels $0 (+ $1 1) (bytes_concat $2 (@uleb $1))))
+; Generate one block label per pc. The shared loop can be longer than any
+; single region, so build the table with a fold over its exact size.
+fn dispatch_step((* Bytes Bytes) I)->(* Bytes Bytes)
+  ! (& (== (.0 $ret) (bytes_concat (.0 $0) b"0240")) (== (.1 $ret) (bytes_concat (.1 $0) (@uleb $1)))):
+  (tup (bytes_concat (.0 $0) b"0240") (bytes_concat (.1 $0) (@uleb $1)))
+; The entry stub sets private global 2 immediately before the call. Copy it
+; into a frame-local pc before any body code, so nested calls are independent.
+fn dispatch(I I I Bytes B B)->R<S,Bytes>
+  ! (match $ret
+      ((e) (& (== e "E_MODULE_DECODE: Wasm dispatch layout out of range")
+              (| (< $0 0) (> $0 4294967295) (< $2 0) (< $1 $2) (> $1 4294967292))))
+      ((v) (& (>= $0 0) (<= $0 4294967295) (>= $2 0) (>= $1 $2) (<= $1 4294967292)
+              (> (bytes_len v) 0) (== (byte_at v (- (bytes_len v) 1)) (some O<I> 11))))):
+  (if (| (< $0 0) (> $0 4294967295) (< $2 0) (< $1 $2) (> $1 4294967292))
+    (err "E_MODULE_DECODE: Wasm dispatch layout out of range")
+    (let ((locals (@cats (list Bytes b"02" (@uleb (+ (- $1 $2) 3)) b"7e" b"017f")))
+          (init (if $5 (bytes_concat b"2302" (@s (+ $1 3))) b""))
+          (body (if (== $0 0) b"00"
+                  (if $4
+                    (let ((labels (fold (range 0 $0) (tup b"" b"") @dispatch_step)))
+                      (@cats (list Bytes init b"0340" (.0 labels) (@g (+ $1 3))
+                                         b"0e" (@uleb $0) (.1 labels) b"00"
+                                         $3 b"0b" b"00")))
+                    $3)))
+          (full (@cat3 locals body b"0b")))
+      (ok (bytes_concat (@uleb (bytes_len full)) full))))
+fn entry_arg(Bytes I I)->Bytes
+  ! (== $ret (bytes_concat $0 (if (< $1 $2) (@g $1) b"4200"))):
+  (bytes_concat $0 (if (< $1 $2) (@g $1) b"4200"))
+fn entry_stub(I I I I)->R<S,Bytes>
+  ! (match $ret
+      ((e) (& (== e "E_MODULE_DECODE: Wasm entry layout out of range")
+              (| (< $0 0) (< $1 $0) (> $1 4294967295) (< $2 0) (> $2 4294967295) (< $3 0) (> $3 4294967295))))
+      ((v) (& (>= $0 0) (>= $1 $0) (<= $1 4294967295) (>= $2 0) (<= $2 4294967295) (>= $3 0) (<= $3 4294967295)
+              (== v (@fbody 0 (@cat4 (fold (range 0 $1) b"" @entry_arg $0) (@i32c $2) b"2402" (@callf $3))))))):
+  (if (| (< $0 0) (< $1 $0) (> $1 4294967295) (< $2 0) (> $2 4294967295) (< $3 0) (> $3 4294967295))
+    (err "E_MODULE_DECODE: Wasm entry layout out of range")
+    (ok (@fbody 0 (@cat4 (fold (range 0 $1) b"" @entry_arg $0) (@i32c $2) b"2402" (@callf $3)))))
 
-; $0 node, $1 function index, $2 fmap, $3 string values, $4 blob values, $5 extended types.
-; Returns (size-prefixed body, unsupported count).
-fn node_code(Node I {Bytes (* I I)} [I] [I] [Ty])->(* Bytes I):
+; Emit a whole body, or an entry stub plus relocated blocks for the shared loop.
+fn node_code(Node I {Bytes (* I I)} [I] [I] [Ty] [Site] Group)->(+ S (* Bytes I Bytes)):
   (let ((blocks (.5 $0))
         (nb (list_len (.5 $0)))
         (np (list_len (.2 $0)))
+        (_ (if (| (< (.6 $0) 0) (> (.6 $0) (- 4294967292 np)))
+             (err R<S,U> "E_MODULE_DECODE: Wasm node layout out of range") (ok R<S,U> ()))?)
         (bb (@bp_bases blocks 0 (+ np (.6 $0)) (list I)))
-        (sb (.1 bb))
-        (fx (tup np (.0 bb) sb $1 nb $2 (.4 $0) $3 $4 (.2 $0) (- (list_len $5) 6) (.0 $0)))
+        (pc (get_or (.0 $7) (.0 $0) -1))
+        (shared (>= pc 0))
+        (sb (if shared (.2 $7) (.1 bb)))
+        (fx (tup np (.0 bb) sb (if shared pc 0) (if shared (.1 $7) nb)
+                  $2 (.4 $0) $3 $4 (.2 $0) (- (list_len $5) 6) (.0 $0)))
         (b0 (get_or blocks 0 (@nil_blk 0)))
-        (use_loop (| (> nb 1) (| (@any_tail blocks 0 (.0 $0)) (& (!= (.2 b0) 0) (!= (.2 b0) 4)))))
-        (st (@blocks_code fx blocks 0 (tup b"" (map_new I I) $5 0) use_loop))
-        (locals (@cats (list Bytes b"02" (@uleb (+ (- sb np) 3)) b"7e" b"017f")))
-        (body (if (== nb 0) b"00"
-                (if use_loop
-                  (@cats (list Bytes b"0340" (@rep b"0240" nb b"") (@g (+ sb 3))
-                                     b"0e" (@uleb nb) (@br_labels nb 0 b"") b"00"
-                                     (.0 st) b"0b" b"00"))
-                  (.0 st))))
-        (full (@cat3 locals body b"0b")))
-    (tup (bytes_concat (@uleb (bytes_len full)) full) (.3 st)))
+        (use_loop (| shared (> nb 1) (>= (.0 (get_or $6 0 (tup -1 b""))) 0) (& (!= (.2 b0) 0) (!= (.2 b0) 4))))
+        (st (@blocks_code fx blocks 0 (tup b"" (map_new I I) $5 0) use_loop $6 (.0 $7))?))
+    (if shared (ok (tup (@entry_stub np (.3 $7) pc $1)? (.3 st) (.0 st)))
+      (ok (tup (@dispatch nb sb np (.0 st) use_loop false)? (.3 st) b""))))
 
 ; ---------------------------------------------------------------------------
 ; 5. Module assembly
@@ -962,10 +1052,13 @@ fn build_fmap([Node] I I {Bytes (* I I)})->{Bytes (* I I)} ~ (clamp (- (list_len
     (let ((nd (get_or $0 $1 (@nil_node 0))))
       (@build_fmap $0 (+ $1 1) $2 (map_put $3 (.0 nd) (tup (+ $2 $1) (.3 nd))))))
 
-fn nodes_code([Node] I {Bytes (* I I)} [I] [I] [Ty] Bytes I I)->(* Bytes I) ~ (clamp (- (list_len $0) $1) 0 1000000):
-  (if (>= $1 (list_len $0)) (tup $6 $7)
-    (let ((nc (@node_code (get_or $0 $1 (@nil_node 0)) (+ $8 $1) $2 $3 $4 $5)))
-      (@nodes_code $0 (+ $1 1) $2 $3 $4 $5 (bytes_concat $6 (.0 nc)) (+ $7 (.1 nc)) $8)))
+fn nodes_code([Node] I {Bytes (* I I)} [I] [I] [Ty] (* Bytes I Bytes) I [[Site]] Group)->(+ S (* Bytes I)) ~ (clamp (- (list_len $0) $1) 0 1000000):
+  (if (>= $1 (list_len $0))
+    (ok (tup (if (== (.1 $9) 0) (.0 $6)
+           (bytes_concat (.0 $6) (@dispatch (.1 $9) (.2 $9) (.3 $9) (.2 $6) true true)?)) (.1 $6)))
+    (let ((nc (@node_code (get_or $0 $1 (@nil_node 0)) $7 $2 $3 $4 $5 (get_or $8 $1 (list Site)) $9)?))
+      (@nodes_code $0 (+ $1 1) $2 $3 $4 $5
+        (tup (bytes_concat (.0 $6) (.0 nc)) (+ (.1 $6) (.1 nc)) (bytes_concat (.2 $6) (.2 nc))) $7 $8 $9)))
 
 fn max_arity([Node] I I)->I ~ (clamp (- (list_len $0) $1) 0 1000000):
   (if (>= $1 (list_len $0)) $2
@@ -1015,18 +1108,24 @@ fn compile_bf_to_wasm(Bytes B)->(+ S (* Bytes I I)):
         (fmap (@build_fmap nodes 0 rt (map_new Bytes (* I I))))
         (xt (list_push (list_push (list_push (list_push (list_push (list_push tys
               (tup 0 (list I))) (tup 1 (list I))) (tup 2 (list I))) (tup 3 (list I))) (tup 4 (list I))) (tup 17 (list I))))
-        (nc (@nodes_code nodes 0 fmap (.0 ls) (.0 lb) xt b"" 0 rt))
+        (sites (map nodes @tail_sites (fold nodes (map_new Bytes I) @tail_arity)))
+        (marked (fold (range 0 (list_len nodes)) (map_new Bytes I) @mark_node nodes sites))
+        (group (fold nodes (ok R<S,Group> (tup (map_new Bytes I) 0 0 0)) @plan_node marked)?)
+        (share (> (.1 group) 0))
+        (nc (@nodes_code nodes 0 fmap (.0 ls) (.0 lb) xt (tup b"" 0 b"") (+ rt (list_len nodes)) sites group)?)
         (maxa (@max_arity nodes 0 3))
         (rtcode (@cats (list Bytes (@rt_alloc 0) (@rt_mksum 0) (@rt_newbuf 0) (@rt_concat 0)
                                    (@rt_slice 0) (@rt_sslice 0) (@rt_byteat 0) (@rt_beq 0)
                                    (@rt_lpush 0) (@rt_lget 0) (@rt_lset 0) (@rt_allocbytes 0)
                                    (@rt_compact hb) (@rt_utf8ok 0))))
-        (nfun (+ rt (list_len nodes)))
+        (nfun (+ (+ rt (list_len nodes)) (if share 1 0)))
         (ex (@exports (.4 m) 0 fmap b"" 0))
         (sec_type (@section 1 (bytes_concat (@uleb (+ maxa 1)) (@types_sec maxa 0 b""))))
-        (sec_func (@section 3 (@cat3 (@uleb nfun) b"0102010203030202020203010101" (@node_arities nodes 0 b""))))
+        (sec_func (@section 3 (@cat4 (@uleb nfun) b"0102010203030202020203010101" (@node_arities nodes 0 b"")
+                                (if share (@uleb (.3 group)) b""))))
         (sec_mem (@section 5 (bytes_concat b"0100" (@uleb (+ (ushr hb 16) 2)))))
-        (sec_glob (@section 6 (@cats (list Bytes b"027e01" (@k hb) b"0b7e0142000b"))))
+        (sec_glob (@section 6 (@cat4 (if share b"037e01" b"027e01") (@k hb) b"0b7e0142000b"
+                                (if share b"7f0141000b" b""))))
         (sec_exp (@section 7 (@cats (list Bytes (@uleb (+ 4 (.1 ex)))
                    (@name (str_to_bytes "memory")) b"0200"
                    (@name (str_to_bytes "rt_alloc_bytes")) b"000b"
@@ -1070,3 +1169,20 @@ test leb128:(do
   (assert (== (@sleb -1) b"7f"))
   (assert (== (@sleb (shl 1 63)) b"8080808080808080807f"))
   (assert (== (@hex b"00ff10") "00ff10")))
+test reject_tail_layout:
+  (let ((g (tup (map_new Bytes I) 9223372036854775807 0 0))
+        (n (tup b"01" false (list I) 0 (list Bytes) (list Blk (@nil_blk 0)) 0 0))
+        (x (tup 0 (list I 0 0) 0 9223372036854775807 1 (map_new Bytes (* I I))
+                (list Bytes) (list I) (list I) (list I) 0 b"")))
+    (do
+      (assert (! (@is_fwd (list Blk) 0 -9223372036854775808 (map_new I B) (list B) 1)))
+      (assert (== (@plan_node (ok R<S,Group> g) n (map_put (map_new Bytes I) b"01" 1))
+                  (err R<S,Group> "E_MODULE_DECODE: Wasm block layout out of range")))
+      (assert (== (@entry_stub -4522944197483318646 9223372036854775807 1 2)
+                  (err R<S,Bytes> "E_MODULE_DECODE: Wasm entry layout out of range")))
+      (assert (== (@dispatch 63 2077352188885948339 -9223372036854775807 b"00" false false)
+                  (err R<S,Bytes> "E_MODULE_DECODE: Wasm dispatch layout out of range")))
+      (assert (== (@edge_code x 0 (tup 1 (list Opd)) 0 false)
+                  (err R<S,Bytes> "E_MODULE_DECODE: Wasm jump target out of range")))
+      (assert (== (@blocks_code x (.5 n) 0 (tup b"" (map_new I I) (list Ty) 0) true (list Site) (map_new Bytes I))
+                  (err R<S,St> "E_MODULE_DECODE: Wasm dispatch range mismatch")))))

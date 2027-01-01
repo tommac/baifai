@@ -292,6 +292,16 @@ $(CLI)/2/grants: $(CLI)/2/grants.bf $(CLI_BACKEND) $(CLI_RUNTIME)
 # Faults that once passed without a word: written-down sessions that both commands have to repeat, and native programs beside the interpreter.
 .PHONY: silent-check
 cli-check: silent-check
+silent-check: tail-vm-check tail-native-check
+.PHONY: tail-check tail-vm-check tail-native-check tail-wasm-check
+tail-check: tail-vm-check tail-native-check tail-wasm-check
+tail-vm-check: $(CLI)/baifai $(OUT)/rebuilt.bf
+	$(PYTHON) -B tests/tail_vm.py $(CLI)/baifai
+tail-native-check: $(CLI)/baifai $(CLI_BACKEND) $(CLI_RUNTIME)
+	$(PYTHON) -B tests/tail_native.py --baifai $(CLI)/baifai --backend $(CLI_BACKEND) --runtime $(CLI_RUNTIME)
+tail-wasm-check: $(CLI)/baifai $(OUT)/rebuilt.bf
+	BAIFAI_BIN=$(abspath $(CLI)/baifai) node native/wasm/test_tail.mjs
+
 silent-check: $(CLI)/2/transcript $(CLI)/baifai $(CROSS) $(CLI_BACKEND) $(CLI_RUNTIME)
 	BAIFAI_COMPILER=$(abspath $(OUT)/rebuilt.bf) $< $(wildcard tests/silent*.txt) -- $(CROSS) $(abspath $(CLI)/baifai)
 	BAIFAI_COMPILER=$(abspath $(OUT)/rebuilt.bf) N=$(abspath $(CLI_BACKEND)) R=$(abspath $(CLI_RUNTIME)) FROZEN=$(abspath $(CROSS)) $< tests/newer.txt tests/native.txt tests/part.txt $(if $(filter Darwin-arm64,$(HERE)),tests/native-mac.txt) -- $(abspath $(CLI)/baifai)

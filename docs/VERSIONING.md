@@ -1,5 +1,9 @@
 # BAIFAI — Versioning and Release Boundary
 
+## Version 2.3.2
+
+The guest VM runs [tail calls](LANGUAGE.md#tail-calls) without growing the machine stack per call. Logical depth and step limits still apply. Native backends follow longer return paths and preserve traps in recursive measures. The WebAssembly backend supports cross-function tail transfers with its existing contract policy.
+
 ## Version 2.3.1
 
 Recheck results from 2.3.0 in both affected workflows.
