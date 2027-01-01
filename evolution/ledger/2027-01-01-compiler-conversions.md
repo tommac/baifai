@@ -1,0 +1,11 @@
+Demand: what-a-verdict-rests-on
+
+| Iteration | Evidence | Recommendation and test | Status |
+|---|---|---|---|
+| Require exact arithmetic and conversion outputs over the full signed domain | The v3 compiler proves strict safety of four unchanged helpers. Changing the product check, a decimal remainder divisor, an ASCII offset or the high-nibble shift can still give a wrong result. | Give the prover native rules for exact signed product recovery, quotient digit loops and ordered pair decoding. Check the signed boundaries, fuel, byte order, remainder and error branches. Reject the four changes while preserving every original input. | Unsigned. The [independent harness](../../tests/self_proof_conversions.py) passed all four guest examples, rejected the four changed implementations and checked 21 claims with Lean 4.37.1. Native contracts remain open. |
+
+The proof of `vm.checked_mul` uses the mathematical product to decide overflow. A quotient that recovers the original factor without taking an exceptional path cannot hide a nonzero remainder differing by a multiple of 2^64. The pre-existing strict proof protects the division operation. Both `bin.i64_to_str` and `vm.i64_to_str` must print the exact decimal digits and sign, including the smallest signed input. The checks cover the digit table, UTF-8 round trip and sufficient iteration counts. For representable UTF-8 lengths, `bin.hex_to_bytes` must report odd length first, then reject an invalid nibble or return all byte pairs in order.
+
+The four v3 node IDs are unchanged in the guarded candidate. The guest and SSA translation, shared operation semantics and the low-byte behavior of the separately checked `bin.u8` remain trusted here. The local replay used the baseline closure membership and a cached inspection. The integrated check supplies fresh closure evidence. No claim covers native or VM refinement or resource sufficiency.
+
+The retained arithmetic, decimal and hexadecimal proof trial logs measured 850, 54, 642, 314, 1,446 and 744 visible o200k_base tokens for failed trials and zero for the three successful trials. The first integration trial treated the closure list as a mapping and failed with 187 tokens. Subsequent logs measured 586 and 584 tokens. The final harness measured 6,671 tokens and projected Lean 8,327. Provider totals unavailable.

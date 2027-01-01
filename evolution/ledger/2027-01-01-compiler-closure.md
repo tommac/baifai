@@ -1,0 +1,9 @@
+Demand: what-a-verdict-rests-on
+
+| Iteration | Evidence | Recommendation and test | Status |
+|---|---|---|---|
+| Separate an absent diagnostic from a positive proof | For 181 compiler functions the previous strict run reported 78 direct failures. Another 29 depend on these, leaving 74 with a fresh strict proof in a closed module. The first loop trial reported 26 direct failures and 48 dependent functions, leaving 107 proven, including 24 with loops. | Add per-function evidence to a refused module. Include an exact artifact identity, the proof dependencies and the unchanged obligations for each positive claim. Keep direct refusals distinct from callers that depend on them. Support both node references and named recursive groups. Require a replayable proof of each closed subset and reject a duplicate or downgraded proof even if the count stays the same. | The [test](../../tests/self_proof_closure.py) checks the original guest definitions, uncertified bytes and fresh strict certificates in a separate module. Language-level evidence for a partial success remains open. Unsigned. |
+
+The first graph attempt missed alias references inside a mutually recursive group. Both linked strict builds failed. Following those edges along with node references produced the two passing trials above. The first trial with loop support proves 33 additional functions. Seven generated compact helpers were checked but excluded from both counts. There are 74 functions containing loops. One had a mutual recursion diagnostic, so counting only the original loop diagnostics gives 73. The subset results are safety and termination evidence. No result postcondition or proof for the entire compiler follows.
+
+On Apple silicon, the failed probe, corrected probe and two-run regression logs used 659, 1,315 and 48 visible o200k_base tokens. The previous and first loop trial reports used 2,518 and 2,619. The harness used 1,724. Provider totals are unavailable.

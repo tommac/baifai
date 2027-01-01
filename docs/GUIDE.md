@@ -10,7 +10,7 @@ This guide is also [a web page](https://baifai.dev/docs/guide/) and [plain text]
 
 ## Write for the machine
 
-State the required result of each new function with `!` and prove it with `build-total`. Keep the original input domain and requirements if the proof fails. Report the missing proof. A safety proof alone allows wrong answers. Specify tests, limits and requirements. [Report](https://github.com/tommac/baifai/issues) needless manual steps when authorized.
+State the required result of each new function with `!` and prove it with `build-total`. Keep the original input domain and requirements if the proof fails. Report the missing proof. A safety proof alone allows wrong answers. A branch can meet a result bound even when its test compares lists. For example, both branches of `(if (== $0 $1) 0 1)` meet `(>= $ret 0)`. A negative branch must still be ruled out or rejected. Specify tests, limits and requirements. [Report](https://github.com/tommac/baifai/issues) needless manual steps when authorized.
 
 ## The language in one minute
 
@@ -809,7 +809,7 @@ Read `%item.price`, `(@item 1).price`, `(.price x)` or `(getf Item price x)`. Us
 
 Link with a line `!use "other.bf" (@name ...)` or `!use "other.bf" *` anywhere in `.bfc` or `.bfp`. Supply adjacent modules or `--link PATH/other.bf` (unused links fail). Resolve conflicts once by explicit name after all stars. Explicit imports forbid local redefinition. Locals override star imports (`replaced`). Mutually recursive imports travel together, only selected names callable. For type and field names include the exact original `other.bfp` beside the module. Name types via `Cmd::Stop` or imported signatures. After `*`, `Stop` suffices. Type names are unique program-wide.
 
-**Instructions.** `(cfg (b0 () ... ) ...)` exposes blocks for `compact` output or precise loops. Use `%0` for registers, `^0` for block arguments, basic operators (`+`, `w+`) and final `ret`, `jmp`, `br`, `match` or `trap`. All blocks must be reachable from `b0`. Exactly the back-edge targets take `loop` and a measure.
+**Instructions.** `(cfg (b0 () ... ) ...)` exposes blocks for `compact` output or precise loops. Use `%0` for registers, `^0` for block arguments, basic operators (`+`, `w+`) and final `ret`, `jmp`, `br`, `match` or `trap`. All blocks must be reachable from `b0`. Exactly the back-edge targets take `loop` and a measure. The strict gate checks [counted loops](https://github.com/tommac/baifai/blob/main/docs/LANGUAGE.md#what-the-strict-gate-can-prove), including the exact final index of a list or byte traversal. It also checks guarded recursive descent, safe division and selected equalities between pure results and their contracts. A decreasing measure alone proves no result.
 
 ```bfc tested
 !bf2 blocks

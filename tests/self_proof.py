@@ -1,7 +1,7 @@
-"""Regression test for the self-built compiler and the first, independent BAIFAI proof rule.
+"""Regression tests for the self-built compiler, verifier and independent proof rules.
 
 Run with the guest CLI and rebuilt compiler, optionally --lean. Only fresh results
-count. The bounded rows, temporary proof modules and lookup projections stay separate.
+count. Keep bounded tests, strict proofs and externally checked results separate.
 """
 from collections import Counter
 from copy import deepcopy
@@ -14,6 +14,34 @@ import tempfile
 
 from guarantees import calls, digest, require, scope
 from self_proof_constants import check_constants
+from self_proof_bytes import check_bytes
+from self_proof_closure import check_closure
+from self_proof_loops import check_loops
+from self_proof_progress import check_progress
+from self_proof_quotients import check_quotients
+from self_proof_list_walk import check_list_walk
+from self_proof_cursors import check_cursors
+from self_proof_equivalence import check_equivalence
+from self_proof_successor import check_successor
+from self_proof_guarded import check_guarded
+from self_proof_visited import check_visited
+from self_proof_padded import check_padded
+from self_proof_dispatch import check_dispatch
+from self_proof_traversals import check_traversals
+from self_proof_modules import check_modules
+from self_proof_assembly import check_assembly
+from self_proof_sections import check_sections
+from self_proof_sleb import check_sleb
+from self_proof_conversions import check_conversions
+from self_proof_pipeline import check_pipeline
+from self_proof_formats import check_formats
+from self_proof_filesystem import check_filesystem
+from self_proof_decoding import check_decoding
+from self_proof_signed import check_signed
+from self_proof_widths import check_widths
+from self_proof_refusals import check_refusals
+from self_proof_remap import check_remap
+from self_proof_results import check_results
 
 ROOT = Path(__file__).resolve().parents[1]
 SOURCE = ROOT / "compiler/compiler.bf2.json"
@@ -100,6 +128,33 @@ def control(test, label):
     raise AssertionError(("accepted invalid evidence", label))
 
 
+def results_by_node(original, guarded, closure, external, rechecked):
+    """Account for every function. Never transfer an equation to an edited dependency."""
+    table = {}
+    strict = set(closure["proved_functions"])
+    covered = set(external["covered"])
+    old = {f["bind"]: f["node_id"] for f in original["declarations"] if f["k"] == "fn"}
+    current = guarded["proved_functions"]
+    for label, ids, posts in [("pinned", old, set()), ("guarded", current, set(guarded["declared_results"]))]:
+        require(posts <= ids.keys() and len(set(ids.values())) == len(ids), "inconsistent result inventory")
+        rows = {}
+        for name, node in sorted(ids.items()):
+            safety = label == "guarded" or name in strict
+            projected = name in covered and old.get(name) == node
+            if label == "guarded" and rechecked.get(name) == node:
+                projected = True
+            rows[name] = dict(node_id=node, strict=safety, external_equation=projected,
+                              declared_result_proven=name in posts)
+        missing = [name for name, row in rows.items()
+                   if not (row["external_equation"] or row["declared_result_proven"])]
+        table[label] = dict(functions=rows, no_result_evidence=missing,
+                            missing_declared_result=sorted(ids.keys() - posts))
+    require(len(table["pinned"]["functions"]) == 181 and len(table["guarded"]["functions"]) == 182
+            and table["pinned"]["no_result_evidence"] == external["remaining"],
+            "incomplete result ledger")
+    return table
+
+
 def exercise(cli, guest, root, lean):
     def run(*args, refuse=False):
         done = subprocess.run([cli, *args, "--json", "--full"], text=True, stdout=subprocess.PIPE,
@@ -160,6 +215,34 @@ def exercise(cli, guest, root, lean):
                 and strict["guest"]["sha256"] == digest(guest), "missing strict compiler evidence")
         counts.update(strict="proven", strict_blockers={})
 
+    # A suppressed diagnostic may mean a blocked call. Demand the complete
+    # named proof set, original node identities and fresh certificates.
+    loop_rules = check_loops(cli, guest, root, module, lean)
+    padded = check_padded(cli, guest, root, module, lean)
+    visited = check_visited(cli, guest, root, module, lean)
+    extra = {"sha256.digest": ("1", padded["node_id"]),
+             "check.can_reach_dag": ("8", visited["node_ids"]["check.can_reach_dag"]),
+             "check.compute_dominators": ("14", visited["node_ids"]["check.compute_dominators"])}
+    for name, (header, node) in extra.items():
+        require(module["aliases"][name] == "#" + node and
+                [i for i, verdict in loop_rules["headers"][name].items() if verdict == "open"] == [header],
+                ("unreviewed loop proof", name))
+    loop_rules.update(padded=padded, visited=visited, additional_headers=extra)
+    closure = check_closure(cli, guest, root, module, lean, baseline)
+    require(closure["proved_functions"] == baseline["required_strict_closure"]
+            and set(closure["loops_proven"]) <= (set(loop_rules["closed_local"]) | extra.keys()),
+            "lost compiler safety proof or missing independent progress evidence")
+    progress = check_progress(cli, guest, root, baseline, lean)
+    equivalence = check_equivalence(cli, guest, root)
+    quotients = check_quotients(cli, guest, root, module, lean)
+    list_walk = check_list_walk(cli, guest, root, module, lean)
+    cursors = check_cursors(cli, guest, root, module, lean)
+    successor = check_successor(cli, guest, root, module, baseline, lean)
+    signed = check_signed(cli, guest, root, module, lean)
+    guarded = check_guarded(cli, guest, root, module, lean)
+    widths = check_widths(cli, guest, root, module, lean, guarded)
+    refused = check_refusals(cli, guest, root, module, lean)
+    require(refused["function"] in outstanding, "strict proof contradicts a live VM refutation")
     image = root / "rule.bf"
     built = run("build-total", RULE, image)
     require(built["success"] and built["total_proven"] and not built["diagnostics"]
@@ -213,9 +296,61 @@ def exercise(cli, guest, root, lean):
         broken, = [n for n in run("inspect", mutated)["declarations"] if n["k"] == "fn"]
         evidence = kernel_test(root, rule["body"], selected.values(), broken["body"])
     constants = check_constants(cli, guest, root, module)
+    remap = check_remap(cli, guest, root, module, lean)
+    structural = check_results(cli, guest, root, module, lean)
+    encoders = check_bytes(cli, guest, root, module, lean)
+    dispatch = check_dispatch(cli, guest, root, module, lean)
+    traversals = check_traversals(cli, guest, root, module, lean)
+    formats = check_formats(cli, guest, root, module, lean)
+    filesystem = check_filesystem(cli, guest, root, module, lean)
+    decoding = check_decoding(cli, guest, root, module, lean)
+    pipeline = check_pipeline(cli, guest, root, module, lean, closure)
+    entry_dir = root / "guarded-entries"
+    entry_dir.mkdir()
+    entries = check_pipeline(cli, guest, entry_dir, None, lean, guarded, successor=root / "guarded/progress.bf")
+    modules = check_modules(cli, guest, root, module, lean, closure)
+    assembly = check_assembly(cli, guest, root, module, lean, closure)
+    sections = check_sections(cli, guest, root, module, lean, closure)
+    conversions = check_conversions(cli, guest, root, module, lean, closure)
+    sleb = check_sleb(cli, guest, root, module, lean, closure)
+    projected = (encoders, sleb, conversions, dispatch, traversals, formats, filesystem, decoding, pipeline, modules, assembly, sections)
+    evidence_names = set(constants["entries"]) | set(selected) | set(remap["closure"]) | set(structural["linked_safety"])
+    for suite in projected:
+        evidence_names.update(suite["covered"])
+    require(sorted(evidence_names) == baseline["external_results"]
+            and evidence_names <= set(closure["proved_functions"]), "lost external result evidence")
+    if lean:
+        kernels = (*projected, entries, widths, padded, visited, loop_rules, remap, structural, signed, guarded)
+        require(evidence and all(suite["kernel"] for suite in kernels), "missing independent result theorem")
+    external = dict(covered=sorted(evidence_names if lean else constants["entries"]),
+                    remaining=sorted(fns.keys() - (evidence_names if lean else constants["entries"].keys())),
+                    kernel_replayed=lean, contracts_in_compiler=counts["declared_results"])
     require(hashes == [digest(p) for p in tracked], "inputs changed during the check")
-    return dict(cli_sha256=hashes[0], compiler_sha256=hashes[1], source_sha256=hashes[2],
+    rechecked = {**entries["node_ids"], **widths["covered"]} if lean else {}
+    require(all(guarded["proved_functions"].get(n) == node for n, node in rechecked.items()),
+            "independent equations for a different candidate")
+    ledger = results_by_node(module, guarded, closure, external, rechecked)
+    for fault in ("stale", "missing"):
+        bad = deepcopy(guarded)
+        if fault == "stale":
+            # A changed node may still be safe, but it cannot inherit this projection.
+            name = external["covered"][0]
+            bad["proved_functions"][name] = "0" * 64
+            revised = results_by_node(module, bad, closure, external, rechecked)
+            require(not revised["guarded"]["functions"][name]["external_equation"], "stale result credit")
+        else:
+            bad["proved_functions"].pop("vm.val_cmp")
+            control(lambda: results_by_node(module, bad, closure, external, rechecked), "lost compiler result row")
+    return dict(result_ledger=ledger, guarded_entries=entries, widths=widths,
+                cli_sha256=hashes[0], compiler_sha256=hashes[1], source_sha256=hashes[2],
                 rule_sha256=hashes[3], harness_sha256=hashes[4], baseline_sha256=hashes[5], compiler=counts,
+                closure=closure, successor=successor, guarded=guarded, quotients=quotients, list_walk=list_walk, cursors=cursors,
+                loop_rules=loop_rules, equivalence=equivalence, progress=progress, refutation=refused,
+                modules=modules, assembly=assembly, sections=sections, pipeline=pipeline,
+                sleb=sleb,
+                conversions=conversions, filesystem=filesystem, decoding=decoding, signed=signed,
+                dispatch=dispatch, traversals=traversals, formats=formats,
+                remap=remap, structural=structural, encoders=encoders, external_results=external,
                 constants=constants, lookup=dict(node_id=RULE_ID, proof_scope=built["proof_scope"],
                 cases=selected, refused=len(cases)-len(selected), broken_rule_witness=witness, kernel=evidence),
                 compiler_correctness="unproven", general_checker_soundness="unproven",

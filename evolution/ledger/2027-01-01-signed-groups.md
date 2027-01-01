@@ -1,0 +1,9 @@
+Demand: what-a-verdict-rests-on
+
+| Iteration | Evidence | Recommendation and test | Status |
+|---|---|---|---|
+| Prove the exact signed LEB128 encoding | Strict descent of `bin.sleb64` survives a missing continuation bit. That change makes the guest encode −624485 incorrectly. | Teach BAIFAI to derive the sequence of base-128 remainders from a decreasing signed shift and a terminal range. Require the canonical shortest representation, at most ten groups, and inversion. Reject the missing continuation bit, a logical shift and a changed sign test. | Unsigned. The [test harness](../../tests/self_proof_sleb.py) passed the example, refused the changed implementation and replayed eight Lean claims. A native result contract remains open. |
+
+For every signed 64-bit input, emit the low seven bits and set the high bit exactly when the remaining integer lies outside −64 through 63. Continue with floor division by 128. Lean 4.37.1 checks this rule against the inspected loop, proves that ten bytes suffice and recovers the input via an independent mathematical decoder. The guest ran the unmodified negative example and an isolated mutation using the same input and expected bytes. This test does not verify the production reader. It trusts guest inspection, the SSA translation including the signed shift, the tested low-byte operation, and the correspondence between the modeled operations and VM semantics. Native code, allocation and execution limits are outside the result.
+
+The unchanged v3 node starts with `4ae83db04bdc`. The local trial used cached inspection and baseline closure membership. The integrated run checks current strict closure membership. The first encoding trial had an empty log. The first inverse proof had two unsolved branches and measured 184 visible o200k_base tokens. The successful combined log measured 386 tokens. The harness and generated Lean measured 2,208 and 2,638. Provider totals unavailable.

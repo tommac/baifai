@@ -1,0 +1,7 @@
+Demand: what-a-verdict-rests-on
+
+| Iteration | Evidence | Recommendation and test | Status |
+|---|---|---|---|
+| Check guarded loop and recursive arguments on the exact incoming edges | A byte parser has two variable-step loops, the evaluator has three continuing edges and two functions alternate on fuel. Adding parent indices for value comparison can wrap. A separate u16 reader accepted an empty byte string at the largest signed offset. | Add a typed progress construct carrying the transferred value, predecessor and order. Verify both members of a mutual group simultaneously. Reject a different call argument, wrong lower bound, weak decrease, mismatched transfer or stationary fuel on either side. Check the two-byte range before trusting a wrapping successor. | Unsigned. Native strict probe on the signed-decimal successor accepted all 182 functions and four compile-time tests, rejecting seven negative cases on smaller programs. Two generations matched. v3 remains pinned. The new results do not establish full functional correctness or VM refinement. |
+
+Apple silicon with guest e1ecab698581. The first stage comparison failed after two compiler iterations overlapped. The test rejected different standalone images. A verifier probe before the declaration editor loaded its VM failed to resolve the imported module. The final guard proposal, successful probe and first-stage failure log used 35,062, 14,217 and 10,026 visible o200k_base tokens respectively. Provider totals were unavailable.

@@ -1,0 +1,5 @@
+Demand: arithmetic-in-proofs
+
+| Iteration | Evidence | Recommendation and test | Status |
+|---|---|---|---|
+| Check decimal range before updating the signed accumulator | The original compiler accepts 9223372036854775808 and −9223372036854775809 as the opposite endpoints. Its termination and safety certificate is valid for those wrapping operations. The VM and assembler already reject oversize integers. The first test harness expected E_ASSERT and was corrected to E_TEST_ASSERT. | Prove a digit update exact if its new magnitude fits. Require a range error otherwise. Preserve signed offsets, delimiters, EOF errors and both legal endpoints. Reject changes to the radix and the sign-dependent cutoff. | Unsigned. A separate two-function BF2 subject passed the guest strict gate, 16 result tests and four negative controls. Lean checked exact signed updates, rejection and final cursor by induction on decimal digits under the pinned loop interpretation. The two original wrap witnesses remain. No compiler replacement or runtime refinement is claimed. Source and harness measured 1,360 whitespace tokens and 38,515 bytes. Provider totals were unavailable. |

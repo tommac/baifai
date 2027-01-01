@@ -1,0 +1,5 @@
+Demand: arithmetic-in-proofs
+
+| Iteration | Evidence | Recommendation and test | Status |
+|---|---|---|---|
+| Prove whole-block progress from a byte producer | The original seven-function subset had a single loop refusal in sha256.digest. Its outer rank is the padded length minus the cursor. Signed wrapping and a 64-byte stride require aligned lengths. | Track residues through byte slices, concatenation, fixed-width calls and low-bit masks. Require the zero seed and every matched increment and debit. Refuse a short slice, wrong mask arithmetic, changed guard or mismatched rank. | Unsigned. Native strict probe proved seven of seven, plus a separate renamed counter. All twelve controls raised rank counterexamples. Lean checked the stride and width arithmetic under the mask-as-residue interpretation. This covers SSA termination and safety. The digest result and runtime refinement remain open. The isolated BAIFAI addition measured 863 whitespace tokens and 7,510 bytes. Provider totals were unavailable. |
