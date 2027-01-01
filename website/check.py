@@ -502,7 +502,7 @@ def check_discovery(pages):
         trace = by_id["/prover/#trace"]
         assert "Rows 1–5 Start with 300" in trace and "%0=300 300 AND" in trace
     # An inline annotation must not join numbers or change highlighted code.
-    sample = ('<main><details class="mobile-docs">Ignore</details>'
+    sample = ('<main><aside><details class="mobile-docs"><summary>Ignore</summary></details><nav>Ignore</nav></aside>'
               '<code>300</code><span>300</span><a href="#item">Item</a>'
               '<pre><span>$</span>0\n\n\n  x &lt; y\n</pre></main>')
     pieces = Sections(sample, "/docs/", BASE).sections[0][1]
@@ -593,6 +593,8 @@ def check():
         assert size < 129008, (asset, size, "too large for a guide update")
     assert len(guide) > 10 and all(row[1].startswith("/docs/guide/") for row in guide), "the site's search must find the language guide"
     pages[OUT/"index.html"].links.extend(row[1] for row in json.loads((OUT/"search.json").read_text())+guide)
+    # The pages draw their icons from one file, so a name that it lacks would leave an empty space.
+    icons = {symbol.get("id") for symbol in ET.parse(OUT/"icons.svg").getroot()}
     for p,doc in pages.items():
         for link in doc.links:
             if link == "mailto:"+EMAIL:
@@ -605,7 +607,7 @@ def check():
             if dst.is_dir():
                 dst /= "index.html"
             assert dst.is_file() and OUT in dst.resolve().parents, (p,link)
-            assert not u.fragment or u.fragment in pages[dst].ids, (p,link)
+            assert not u.fragment or u.fragment in (icons if dst == OUT/"icons.svg" else pages[dst].ids), (p,link)
     print("Checked internal links, anchors, JSON, SVG, sitemap and search index.")
     if args.exe:
         exe = args.exe.resolve()

@@ -128,12 +128,17 @@ PATHS = {
     "branch": "M6 3v11m3 4a3 3 0 1 1-6 0 3 3 0 0 1 6 0ZM21 6a3 3 0 1 1-6 0 3 3 0 0 1 6 0ZM18 9q0 8-9 9",
     "terminal": "m4 6 6 6-6 6m9 0h7",
     "file": "M14 2H5v20h14V7l-5-5Zm0 0v6h5M8 13h8m-8 4h5",
+    "github": "M12 .7a11.6 11.6 0 0 0-3.67 22.6c.58.1.79-.25.79-.56v-2.16c-3.24.7-3.92-1.37-3.92-1.37-.53-1.35-1.3-1.7-1.3-1.7-1.06-.73.08-.72.08-.72 1.17.08 1.79 1.2 1.79 1.2 1.04 1.78 2.73 1.26 3.4.96.1-.76.4-1.26.73-1.55-2.58-.3-5.3-1.3-5.3-5.75 0-1.27.45-2.31 1.19-3.12-.12-.3-.51-1.48.11-3.08 0 0 .98-.32 3.2 1.19a11 11 0 0 1 5.81 0c2.22-1.51 3.2-1.19 3.2-1.19.62 1.6.23 2.78.11 3.08.74.81 1.19 1.85 1.19 3.12 0 4.46-2.72 5.45-5.31 5.74.42.36.79 1.07.79 2.17v3.18c0 .31.21.67.8.56A11.6 11.6 0 0 0 12 .7Z",
+    "beacon": "M8.5 6 12 3l3.5 3h-7ZM9.5 6v4m5-4v4M8 10h8m-6.5 0L8 21m6.5-11L16 21M6 21h12M9 16l6-2M2 6l4 1m-4 3 4-1m16-3-4 1m4 3-4-1",
 }
 
 def icon(name):
-    if name == "github":
-        return '<svg aria-hidden="true" class="icon github" viewBox="0 0 24 24"><path d="M12 .7a11.6 11.6 0 0 0-3.67 22.6c.58.1.79-.25.79-.56v-2.16c-3.24.7-3.92-1.37-3.92-1.37-.53-1.35-1.3-1.7-1.3-1.7-1.06-.73.08-.72.08-.72 1.17.08 1.79 1.2 1.79 1.2 1.04 1.78 2.73 1.26 3.4.96.1-.76.4-1.26.73-1.55-2.58-.3-5.3-1.3-5.3-5.75 0-1.27.45-2.31 1.19-3.12-.12-.3-.51-1.48.11-3.08 0 0 .98-.32 3.2 1.19a11 11 0 0 1 5.81 0c2.22-1.51 3.2-1.19 3.2-1.19.62 1.6.23 2.78.11 3.08.74.81 1.19 1.85 1.19 3.12 0 4.46-2.72 5.45-5.31 5.74.42.36.79 1.07.79 2.17v3.18c0 .31.21.67.8.56A11.6 11.6 0 0 0 12 .7Z"/></svg>'
-    return f'<svg aria-hidden="true" class="icon {name}" viewBox="0 0 24 24"><path d="{PATHS[name]}"/></svg>'
+    return f'<svg aria-hidden="true" class="icon {name}"><use href="/icons.svg#{name}"/></svg>'
+
+def sprite():
+    """Each drawing once, for all pages. Size, colour and line style come from the stylesheets."""
+    return ('<svg xmlns="http://www.w3.org/2000/svg">\n'
+            + "".join(f'<symbol id="{name}" viewBox="0 0 24 24"><path d="{path}"/></symbol>\n' for name, path in PATHS.items()) + "</svg>\n")
 
 def published(path, revision=REV):
     return subprocess.check_output(["git", "show", f"{revision}:{path}"], cwd=ROOT).decode()
@@ -193,9 +198,7 @@ def logo():
 def beacon_credit():
     return f'''<div class="beacon-credit">
 <a href="{BEACON}" aria-label="Powered by Beacon — view the project on GitHub">
-<svg aria-hidden="true" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round">
-<path d="M8.5 6 12 3l3.5 3h-7ZM9.5 6v4m5-4v4M8 10h8m-6.5 0L8 21m6.5-11L16 21M6 21h12M9 16l6-2M2 6l4 1m-4 3 4-1m16-3-4 1m4 3-4-1"/>
-</svg><span>Powered by <strong>Beacon</strong></span>{icon("up")}</a>
+{icon("beacon")}<span>Powered by <strong>Beacon</strong></span>{icon("up")}</a>
 <span>(a web server written in BAIFAI)</span>
 </div>'''
 
@@ -386,14 +389,18 @@ def docbody(path):
         text = text.replace("@OS_RELEASE@", notes.rstrip())
     return markdown_page(text)
 
+def sidebar(label, nav):
+    """The menu beside a page. On a phone the details, which are empty, open and close the menu after them."""
+    return f'<aside><details class="mobile-docs"><summary>{label}</summary></details>{nav}</aside>'
+
 def doclayout(path,title,body):
     nav=""
     for p,(label,_) in PAGES.items():
         state = ' aria-current="page"' if p==path else ""
         nav+=f'<a href="/{p}/"{state}>{label}</a>'
     aside=f'<nav aria-label="Guide"><strong>BAIFAI {VERSION}</strong>{nav}</nav>'
-    return f'''<div class="wrap layout"><aside>{aside}</aside>
-<article class="docs"><details class="mobile-docs"><summary>Browse documentation</summary>{aside}</details><h1>{title}</h1>{body}
+    return f'''<div class="wrap layout">{sidebar("Browse documentation", aside)}
+<article class="docs"><h1>{title}</h1>{body}
 <div class="source">BAIFAI {VERSION} · <a href="{SOURCE}">Report source {REV[:7]} {icon("up")}</a></div></article></div>'''
 
 def plain(html):
@@ -455,6 +462,7 @@ def build(prover=None):
         shutil.copyfile(HERE/"icons"/name,OUT/name)
     (OUT/"assets/raytracer.png").write_bytes(subprocess.check_output(
         ["git","show",f"{REV}:paper/figures/baifai_raytracer_render.png"],cwd=ROOT))
+    save("icons.svg", sprite())
     export_data(OUT)
     snapshots, targets, comparison = export_reports(save, published)
     for name in SAMPLES:
@@ -487,7 +495,7 @@ def build(prover=None):
             read, rev = (lambda path: (LIBRARY_REPO/path).read_text(encoding="utf8")), "main"
         else:
             read, rev = (lambda path: subprocess.check_output(["git", "show", f"{LIBRARY}:{path}"], cwd=LIBRARY_REPO).decode()), LIBRARY
-        library = export_library(read, save, shell, icon, BASE, LIBRARY_GIT, rev, release=LIBRARY != "WORKTREE")
+        library = export_library(read, save, shell, icon, sidebar, BASE, LIBRARY_GIT, rev, release=LIBRARY != "WORKTREE")
         search.extend(library["search"])
     # The running machine takes files up to 128 KiB. The guide changes most, so its entries have a file of their own.
     for file, own in (("search.json", False), ("search-guide.json", True)):

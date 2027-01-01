@@ -73,7 +73,7 @@ def load(read, release):
     return manifest, programs, stale
 
 
-def export_library(read, save, shell, icon, base, git, rev, release=True):
+def export_library(read, save, shell, icon, sidebar, base, git, rev, release=True):
     """Write the library pages and data. Returns page paths, search rows and counts."""
     manifest, programs, stale = load(read, release)
     compiler = manifest["compiler_sha256"] or ""
@@ -99,8 +99,7 @@ def export_library(read, save, shell, icon, base, git, rev, release=True):
 
     def frame(current, heading, body):
         nav = aside(current)
-        return (f'<div class="wrap layout"><aside>{nav}</aside><article class="docs">'
-                f'<details class="mobile-docs"><summary>Browse the library</summary>{nav}</details>'
+        return (f'<div class="wrap layout">{sidebar("Browse the library", nav)}<article class="docs">'
                 f'<h1>{h(heading)}</h1>{body}<div class="source">MIT License · guest compiler '
                 f'<code>{compiler[:12]}</code> · <a href="{git}/tree/{rev}">Library on GitHub '
                 f'{icon("up")}</a></div></article></div>')

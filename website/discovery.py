@@ -42,7 +42,7 @@ class Sections(HTMLParser):
             return
         if tag in ("nav", "aside", "script", "style", "button", "svg", "dialog", "noscript") or (
                 "hidden" in a or a.get("aria-hidden") == "true" or
-                {"mobile-docs", "no-catalog"} & set(a.get("class", "").split())):
+                "no-catalog" in a.get("class", "").split()):
             self.skip, self.depth = tag, 1
             return
         if self.pre is not None:

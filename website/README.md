@@ -60,6 +60,8 @@ This builds the base, applies the companion in a temporary directory, sets the R
 
 The small-size mark in [icons/favicon.svg](icons/favicon.svg) uses a 32-unit grid. The header uses its own [logo](assets/mark.svg). Browser icons, the Apple touch icon and Safari pinned-tab mask are served from the root. The binary exports are included for offline builds. To regenerate them after changing the vector, run `node website/pack-icons.mjs` with `rsvg-convert` from librsvg installed. Keep the pinned-tab silhouette in sync.
 
+The icons inside the pages are `PATHS` in [build.py](build.py). `icon(NAME)` draws one with a reference to `/icons.svg`, which holds each drawing once, and the stylesheets set size, colour and line width. Don't put an `<svg>` into a page: 44 pages repeat it. The check refuses a name that the file lacks. The docs menu is in each page once, too: on a phone an empty `<details>` opens and closes the menu that follows it, without JavaScript. When you update the live site, upload `icons.svg` first, then the pages and the two stylesheets last.
+
 Messengers and social sites show [icons/og-card.png](icons/og-card.png) for a shared link. `pack-icons.mjs` renders it from `og-card.svg`, whose text is DM Sans converted to outlines. Keep it at 1200 × 630 and under 100 KB. Messengers cache the picture by URL, so give a changed one a new name in `CARD` in [build.py](build.py) and in the check.
 
 ## Updating the story and results
