@@ -665,6 +665,7 @@ test large:(do
 | `E_CHANGED_GOAL` | A strict guest commit changed a protected definition. Restore the base requirement and its dependencies for the named `alias`, then change the implementation. |
 | `E_BASE_MISMATCH`, `E_POLICY_MISMATCH` | The base bytes or requirements differ from the operator's pin. Retrieve the approved input or policy from outside the edit. |
 | `E_CHANGED_TESTS` | Restore the approved tests, names and helpers. Only direct test calls to the chosen entry follow its new implementation. |
+| `E_CHANGED_NAMES`, `E_POLICY_CALLERS` | The approved tests would go on with the old code of `alias` while the name means something else. Let every caller follow the change, without `preserve_old_callers`, or keep the code and the name. |
 | `E_POLICY_ENTRY`, `E_POLICY_EFFECT` | The selected entry must have a postcondition. This policy version accepts only pure modules. |
 | `E_TEST_ASSERT` | a test failed; `witness.operands` has both sides |
 | `E_RESOURCE` | too many steps or nested calls, a text over 256 MiB, or half of the computer's memory or 8,192 MiB: `BAIFAI_MAX_MEMORY=N` |
@@ -740,7 +741,7 @@ baifai commit BASE.bf PATCH.json NEXT.bf --require-proven --edit-entry safe --re
 baifai commit NEXT.bf SECOND.json OUT.bf --require-proven --edit-entry safe --require-policy "$POLICY_SHA256" --json
 ```
 
-Match `proof_scope.artifact_sha256` to the bytes used. Both pins freeze tests and helpers and run all tests without I/O. Adding protected aliases or contracts needs separate approval (E_POLICY_MISMATCH). Keep hidden tests external. Rebuilding alone cannot show preservation.
+Match `proof_scope.artifact_sha256` to the bytes used. Both pins freeze tests and helpers, run all tests without I/O and keep every name on the code that the tests reach under it. Select as the entry the function that the test itself calls. Adding protected aliases or contracts needs separate approval (E_POLICY_MISMATCH). Keep hidden tests external. Rebuilding alone cannot show preservation.
 
 Guest `build-total` and `assemble --strict-total` successes include [proof_scope](https://github.com/tommac/baifai/blob/v2.3.0/docs/AGENT_PROTOCOL.md#evidence-for-a-strict-build-or-edit). `vm_refinement` and `native_refinement` stay `unproven`.
 

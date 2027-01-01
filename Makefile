@@ -224,6 +224,7 @@ silent-check: guarantees guarantees-faults
 guarantees guarantees-replay: $(CLI)/baifai $(OUT)/rebuilt.bf
 	@$(PYTHON) -B tests/guarantees.py $(CLI)/baifai $(OUT)/rebuilt.bf $(if $(filter guarantees-replay,$@),--replay)
 	@$(PYTHON) -B tests/guarantee_continuity.py $(CLI)/baifai $(OUT)/rebuilt.bf
+	@$(PYTHON) -B tests/guarantee_callers.py $(CLI)/baifai $(OUT)/rebuilt.bf
 	@$(PYTHON) -B tests/guarantee_guards.py $(CLI)/baifai $(OUT)/rebuilt.bf
 	@$(PYTHON) -B tests/guarantee_literal_branches.py $(CLI)/baifai $(OUT)/rebuilt.bf
 guarantees-faults: $(CLI)/baifai $(OUT)/rebuilt.bf
