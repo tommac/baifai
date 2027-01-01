@@ -1,7 +1,7 @@
 """Regression tests for guest proof scope and observable VM behavior.
 
 Run python3 -B tests/guarantees.py target/cli/baifai target/baifai/rebuilt.bf.
-Append --replay to independently validate all five original translations.
+Append --replay to validate the compiler's own translation and the five division fixtures.
 The output records this run only. Nothing reads it to decide a later build.
 """
 import hashlib
@@ -277,10 +277,13 @@ def edits(cli, guest, folder):
 
 def replay(cli, guest, folder, results):
     """Use a fresh build of the locked companion. Compare only to guest-produced bytes."""
+    from guarantee_compiler import compiler_replay, unique
+
     root = Path(__file__).resolve().parents[1]
     require(cli == (root / "target/cli/baifai").resolve()
             and guest == (root / "target/baifai/rebuilt.bf").resolve(), "use the rebuilt tools")
     pin = (root / "evolution/prover.lock").read_text().strip()
+    require(len(pin) == 40 and all(c in "0123456789abcdef" for c in pin), "invalid Prover revision")
     repo = Path(os.environ.get("BAIFAI_PROVER", root.parent / "BAIFAIProver")).resolve()
     git = ["git", "--no-replace-objects", "-C", repo]
     tree = subprocess.check_output([*git, "rev-parse", "--verify", pin + "^{tree}"], text=True).strip()
@@ -292,17 +295,26 @@ def replay(cli, guest, folder, results):
                BAIFAI_COMPILER=str(guest))
     cases = [r for r in results if r["variant"] == "original"]
     wires = [folder / ("original-" + r["postcondition"] + ".wire.json") for r in cases]
-    subprocess.run([sys.executable, "-B", "verification/run.py", *wires], cwd=root, env=env,
+    require(len(wires) == 5 and {r["postcondition"] for r in cases} == {*POST, "full"}, "missing division replay")
+    # The recorder may re-audit a trace. A skipped case must never inherit a previous success.
+    out = root / "target/semantics"
+    for case in ["compiler", *("extra-" + r["wire_sha256"] for r in cases)]:
+        (out / case / "verified.json").unlink(missing_ok=True)
+    subprocess.run([sys.executable, "-B", "verification/run.py", "compiler", *wires], cwd=root, env=env,
                    check=True, stdout=sys.stderr)
     for r in cases:
-        record = root / "target/semantics" / ("extra-" + r["wire_sha256"])
-        receipt = json.loads((record / "verified.json").read_bytes())
+        record = out / ("extra-" + r["wire_sha256"])
+        receipt = json.loads((record / "verified.json").read_bytes(), object_pairs_hook=unique)
         require(receipt["source_sha256"] == receipt["wire_sha256"] == r["wire_sha256"]
                 and receipt["program_id"] == r["program_id"] and receipt["compiler_sha256"] == digest(guest)
                 and receipt["output_sha256"] == digest(record / "verified.bf") == r["module_sha256"]
+                and receipt["library_theorem"] == "program" and receipt["replay_rows"] > 0
+                and receipt["witness_sha256"] == digest(record / "Witness.lean")
+                and receipt["labels_sha256"] == digest(record / "labels.json")
                 and receipt["lean_regions"] == receipt["regions"] > 0, (r, receipt))
         r["translation"] = dict(prover=pin, receipt_sha256=digest(record / "verified.json"),
                                 lean=receipt["lean_toolchain"], regions=receipt["regions"], rows=receipt["replay_rows"])
+    return compiler_replay(root, guest, src, pin)
 
 
 def main(cli, guest, independent=False):
@@ -320,14 +332,14 @@ def main(cli, guest, independent=False):
         branch_rows = branches(cli, guest, Path(tmp))
         changes = edits(cli, guest, Path(tmp))
         policy = exercise(cli, guest, Path(tmp))
-        if independent:
-            replay(cli, guest, Path(tmp), results)
+        compiler = replay(cli, guest, Path(tmp), results) if independent else None
     require(len({r["program_id"] for r in results}) == len(results), "a mutation or contract was lost")
     encoders = [(name, [x], {"bytes": bs}) for name, tests in ENCODINGS.items() for x, bs in tests]
     calls(cli, guest, encoders)
     require(hashes == (digest(cli), digest(guest)), "toolchain changed during replay")
     print(json.dumps(dict(cli_sha256=hashes[0], guest_sha256=hashes[1], harness_sha256=digest(Path(__file__)),
                           fixture_sha256=digest(SOURCE), vm_refinement="unproven", vm_evidence="tests",
+                          compiler_translation=compiler,
                           edits=changes, operator=policy, branches=branch_rows,
                           branch_harness_sha256=digest(Path(__file__).with_name("guarantee_branches.py")),
                           trial_harness_sha256=digest(Path(__file__).with_name("guarantee_trial.py")),

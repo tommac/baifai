@@ -1,0 +1,11 @@
+Demand: builds-as-programs
+
+| Iteration | Evidence | Recommendation and test | Status |
+|---|---|---|---|
+| Match the packaged compiler to its replay | A stale replay described a 171,823-byte guest. Fresh independent replay of the v3 self-compilation checks 193 projected regions, 145,757,644 recorded rows and 175,630 bytes. | Let BAIFAI carry a typed build dependency on a proof of a named artifact. From one trusted build record, reject a stale guest, changed semantics, a missing theorem, a changed output and a simultaneous substitution of both archive copies. Require fresh evidence on every release. | Local replay and package tests implemented. A language-level dependency remains open. Unsigned. |
+
+The translation claim assumes shared operation meanings and the reviewed extraction. Trusted inputs include the independent Prover tree, the Lean kernel and the reviewed gate. The compiler is one input. Neither general compiler correctness nor native behavior follows. The Mac and Linux packages in the guest-only build matched the compiler. The Mac download ran locally. Linux execution remains for CI.
+
+The two guest-only replay logs before and after the guide edit used 25,420 and 25,325 visible o200k_base tokens. The final combined self-proof, guarantee and fault log used 28,169. The compatibility checkout's first guide run exceeded its display limit by 204 characters. The introductory prose was shortened while keeping the limit and tests. Provider totals are unavailable.
+
+One required build check misreported a 20-million-step fold after the sandbox refused `time -l` access to the clock rate. The same executable returned 199999990000000 and a direct child measurement gave 1,327,104 peak resident bytes on this Mac. The [test harness](../demands/loops-without-lists.txt) now reads the child's peak resident size directly, requires a positive reading below the original 20,000,000 bytes and checks the entire answer. Give BAIFAI build steps a typed result for peak resident bytes with units and measurement failure explicit. Test that zero, unavailable units, a failed child, the threshold itself and a wrong answer cannot establish success. Language support remains open. The failed test and timing logs used 100 and 31 visible o200k_base tokens. The final package log used 3,290.

@@ -1,6 +1,10 @@
 # BAIFAI development plan
 
-The [charter](docs/CHARTER.md) ranks the goals. True claims, permission from outside and limits over time are never traded. This plan says what comes next, how each step is judged and when an idea is given up. It replaces the earlier one since 25 December 2026.
+The [charter](docs/CHARTER.md) ranks the goals. True claims, permission from outside and limits over time are never traded, and [code that proves itself](docs/CHARTER.md#the-top-priority-code-that-proves-itself) is the top priority. This plan says what comes next, how each step is judged and when an idea is given up. It replaces the earlier one since 25 December 2026.
+
+## First priority
+
+**Self-verification and self-proof govern every phase.** Steps 3.1 through 3.4 and 3.6 have first claim on engineering time and compute. Keep false-proof repairs, externally imposed authority and limits above all other work. The [current evidence and next obligations](docs/VERIFICATION.md#self-proof-checks) determine what to prove next. The two cost comparisons below measure progress separately.
 
 ## Aim
 
@@ -20,10 +24,10 @@ The cost is the provider's whole bill for all attempts, divided by the finished 
 
 ## How the work runs
 
-- Nothing new starts before 0.1 is closed. The phases run in order with one exception. If test B says **go**, phase 3 comes before the rest of 2.4 and before 2.5. Otherwise the order stands. Every step's *done when* is its test. It is written before the work and kept with its result.
+- Nothing new starts before 0.1 is closed. The phases run in order with one exception, in force since 1 January 2027: self-proved code comes first. Steps 3.1 to 3.4 and 3.6 start now and wait neither for phase 2 nor for test B. Steps 2.1 to 2.3 go on beside them, and where both need the same file, machine or budget, phase 3 gets it. The rest of 2.4 and 2.5 come after 3.4. Every step's *done when* is its test. It is written before the work and kept with its result.
 - Every step leaves its entry in the [ledger](evolution/ITERATIONS.md), a file of its own in [evolution/ledger](evolution/ledger), and changes the [guide](docs/GUIDE.md) in the same commit.
 - Trials, reference programs and rivals' programs stay outside this repository.
-- Each toolchain file has one owner at a time. The core compiler is changed only for the faults of 0.4.
+- Each toolchain file has one owner at a time. The core compiler is changed only for the faults of 0.4 and for 3.6.
 - Follow [the verification plan](docs/VERIFICATION.md) within these phases. The operator sets the requirements before editing. A change cannot count as a success by dropping one. Keep compiler, interpreter and native evidence separate.
 
 ## Phase 0: nothing false, nothing lost
@@ -41,7 +45,7 @@ Each fault is first stored as a control that fails, then repaired.
 
 ## Phase 1: a gate, and four cheap tests
 
-As part of 1.1, `silent-check` runs `make guarantees` and `make guarantees-faults` on the rebuilt command. The library gate also runs `make guarantees-coverage`. Keep refusals, replay counterexamples and check the exact artifact named by each successful strict build. The local mutation and recovery tests leave the independent fault trial, release rollback and interpreter proof open.
+As part of 1.1, `silent-check` runs `make self-proof`, `make guarantees` and `make guarantees-faults` on the rebuilt command. The library gate also runs `make guarantees-coverage`. Keep refusals, replay counterexamples and check the exact artifact named by each successful strict build. The local mutation and recovery tests leave the independent fault trial, release rollback and interpreter proof open.
 
 - [ ] **1.1 One gate before GitHub's `main`, and a way back.** It checks the ids and proofs of the whole library, every proof control, every stored right program with its answers, every stored refusal, and both native backends. Each short-form program says which version of the meaning it was written for, or is of the first one, and a compiler refuses any other than its own; when a stored program that ran gives something else, the gate passes only with a new number or as a repair of a wrong answer. `make gate` runs all of this side by side and leaves a receipt for the tree, a hook refuses a push to `main` without one, and GitHub builds the command for Linux on Linux and replays the written-down sessions there. *Done when* 30 faults of ten kinds, planted by someone else, never reach `main`, and one planted bad change has been undone.
 - [ ] **1.2 A trial bench that can't fool us.** The agent reaches only its own provider. Tasks, models, runs and the way of averaging are fixed by hash before the first run. Hidden tests notice at least 90% of the planted faults that change an answer. *Done when* Python against Python gives an interval that contains 1 and is no wider than 4% either way, and a probe finds no hidden test, key or network.
@@ -49,8 +53,10 @@ As part of 1.1, `silent-check` runs `make guarantees` and `make guarantees-fault
   - **A. What do new programs cost** on 24 unseen tasks, with models of three makers? Up to 1.15 times Python: phase 2 in full. Above 1.5 times: only what board 2 needs as well.
   - **B. Do proofs catch what tests miss?** Run B alongside 2.2 and get its answer before 2.3 ends. Each of 40 Python tasks has an independently written contract, hostile inputs, the agent's own tests and three changes. Count runs where the agent reports success but the program still fails with the contract checked on every answer. A stop partway through counts as a failure.
     - **Go** if at least 8 of 160 runs fail that way and BAIFAI's strict form can state the full contracts for at least half of those failures and reject the corresponding wrong programs.
-    - **Stop** if at most two runs fail that way and a repeat with programs over 500 lines also finds at most two. Then board 2 loses its point.
-    - Otherwise the result is inconclusive. The small checker, truthful verdicts and permission checks remain required in every case.
+    - **Stop** if at most two runs fail that way and a repeat with programs over 500 lines also finds at most two. Then board 2 loses its point, and 3.5 is dropped.
+    - Otherwise the result is inconclusive.
+
+    B decides about the comparison with rivals and what may be claimed about cost. It doesn't decide whether code has to prove itself: 3.1 to 3.4 and 3.6 go on in every case.
   - **C. Does a proven promise replace reading?** It has to make changes at least 20% cheaper than today's view of a function and than signatures alone. If not, contracts carry no claim about cost.
   - **D. Can the small checker also limit steps and memory?** Half of the functions get a limit at most 100 times too high.
 - [ ] **1.4 `part` and `put` for our own source.** `part` shows a function, what it uses and who uses it. `put` replaces it and refuses if something that was read has moved. Both are in the command written in BAIFAI, and what was shown goes back without a changed byte. Replaying 30 changes with the 5f6e7bf guest cost 1,669,211 of 2,876,201 characters and missed 34 of 379 touched lines. The former 20 excluded two seven-line guide declarations. Four examples round-tripped exactly. Even with hindsight, the best zero-miss replay tried so far took 55.33%, so the step stays open. [Replay limits](evolution/ledger/2026-12-30-recover-the-full-read-set.md). *Done when* writing back what was shown gives the same bytes for every `.bfc` file in `examples/`, and a replay of 30 past changes misses no touched line with at most half of the characters agents read then.
@@ -61,7 +67,7 @@ As part of 1.1, `silent-check` runs `make guarantees` and `make guarantees-fault
 - [ ] **2.1 One command, one reply.** The short form moves into `baifai FILE`. It applies every repair that has exactly one answer and can't change a result, reports all faults at once with the next step, runs the file's tests, and says what "safe" leaves out. *Done when* 95% of 240 first programs on 40 new topics run, as many changes come out right as with Python, no repair changes a right result, and the median answer takes less than a second.
 - [ ] **2.2 Most programs get types, and with them the proof.** A small checker answers first. *Done when* two thirds of 240 first programs on 40 new topics, and 85% of the finished ones, have types and are at least checked.
 - [ ] **2.3 Programs read and write, and strangers can run them.** Standard input, arguments, big and fractional numbers with types, and one offline download for Linux and macOS. *Done when* a fresh agent finishes a task on a clean Linux machine without network, Python or Rust.
-- [ ] **2.4 At most 1.5 times Go's time.** Finish maps and lists first. Further speed work waits for B's decision. *Done when* twelve small programs chosen by someone else reach it in the geometric mean, none above 4 times, with at most 3 times Go's memory.
+- [ ] **2.4 At most 1.5 times Go's time.** Finish maps and lists first. Further speed work waits for 3.4. *Done when* twelve small programs chosen by someone else reach it in the geometric mean, none above 4 times, with at most 3 times Go's memory.
 - [ ] **2.5 Measure, then let strangers measure.** We stop after two rounds that miss the goal, or if programs still take more than twice Go's time by then.
 
 ## Phase 3: the cheapest proven programs
@@ -72,7 +78,8 @@ Under 3.1 and 3.2, prove two separate results. Show that the independent checker
 - [ ] **3.2 Contracts in the short form, and a prover that can do them.** Someone else's contract lies in a file that the agent can't change, and its id is part of the verdict. *Done when* at least 80 of 100 true contracts pass without a helper condition, and none of 100 false ones. An extension that doesn't unlock at least three is dropped.
 - [ ] **3.3 Contracts are tested before they are trusted.** One that allows two results for one input is refused unless the freedom is declared.
 - [ ] **3.4 Permissions and limits come from outside, as data:** effect, targets, limit and period. The gate proves that every act stays inside, over any sequence of calls, and the runtime holds the same limits.
-- [ ] **3.5 The comparison with rivals.** Open phase 3 with six tasks and two changes per task against every board 2 rival, including Bend 2. Use the same contracts, hidden tests and budget for each language. After 3.1 through 3.4, run a second pilot on twelve tasks. If we lose it, repair and run a third. We stop when both pilots after 3.4 are lost.
+- [ ] **3.5 The comparison with rivals.** Unless B says **stop**, begin with six tasks and two changes per task against every board 2 rival, including Bend 2. The steps before this one don't wait for it. Use the same contracts, hidden tests and budget for each language. After 3.1 through 3.4, run a second pilot on twelve tasks. If we lose it, repair and run a third. We stop when both pilots after 3.4 are lost.
+- [ ] **3.6 BAIFAI proves itself.** Run `make self-proof` on each toolchain change. Require the same named proof obligations and independent replay, then extend the [lookup rule](verification/lookup.bfc) to the next compiler paths. *Done when* the small checker and core compiler prove every required result and the gate rejects a dropped proof or weaker requirement. Establish interpreter and backend refinement separately before claiming end-to-end correctness.
 
 ## Phase 4: the cheapest programs that live
 

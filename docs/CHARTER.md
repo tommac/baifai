@@ -6,6 +6,21 @@
 
 This is the direction Tom Maciejewski set on 24 December 2026. It applies to every agent that works on BAIFAI, with BAIFAI or in BAIFAI.
 
+## The top priority: code that proves itself
+
+**Code that doesn't prove itself will not survive.** When agents write the code and nobody reads it, a proof is the only reason left to trust it. So BAIFAI has to be a self-proved language before it is anything else. Tom Maciejewski set this priority on 1 January 2027. It has two halves, and neither is enough alone.
+
+1. **Every program proves itself.** The source states what must hold, the machine finds the proof, and the artifact carries it, so that another machine can check it from the bytes. A program without a complete proof is a draft. It may run, and it is called unproven.
+2. **The language proves itself.** The checker, the compiler, the interpreter and the backends are BAIFAI programs, and the same rule holds for them.
+
+What follows from it:
+
+- **Proof goes first.** Work that lets more code be proven, or makes a proof rest on less, comes before lower cost, speed, size and new features.
+- **Self-proved doesn't mean that a program vouches for itself.** The requirement comes from outside, and the program can't influence the checker that judges it. A wrong checker would accept itself as well, so the one that decides is small, of its own design, and proven right by a system outside BAIFAI.
+- **Safe isn't enough.** A function that never crashes can still give the wrong answer. Count a program as self-proved only when it states the result that it owes and that result is proven.
+- **Never prove more by asking less.** A narrower input, a weaker result or an assumption that nobody checks doesn't raise the count.
+- **A form that can't be proven has no future here.** A new form brings the rule that proves it. An old one gets such a rule or goes.
+
 ## How to decide
 
 Ask what an agent needs to get the work done, and build that.
@@ -20,7 +35,7 @@ Ask what an agent needs to get the work done, and build that.
 
 ## What is never traded
 
-Since nobody reads the code, the checker is its only reader. These three hold whatever the gain, and the earlier one wins.
+Since nobody reads the code, the checker is its only reader. These three hold whatever the gain, the top priority included, and the earlier one wins. A false proof is worse than no proof.
 
 1. **A claim must hold.** "Proven" covers every input that the stated precondition allows. One false proof is a release blocker. Fix it before any new feature and keep the program that showed it.
 2. **Authority comes from outside the program.** An agent can't grant itself a permission. The operator names the only functions that may act, by their content, and an action anywhere else doesn't build.
@@ -40,8 +55,9 @@ The [verification plan](VERIFICATION.md) records what the command enforces today
 
 ## What everything else is judged by
 
-1. **Cost per finished task, on hard tasks.** Count every token: learning, reading, failed attempts and repairs. The [plan](../PLAN.md) sets the targets.
-2. **Speed and size.**
+1. **How much proves itself.** The share of finished programs, and of BAIFAI's own functions, that state their result and have it proven for every allowed input.
+2. **Cost per finished task, on hard tasks.** Count every token: learning, reading, failed attempts and repairs. The [plan](../PLAN.md) sets the targets.
+3. **Speed and size.**
 
 ## How BAIFAI differs from Rattle
 
@@ -57,7 +73,7 @@ The [verification plan](VERIFICATION.md) records what the command enforces today
 | Data and machine | A process on x86-64 Linux | Its own database, web server and operating system, reached by agents directly | Working, experimental, and not yet one language |
 | Change | A research preview that isn't maintained | Evolves from measured use | The [protocol](EVOLUTION.md) runs. Most proposals are still open |
 
-- **Don't race Rattle where it is strong.** It proves programs down to machine code, has a verified optimizing compiler and most of Mathlib. BAIFAI has to win on the cost of finished work, control over what agents may do, and how fast the language improves.
+- **Don't race Rattle where it is strong.** It proves programs down to machine code, has a verified optimizing compiler and most of Mathlib. BAIFAI has to win on the cost of finished work, control over what agents may do, and how fast the language improves. Proof comes first here too, but in BAIFAI's own way: no proof text, a small checker that decides, and requirements set from outside.
 - **Don't borrow its shape.** No ownership syntax, crates or proof language. Its facts and techniques are free to learn from, if they win a measurement.
 - **The advantage isn't proven yet.** In a [pilot with two tasks](../bench/verified/README.md) Rattle's source needed fewer tokens per verified task (387.5 against 671), BAIFAI's own source takes [117% more than Python](../bench/complex/RESULTS-own-language.md), and two held-out trials with 20 tasks didn't make new programs cheaper to write ([ledger](../evolution/ITERATIONS.md)). Claim an advantage only for what has been measured on tasks held back from the author, with learning and failures counted.
 
@@ -74,15 +90,17 @@ The [signed population rules](EVOLUTION.md) stay as they are. This charter ranks
 
 ## Where it stands
 
-State of 26 December 2026.
+State of 26 December 2026, the first two rows of 1 January 2027.
 
 | Promise | Shown | Missing |
 |---|---|---|
+| Programs that prove themselves | 1,000 of the library's 1,105 programs pass the strict check: for every input that they allow they never crash and always end ([frozen results](VERIFICATION.md#frozen-library-results)). | None of the library's 2,860 named functions states the result that it owes, so none counts as self-proved yet. |
+| A language that proves itself | The [self-proof checks](VERIFICATION.md#self-proof-checks) reproduce the compiler, verify one lookup rule against its exact result and test individual compiler obligations. | The core compiler has 181 functions. None has a result contract in the shipped image. The strict build still reports 78 open obligations. General checker soundness and runtime refinement remain open. |
 | Best for agents | Statements that say what a value is take 64% to 74% less text than Python for 18 functions about related data, with the same answers. They run in Dripstone. | The same in BAIFAI's own source, which takes more than Python today, and a trial with fresh agents. |
 | Limits over time | A spending cap over any list of payments is proven for a fold, a recursion over the list and a counted recursion. | Mutual recursion, conditions on every element of a list, and loops written as blocks. |
 | Permission before action | With `--guard net=ID`, a program builds only if nothing but the functions that the operator names by their content performs the effect. A native program gets only what it was granted when it was built. | [Adamant](https://github.com/tommac/adamant) doesn't use it yet. Someone still has to read the named functions. The permission should be stated as data that the gate can check. |
 | Effects under proof | Functions that read files, use the clock or send data can pass the strict gate for any answer from outside. | Whether the outside system did what it reported. |
-| A checker that holds | The two verifiers, the one in BAIFAI and the last one in Rust (version 2.2.0, built outside this repository for the gate), judge the 128 programs with a known verdict alike: 89 refused, 39 accepted. The smallest program of every false proof that is found goes in there. Source text without effect, such as a comparison whose result is thrown away, is refused or named. | The BAIFAI verifier is a port of the Rust one, so a mistake in an idea would be in both. An exact judge in the tests sees such a mistake in small functions over numbers only. A checker of its own design, small enough to be proven, doesn't exist yet. |
+| A checker that holds | The two verifiers, the one in BAIFAI and the last one in Rust (version 2.2.0, built outside this repository for the gate), judge the 128 programs with a known verdict alike: 89 refused, 39 accepted. The smallest program of every false proof that is found goes in there. Source text without effect, such as a comparison whose result is thrown away, is refused or named. | The BAIFAI verifier is a port of the Rust one, so a mistake in an idea would be in both. An exact judge in the tests sees such a mistake in small functions over numbers only. One search-free rule has an independent kernel test. A complete independent deciding checker remains open. |
 | Tests that notice faults | `baifai faults` plants operator, constant and branch faults. | Faults that need two changes at once, or a missing requirement. |
 | Outside evidence | AWS Graviton hardware ran the OS and the web server. | A boot on a physical Raspberry Pi 3B, and a program specified and written by someone outside the project. |
 

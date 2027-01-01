@@ -1,6 +1,6 @@
 # BAIFAI
 
-**BAIFAI** means *By AI, For AI*. It has one aim: to be the best language for AI agents to code with. Whether a person can read it has no weight in its design. The [charter](docs/CHARTER.md) says how that is decided, what is never traded for it and [how it differs from Rattle](docs/CHARTER.md#how-baifai-differs-from-rattle). An agent can generate typed instruction graphs, leave typed holes for other workers, test alternative patches in memory and commit a winning edit against an exact program identity. The executable artifact is a content-addressed `.bf` v2 module.
+**BAIFAI** means *By AI, For AI*. It has one aim: to be the best language for AI agents to code with. Whether a person can read it has no weight in its design. Its top priority is [code that proves itself](docs/CHARTER.md#the-top-priority-code-that-proves-itself), BAIFAI's own included, because code that doesn't will not survive. The [charter](docs/CHARTER.md) says how that is decided, what is never traded for it and [how it differs from Rattle](docs/CHARTER.md#how-baifai-differs-from-rattle). An agent can generate typed instruction graphs, leave typed holes for other workers, test alternative patches in memory and commit a winning edit against an exact program identity. The executable artifact is a content-addressed `.bf` v2 module.
 
 **Start here:**
 
@@ -24,6 +24,8 @@ This project has BAIFAI code (`.bfc`, `.bfp`). Before you read or write it, read
 This repository's own [AGENTS.md](AGENTS.md) is for work on BAIFAI itself. Don't copy it.
 
 [Evolution reports](https://baifai.dev/reports/) track the cost of producing a verified program. Start with the [discovery index](docs/discovery.json), try a [transaction over a packed word](examples/packed.bfc), or [edit one instruction](docs/AGENT_FORMS.md). The [independent Prover](https://baifai.dev/prover/) must check the guest before any population change can be signed by the CLI.
+
+**Self-verification comes first.** Run `make self-proof` to check the current compiler and its open obligations. Run `make self-proof-lean` for the independent lookup proof. The [evidence](docs/VERIFICATION.md#self-proof-checks) distinguishes verified results, bounded tests and reproducible builds. Whole-compiler correctness remains open.
 
 **The core compiler builds itself.** The [compiler source](compiler/compiler.bf2.json) is BAIFAI, including its parser, linker, binary codec, static checker and interpreter. So is the `baifai` command, with the compact `.bfc` frontend, proof engine and evolution tools, and the backend that turns both into programs. A build starts from the command and backend of the last release and makes them again from source. Up to version 2.2.0 a second implementation in Rust was here too; its source is at the tag [`v2.2.0`](https://github.com/tommac/baifai/tree/v2.2.0), and the checks that compare two commands build it outside the repository as the second one. [Self-hosting and verification](docs/SELF_HOSTING.md) defines the boundary and gives reproducible checks.
 

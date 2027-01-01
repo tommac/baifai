@@ -90,7 +90,7 @@ rebuild: $(OUT)/compiler.bf
 	cmp $(OUT)/next.bf $(OUT)/again.bf
 	cmp -s $(OUT)/again.bf $(OUT)/rebuilt.bf && rm $(OUT)/again.bf || mv $(OUT)/again.bf $(OUT)/rebuilt.bf # the same compiler keeps its date, and so all that it built
 	$(BAIFAI) run $(OUT)/rebuilt.bf --max-steps 50000000 --no-cache --json
-	$(MAKE) zero
+	$(MAKE) zero self-proof
 	$(MAKE) demands-check
 	$(PYTHON) evolution/check_build.py
 	$(PYTHON) evolution/profiles.py
@@ -221,7 +221,11 @@ $(CLI)/1/baifai $(CLI)/2/baifai: %/baifai: %/driver.bf $(CLI_BACKEND) $(CLI_RUNT
 	$(CLI_BACKEND) $(CLI_MAY) $< $(CLI_RUNTIME) $@.new && chmod +x $@.new && mv $@.new $@
 
 .PHONY: guarantees guarantees-replay guarantees-faults guarantees-coverage guarantees-model guarantees-trial wrong-provers
-silent-check: guarantees guarantees-faults
+# Preserve named self-proofs on both systems. The independent kernel test also runs before release.
+.PHONY: self-proof self-proof-lean
+silent-check: self-proof guarantees guarantees-faults
+self-proof self-proof-lean: $(CLI)/baifai $(OUT)/rebuilt.bf
+	@$(PYTHON) -B tests/self_proof.py $(CLI)/baifai $(OUT)/rebuilt.bf $(if $(filter self-proof-lean,$@),--lean)
 guarantees guarantees-replay: $(CLI)/baifai $(OUT)/rebuilt.bf
 	@$(PYTHON) -B tests/guarantees.py $(CLI)/baifai $(OUT)/rebuilt.bf $(if $(filter guarantees-replay,$@),--replay)
 	@$(PYTHON) -B tests/guarantee_continuity.py $(CLI)/baifai $(OUT)/rebuilt.bf

@@ -32,6 +32,10 @@ make verify
 
 `make verify` adds a second path: the archived first compiler, `examples/selfhost.bf`, builds today's source, with its types written out in full because that parser is older than `type_pool`, and the result must be `rebuilt.bf` byte for byte. [lineage/capture.bfc](../lineage/capture.bfc) links any compiler image into a program for this, so it takes 0.2 seconds and little memory. Then come `make cli-check`, the planted faults of `tests/assembler.py` and the OS kernel on the virtual machine.
 
+## Checking the compiler's own results
+
+Run `make self-proof` to repeat the self-build and both verifier modes. The [self-proof record](VERIFICATION.md#self-proof-checks) names the remaining gaps, exact initial values, independent lookup rule and release replay. The check can pass while the compiler's own strict verdict is still `unproven`.
+
 ## Driver options
 
 ```sh

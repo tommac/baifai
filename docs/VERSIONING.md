@@ -1,19 +1,19 @@
 # BAIFAI — Versioning and Release Boundary
 
-## After 2.3.0, not released yet
+## Version 2.3.1
 
-Two faults of 2.3.0 are repaired in the source. Until a release has the repairs, look again at what they touch:
+Recheck results from 2.3.0 in both affected workflows.
 
 - **In the short form a wrong test could count as passed.** `baifai FILE.b` took `? f() == False` as right when `f()` is true. `baifai check` took wrong results as right in programs that share lists, change a default value, take something out in the middle of a chained comparison, compare with `is`, or fail in two places. Run both, `baifai FILE.b` and `baifai check FILE.b`, and don't compare with `True` or `False`. Write `? f()` or `? not f()`.
-- **A pinned edit could report a test as passed that ran the old code.** With `preserve_old_callers`, a moved alias or two functions of the same code, a tested name could get other code under the unchanged policy. In replies of 2.3.0 a function under `unread` after such an edit is a sign of it. Repeat the edit without these.
+- **A pinned edit could report a test as passed that ran the old code.** With `preserve_old_callers`, a moved alias or two functions of the same code, a tested name could get other code under the unchanged policy. In replies of 2.3.0 a function under `unread` after such an edit is a sign of it. Recheck from the independently approved base on 2.3.1.
 
-For programs that run now:
+### Migration
 
-- The policy of a pinned edit has version 2, which also binds the names that the tests reach. Digests of version 1 answer `E_POLICY_MISMATCH`: enroll the approved base again with `--require-base`. New answers are `E_CHANGED_NAMES` and `E_POLICY_CALLERS`.
+- The policy of a pinned edit has version 2, which also binds the names that the tests reach. Digests of version 1 answer `E_POLICY_MISMATCH`: start a fresh enrollment with `--require-base` and the externally retained digest of the approved base. Never enroll from a candidate or retry unpinned. New answers are `E_CHANGED_NAMES` and `E_POLICY_CALLERS`.
 - `baifai check` refuses some programs of the short form that it took before: default values that are changed or handed on, and `is` between lists, maps or values of different types. They run without types.
 - `re.compile` reports a wrong pattern as Python does, as `re.error`.
 
-## Version 2.3.0 candidate
+## Version 2.3.0
 
 - The command written in Rust is gone from this repository, with its source and tests. Its last version, 2.2.0, is the second command of the checks that compare two: `make cross` builds it from the tag outside the repository. [What went with it](SELF_HOSTING.md#what-went-with-the-rust-command) lists what the BAIFAI command can't do.
 - On Linux on x86-64, the download has the command written in BAIFAI. The next release excludes Intel Macs and Linux on ARM64, because BAIFAI has no backend for them. Version 2.2.0 is their last.

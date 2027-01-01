@@ -4,6 +4,36 @@ An operator sets the contract before an agent starts. The agent should learn whi
 
 This is the implementation plan for the [charter](CHARTER.md#guarantees-survive-edits). It follows the phases in [PLAN.md](../PLAN.md). A checked box records a local implementation and its acceptance test. Release and independent replication are separate decisions.
 
+## Self-proof checks
+
+A compiler can reproduce a defect byte for byte. Track reproducibility, safety, the required result and execution separately. Work on the checker, compiler and execution proofs takes precedence over benchmarks and new features. A confirmed false proof stops all other development until the defect has a failing control and a repair.
+
+### Checks to run
+
+| Command | Required evidence |
+|---|---|
+| `make self-proof` | Recompile the exact compiler with itself, compare the output with the recorded guest, run its tests and obtain fresh verdicts for every function. Attempt a strict build of the whole compiler. Check the [named baseline](../tests/guarantees/self-proof.json), four exact constants and five lookup paths. |
+| `make self-proof-lean` | Repeat the same checks and require the Lean 4.37.1 kernel tests of the extracted lookup rule. Reject the broken rule in both systems. |
+| `make guarantees-replay BAIFAI_PROVER=../BAIFAIProver` | Rebuild the locked companion and independently validate this self-compilation and five division examples. Require exact source, guest, output, witness, label and entry identities. |
+
+The first check runs in `make rebuild` wherever it builds the guest command, and in `silent-check`. A passing check preserves the recorded evidence. Read `compiler.strict` and `compiler.strict_blockers` to see the outstanding work. The [test](../tests/self_proof.py) reports stale or missing results, a proof transferred to another function and changes in the named obligations. When a proof closes, record the stronger requirement with its failing control. Never reset the baseline to accommodate a regression. The baseline lives in the repository and depends on review of changes to the gate. Operator-controlled edits still require the external pin.
+
+### Evidence on 1 January 2027
+
+The [v3 guest](../lineage/v3/compiler.bf) has 181 functions and four passing tests. Ordinary `verify --max-cases 256` proves five safety claims and tests the other 176 within bounds. No function in that compiler image declares a result. The separate, whole-compiler `build-total` run refuses to certify it. Its 78 diagnostics cover 73 loops, three possible division overflows, one decreasing measure and one mutually recursive group. Functions with no diagnostic in a refused module earn no proof credit.
+
+1. **Four exact initial values.** The [constant tests](../tests/self_proof_constants.py) supply the complete expected opcode table, arity map, initial type pool and VM arena independently of the candidate. They add result contracts to temporary copies of the four zero-argument definitions and compare each compiled body with the original. The guest proves the single possible input of each and refutes four changed results. These proofs apply to the test modules. The original compiler carries no such certificates.
+2. **Five lookups.** A [search-free BAIFAI rule](../verification/lookup.bfc) checks the opcode, missing-value default and successful return operand. Its own exact verdict is strictly proven for six unrestricted signed integers. The [kernel test](../tests/self_proof_lean.py) extracts its six blocks, proves the verdict and proves that acceptance gives the required result for every possible optional read. It checks the actual projections of `bin.byte_u`, `sha256.word_u` and the three `ir.map_*_i64_get` helpers. Byte and list lookups default to 0, map lookups to −1. All five must return the payload on success. The five positive cases alone would miss a checker that accepted a wrong default. Both BAIFAI and Lean reject that changed rule. The inspector, the three-block shape and type checks, and the projection to common read and branch meanings are trusted. This is one proof rule under test. The production verifier still decides general builds.
+3. **One translation.** The [replay](../tests/guarantee_compiler.py) checks 193 projected regions and the whole region table for this guest under common operation meanings. Its independent execution record has 145,757,644 rows and returns the same 175,630 bytes. This leaves arbitrary other compilations, concrete loader and VM behavior, native code and resource exhaustion open.
+
+### Next proof obligations
+
+First close the gap between the actual lookup bytecode and its projection, keeping reversed arms, wrong operands and extra preconditions as refusals. Extend the small checker with loop invariants and decreasing measures, starting with `ir.remap_ops`. Require an independently checked result for every permitted input, including the empty sequence. A wrong output element and a nondecreasing back edge must fail independently. Then cover the three quotient checks, recursive measures and calls. Track the interpreter and each backend separately. End-to-end credit requires the full path from the operator's requirement to the bytes on the named runtime.
+
+### Release checks
+
+Quarantine and release preparation require the independent lookup theorem. Before packaging, the release job also requires the locked compiler replay and fault controls. Both archives must contain the replayed compiler. The command for each platform and the Mac backend must match the digests recorded before verification. The draft job checks these again before running the Linux download. A changed file blocks the draft. Matching hashes establish which files were packaged, without proving native semantics.
+
 ## What can be checked now
 
 | Question | Evidence | Boundary |

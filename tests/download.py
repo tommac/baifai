@@ -1,6 +1,6 @@
 """Check a ready-made download (`make download`) the way a newcomer meets it.
 
-    download.py --part TRANSCRIPT ARCHIVE...
+    download.py --part TRANSCRIPT [--release DIGESTS] ARCHIVE...
 
 Each archive is unpacked in an empty folder outside the repository. On a system that can run it, the commands of its
 README run word for word, with only the system's own commands on the search path and an empty home folder. The strict
@@ -11,6 +11,7 @@ folder it was built in. The one for macOS on ARM64 also has the backend. If tool
 two programs must be the recorded ones, because a build from source starts with them. The unpacked command has to repeat
 every session of tests/part.txt, which TRANSCRIPT (tests/transcript.bfc, built for this system) replays, because the guide
 tells agents to work on single functions with `part` and `put`, and 2.2.0 had them only on Macs with Apple silicon.
+For a release compare both archives with the digests from the same build and proof run before executing either.
 """
 import hashlib
 import os
@@ -23,6 +24,7 @@ import sys
 import tarfile
 import tempfile
 
+import guarantee_callers
 import short_standalone
 
 FILES = {"baifai/" + name for name in
@@ -46,10 +48,14 @@ def need(ok, message):
         raise SystemExit(f"download.py: {message}")
 
 
+def source_version():
+    return re.search(r'VERSION\(\)->S:"(.*?)"', (ROOT / "toolchain/driver.bfc").read_text())[1]
+
+
 def recorded(files):
     """A build may start only from the programs that toolchain/start.txt records (`make start`)."""
     pin = ROOT / "toolchain/start.txt"
-    version = "v" + re.search(r'VERSION\(\)->S:"(.*?)"', (ROOT / "toolchain/driver.bfc").read_text())[1]
+    version = "v" + source_version()
     lines = pin.read_text().splitlines() if pin.exists() else [""]
     if lines[0] != version:
         print(f"toolchain/start.txt does not record {version}, so the two programs were not compared.")
@@ -61,6 +67,7 @@ def recorded(files):
 def contents(archive):
     with tarfile.open(archive) as tar:
         members = tar.getmembers()
+        need(len({m.name for m in members}) == len(members), f"duplicate member in {archive.name}")
         files = {m.name: tar.extractfile(m).read() for m in members if m.isfile()}
     backend = WITH_BACKEND in archive.name
     wanted = FILES | ({"baifai/baifai/native"} if backend else set())
@@ -69,6 +76,9 @@ def contents(archive):
     need(all((m.uid, m.gid) == (0, 0) and m.uname in ("", "root") and m.gname in ("", "root", "wheel") for m in members),
          "a file that names its builder as the owner")
     need(all(m.mode & 0o022 == 0 for m in members), "a file that others may change")
+    need(files["baifai/GUIDE.md"] == (ROOT / "docs/GUIDE.md").read_bytes(), "guide differs from this source")
+    need(files["baifai/GUIDE.md"].splitlines()[2].startswith(f"BAIFAI {source_version()} ".encode()),
+         "guide and command source name different releases")
     home = str(Path.home()).encode()
     for name, data in files.items():
         need(home not in data, f"{name} names the home folder of the builder")
@@ -79,6 +89,43 @@ def contents(archive):
         need(files["baifai/bin/baifai"][:4] == b"\x7fELF" and b"/ld-" not in files["baifai/bin/baifai"][:4096],
              "the Linux command needs a system library")
     return files
+
+
+def release(packages, digests):
+    """Bind each command to its build and both compiler copies to the one replayed guest."""
+    mac, linux = "baifai-Darwin-arm64.tar.gz", "baifai-Linux-x86_64.tar.gz"
+    need(sorted(p.name for p, _ in packages) == [mac, linux], "need one download for each release system")
+    files = {p.name: data for p, data in packages}
+    compiler = files[mac]["baifai/baifai/compiler.bf"]
+    need(compiler == files[linux]["baifai/baifai/compiler.bf"], "downloads contain different compilers")
+    expected = {
+        "target/baifai/rebuilt.bf": compiler,
+        "target/cli/baifai": files[mac]["baifai/bin/baifai"],
+        "target/cli/linux-x86_64/baifai": files[linux]["baifai/bin/baifai"],
+        "target/dripstone/native": files[mac]["baifai/baifai/native"],
+    }
+    need(digests.is_file(), "missing release digests")
+    lines = digests.read_text().splitlines()
+    need(len(lines) == len(expected), "incomplete or extra release digests")
+    for path, data in expected.items():
+        need(f"{hashlib.sha256(data).hexdigest()}  {path}" in lines, f"release digest mismatch for {path}")
+
+
+def check_release(packages, digests):
+    release(packages, digests)
+    # Mutate copies only. Replacing the compiler in both archives also defeats a comparison between them.
+    compiler = "baifai/baifai/compiler.bf"
+    for member in (compiler, "baifai/bin/baifai", "baifai/baifai/native"):
+        for which in ((0, 1, None) if member == compiler else (0, 1)):
+            if which is not None and member not in packages[which][1]:
+                continue
+            changed = [(path, {**files, member: files[member] + b"!"} if which in (i, None) else files)
+                       for i, (path, files) in enumerate(packages)]
+            try:
+                release(changed, digests)
+            except SystemExit:
+                continue
+            need(False, f"accepted a changed {member} in package {which}")
 
 
 def use(archive, folder, replay):
@@ -92,6 +139,8 @@ def use(archive, folder, replay):
         return done.stdout
 
     subprocess.run(["tar", "xzf", archive.resolve()], cwd=folder, check=True)
+    need(run("./baifai/bin/baifai --version").strip() == f"baifai {source_version()}",
+         "unpacked command has a different version")
     blocks = re.findall(r"^```sh\n(.*?)^```", (folder / "baifai/README.md").read_text(), re.M | re.S)
     need(blocks, "the README has no commands")
     for block in blocks:
@@ -102,7 +151,13 @@ def use(archive, folder, replay):
     (folder / "links").mkdir()
     (folder / "links/baifai").symlink_to("../baifai/bin/baifai")
     env["PATH"] = f"{folder}/links:{env['PATH']}"
-    short_standalone.check(folder / "baifai/bin/baifai")
+    command = folder / "baifai/bin/baifai"
+    short_standalone.check(command)
+    # Test the actual pair in the download, including the old-caller and moved-name false passes.
+    callers = folder / "pinned-edits"
+    callers.mkdir()
+    result = guarantee_callers.exercise(command, folder / "baifai/baifai/compiler.bf", callers)
+    print(f"{archive.name} pinned edits checked, {len(result['refusals'])} refusals including stale callers")
     for name, code in (("crash", "E_DIV_ZERO"), ("wrong", "E_TEST_ASSERT")):
         reply = run(f"baifai build-total {name}.bfc {name}.bf --json", ok=False)
         need(code in reply and not (folder / f"{name}.bf").exists(), f"{name}.bfc was not refused with {code}:\n{reply}")
@@ -123,10 +178,15 @@ def use(archive, folder, replay):
 
 def main():
     args = sys.argv[1:]
-    need(args[:1] == ["--part"] and len(args) > 2, "download.py --part TRANSCRIPT ARCHIVE...")
+    need(args[:1] == ["--part"] and len(args) > 2, "download.py --part TRANSCRIPT [--release DIGESTS] ARCHIVE...")
     replay = Path(args[1]).resolve()
-    for archive in map(Path, args[2:]):
-        files = contents(archive)
+    checking_release = args[2] == "--release"
+    paths = args[4:] if checking_release else args[2:]
+    packages = [(p, contents(p)) for p in map(Path, paths)]
+    if checking_release:
+        need(len(paths) == 2, "supply release digests and both archives")
+        check_release(packages, Path(args[3]))
+    for archive, files in packages:
         ran = HERE in archive.name
         if ran:
             need(replay.is_file(), f"no replayer for tests/part.txt at {replay}")
