@@ -157,9 +157,9 @@ fn PLACES()->[Place]:
     (tup "evolution/" "records and site") (tup "docs/" "records and site") (tup "website/" "records and site"))
 fn area_step(S Place S)->S:(if (& (== $0 "") (@starts $2 (.0 $1))) (.1 $1) $0)
 ; ---- may this commit be released? ----
-; evolution/releases/VERSION.txt has one decision on each line. A line that begins with ";" is a remark.
-;   demand ID built                       the program of this demand in the list says "met"
-;   demand ID rejected COUNT REASON       not built. It comes back by itself when its count has grown.
+; evolution/releases/VERSION.txt has one decision on each line, and evolution/demands.bfc reads those about demands too. A line that begins with ";" is a remark.
+;   demand NAME built                     the program of this demand in the list says "met"
+;   demand NAME rejected COST REASON      not built. It comes back by itself when its cost has grown.
 ;   word WORD keep REASON                 no counted program uses it, and it stays. This holds for later releases too.
 ;   word WORD remove REASON               it is gone by the next release that isn't a repair
 ;   test PATH REASON                      a test file that this release no longer has, and what became of its cases
@@ -171,23 +171,29 @@ fn rest_step([S] I S I)->[S]:(if (>= $1 $3) (list_push $0 $2) $0)
 fn rest([S] I)->S:(@join (foldi $0 (list S) @rest_step $1) " ")
 fn is_reason(S)->B:(>= (str_len $0) 20)
 fn also([S] B S)->[S]:(if $1 (list_push $0 $2) $0)
-; One demand of the list in the order of its evidence: ID STATE COUNT TITLE. $0: what is wrong so far, and how many demands no earlier release has decided.
+; One demand of the list, the most expensive first: NAME STATE COST TITLE. $0: what is wrong so far, and how many demands no earlier release has decided.
 ; $2 the decisions of this release, $3 those of the earlier ones, $4: a release with more than repairs in it.
 fn judge_demand((* [S] I) S [S] [S] B)->(* [S] I):
-  (let ((d (@parts $1 32)) (id (@nth d 0)) (met (== (@nth d 1) "met")) (n (@nth d 2)) (now (@decision $2 "demand" id)) (old (@decision $3 "demand" id)) (said (@nth now 2)))
+  (let ((d (@parts $1 32)) (id (@nth d 0)) (met (@is_met (@nth d 1))) (n (@nth d 2)) (now (@decision $2 "demand" id)) (old (@decision $3 "demand" id)) (said (@nth now 2)))
     (if (== (@nth old 2) "built")
       (tup (@also (.0 $0) (! met) (@s3 "demand " id " was built in an earlier release and is no longer met")) (.1 $0))
-      (if (& (== (@nth old 2) "rejected") (<= (@int_or n 0) (@int_or (@nth old 3) 0)) (! met)) $0
+      (if (| (& (== (@nth d 1) "unused") (== said "")) (& (== (@nth old 2) "rejected") (<= (@int_or n 0) (@int_or (@nth old 3) 0)) (! met))) $0
         (let ((place (sadd (.1 $0) 1)))
           (tup
             (case said
               ("built" (@also (.0 $0) (! met) (@s3 "demand " id " is called built, and its program says that it isn't met")))
-              ("rejected" (@also (@also (.0 $0) (!= (@nth now 3) n) (@s5 "demand " id " has the count " n ", and the rejection names another"))
+              ("rejected" (@also (@also (.0 $0) (!= (@nth now 3) n) (@s5 "demand " id " costs " n ", and the rejection names another"))
                 (| met (! (@is_reason (@rest now 4)))) (@s3 "demand " id " is rejected without a reason, or it is met")))
               ("" (@also (@also (.0 $0) met (@s5 "demand " id " is met: add the line `demand " id " built`")) (& $4 (! met) (<= place 3))
-                (@s5 "demand " id " is number " (@num place) " of what is undecided: build it, or reject it with its count and a reason")))
+                (@s5 "demand " id " is number " (@num place) " of what is undecided: build it, or reject it with its cost and a reason")))
               (_ (list_push (.0 $0) (@s3 "demand " id " is neither built nor rejected"))))
             place)))))
+; A demand whose programs pass is met, also when no counted program uses the form yet. Then it needs no line, so that the form can still go: its words have
+; decisions of their own.
+fn is_met(S)->B:(| (== $0 "met") (== $0 "unused"))
+; A wrong program that is accepted stops every release, whatever its record says.
+fn judge_broken([S] S)->[S]:
+  (let ((d (@parts $1 32))) (@also $0 (== (@nth d 1) "broken") (@s3 "demand " (@nth d 0) " is broken: a wrong program is no longer refused")))
 fn is_demand(S S)->B:(== (@nth (@parts $0 32) 0) $1)
 ; a line of a record that fits nothing: another first word, or a demand that the list doesn't have
 fn judge_line([S] S [S])->[S]:
@@ -211,7 +217,7 @@ fn judge_test([S] S [S])->[S]:(@also $0 (! (@is_reason (@rest (@decision $2 "tes
 ; What stands against a release. $0 its decisions, $1 those of earlier releases, $2 the list of demands, $3 more than repairs, $4 all words, $5 the unused
 ; ones, $6 those that the last release didn't have, $7 the test files that are gone
 fn against([S] [S] [S] B [S] [S] [S] [S])->[S]:
-  (let ((lines (filter $0 @is_line)) (d (fold $2 (tup (list S) 0) @judge_demand lines $1 $3)) (l (fold (@parts (@join (list S (@join lines "\n") (@join $1 "\n")) "\n") 10) (.0 d) @judge_if $2))
+  (let ((lines (filter $0 @is_line)) (d (fold $2 (tup (fold $2 (list S) @judge_broken) 0) @judge_demand lines $1 $3)) (l (fold (@parts (@join (list S (@join lines "\n") (@join $1 "\n")) "\n") 10) (.0 d) @judge_if $2))
         (w (if $3 (fold $4 (@say_unused l (fold $5 (list S) @judge_unused lines $1)) @judge_word $1) l)))
     (fold $7 (fold $6 (@also w (< (list_len $2) 3) "the list has fewer than three demands") @judge_new $5 $3) @judge_test lines))
 fn judge_if([S] S [S])->[S]:(if (| (== $1 "") (@starts $1 ";")) $0 (@judge_line $0 $1 $2))
@@ -225,18 +231,21 @@ test complete:(let ((why "costs more tokens than it saves"))
     (assert (== (@plain (list S) (list S "demand a built") false) (list S)))))
 test undecided:(do
   (assert (== (@plain (list S "demand a built") (list S) true)
-    (list S "demand b is number 2 of what is undecided: build it, or reject it with its count and a reason" "demand c is number 3 of what is undecided: build it, or reject it with its count and a reason")))
+    (list S "demand b is number 2 of what is undecided: build it, or reject it with its cost and a reason" "demand c is number 3 of what is undecided: build it, or reject it with its cost and a reason")))
   (assert (== (@plain (list S) (list S) false) (list S "demand a is met: add the line `demand a built`"))))
+test states:(let ((old (list S "demand a built" "demand b rejected 9 costs more tokens than it saves")))
+  (assert (== (@against (list S) old (list S "a unused 9 One" "b broken 9 Two" "c locked 2 Three" "d unused 1 Four") false (@none_of) (@none_of) (@none_of) (@none_of))
+    (list S "demand b is broken: a wrong program is no longer refused"))))
 test untrue:(let ((old (list S "demand a built" "demand b rejected 8 costs more tokens than it saves" "demand c rejected 7 costs more tokens than it saves" "demand d rejected 6 costs more tokens than it saves")))
   (do
     (assert (== (@plain (list S "demand e built") old true) (list S "demand e is called built, and its program says that it isn't met")))
     (assert (== (@plain (list S "demand e rejected 5 no") old true) (list S "demand e is rejected without a reason, or it is met")))
-    (assert (== (@plain (list S "demand e rejected 4 costs more tokens than it saves") old true) (list S "demand e has the count 5, and the rejection names another")))
+    (assert (== (@plain (list S "demand e rejected 4 costs more tokens than it saves") old true) (list S "demand e costs 5, and the rejection names another")))
     (assert (== (@plain (list S "demand x built" "dmand e built") (list_push old "demand e built") false)
       (list S "demand e was built in an earlier release and is no longer met" "the list has no demand x" "not a decision: dmand e built")))))
 test comes_back:(assert (== (@plain (list S) (list S "demand a built" "demand b rejected 7 costs more tokens than it saves" "demand c built") true)
-  (list S "demand b is number 1 of what is undecided: build it, or reject it with its count and a reason" "demand c was built in an earlier release and is no longer met"
-    "demand d is number 2 of what is undecided: build it, or reject it with its count and a reason" "demand e is number 3 of what is undecided: build it, or reject it with its count and a reason")))
+  (list S "demand b is number 1 of what is undecided: build it, or reject it with its cost and a reason" "demand c was built in an earlier release and is no longer met"
+    "demand d is number 2 of what is undecided: build it, or reject it with its cost and a reason" "demand e is number 3 of what is undecided: build it, or reject it with its cost and a reason")))
 fn with_words([S] [S] B)->[S]:
   (@against $0 $1 (list S "a met 9 One" "b met 8 Two" "c met 7 Three") $2 (list S "fold" "old" "odd") (list S "odd") (list S "odd") (list S "tests/x.py"))
 test words_and_tests:(let ((old (list S "demand a built" "demand b built" "demand c built" "word old remove nobody has asked for it since")))
@@ -270,9 +279,9 @@ fn note([S])->S:
     (case (@nth $0 0)
       ("word" (if (== (@nth $0 2) "keep") "" (@s5 "- The word `" name "` goes: " (@rest $0 3) ".\n")))
       ("test" (@s5 "- The test `" name "` went: " (@rest $0 2) ".\n"))
-      (_ (if (== (@nth $0 2) "built") (@s3 "- Built: demand `" name "`.\n") (@s5 "- Rejected: demand `" name (@s3 "` with a count of " (@nth $0 3) ": ") (@rest $0 4) ".\n")))))
+      (_ (if (== (@nth $0 2) "built") (@s3 "- Built: demand `" name "`.\n") (@s5 "- Rejected: demand `" name (@s3 "` at a cost of " (@nth $0 3) ": ") (@rest $0 4) ".\n")))))
 test notes:(assert (== (fold (list S "demand a built" "demand b rejected 8 costs too much" "word c keep used" "word d remove nobody uses it" "test e.py moved") "" @note_line)
-  "- Built: demand `a`.\n- Rejected: demand `b` with a count of 8: costs too much.\n- The word `d` goes: nobody uses it.\n- The test `e.py` went: moved.\n"))
+  "- Built: demand `a`.\n- Rejected: demand `b` at a cost of 8: costs too much.\n- The word `d` goes: nobody uses it.\n- The test `e.py` went: moved.\n"))
 fn version(S)->R<S,S> eff(net):(let ((b (@show $0 "toolchain/driver.bfc")?)) (ok (@nth (@quoted (@body b "fn VERSION()")) 0)))
 fn demands(S)->(+ S [S]) eff(fs.read):(match (fs_read $0) ((_) (err (str_concat "cannot read the list of demands: " $0))) ((b) (ok (+ S [S]) (@lines (@txt b)))))
 fn answer([S])->R<S,S> eff(net fs.read):

@@ -341,8 +341,8 @@ release-numbers: $(CLI)/2/steer
 	@$< numbers $(LAST)
 # what the list of demands says now, with every program of it run again
 .PHONY: $(OUT)/demands.txt
-$(OUT)/demands.txt: $(CLI)/2/demands
-	@$< list > $@.new && mv $@.new $@
+$(OUT)/demands.txt: $(CLI)/2/demands $(CLI)/baifai
+	@$(RUN_DEMANDS) list > $@.new && mv $@.new $@
 $(CLI)/2/steer.bf: evolution/steer.bfc $(CLI)/2/baifai
 	$(call CLI_BUILD,$(CLI)/2/baifai)
 $(CLI)/2/steer: $(CLI)/2/steer.bf $(CLI_BACKEND) $(CLI_RUNTIME)

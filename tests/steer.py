@@ -77,7 +77,7 @@ with tempfile.TemporaryDirectory(dir=ROOT / "target") as temp:
     CASES = [
         ("nothing decided", new, LIST, 1, ("demand second is number 1 of", "demand third is number 2", "demand fourth is number 3", "!demand fifth",
                                           "no counted program uses these words", " scan ", "! fold "), {}),
-        ("everything decided", good, BUILT, 0, ("- Refusals: of 3", "- Built: demand `fourth`.", "- Rejected: demand `third` with a count of 7: costs", "!The word"), {}),
+        ("everything decided", good, BUILT, 0, ("- Refusals: of 3", "- Built: demand `fourth`.", "- Rejected: demand `third` at a cost of 7: costs", "!The word"), {}),
         ("another version than the command's", good, BUILT, 1, ("the command calls itself 7.2.0, not 7.3.0",), {"version": "7.3.0"}),
         ("called built and not met", good, LIST, 1, ("demand fourth is called built, and its program says that it isn't met",), {}),
         ("a repaired fault that is back", good, BUILT.replace("first met", "first open"), 1, ("demand first was built in an earlier release and is no longer met",), {}),

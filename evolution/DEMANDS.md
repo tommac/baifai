@@ -12,7 +12,7 @@ Each demand stands here once. Its state is what its small programs did when this
 
 | Demand | What will be true | Area | Cost | Refused | Places in programs | Rows | State |
 |---|---|---|---|---|---|---|---|
-| closing-brackets | A closing bracket that closes nothing is taken out when only one deletion compiles | language | 316 | 297 (343) |  | 13 | open |
+| closing-brackets | A closing bracket that closes nothing is taken out when only one deletion compiles | language | 329 | 297 (343) |  | 14 | open |
 | loops | A loop is said where it is used, can stop early and needs no written measure | language | 93 |  | 8287 in 671 | 11 | open |
 | arithmetic-in-proofs | Safe arithmetic is one step for the prover, and ways that meet again are followed once | proof | 65 | 52 (134) | 175 in 113 | 12 | open |
 | type-from-place | none, (some x), (ok x) and (err e) take their type from the place they stand in | language | 58 | 20 (12) | 3541 in 251 | 3 | open |
@@ -108,7 +108,7 @@ Each demand stands here once. Its state is what its small programs did when this
 | prefix-form | A second form of the source, .bfp, needs fewer brackets and has records, tables, codecs and state machines |  | 1 | unused | keep: programs outside this count are written in it. Once records, decode-by-type and closed-codes give .bfc what only this form has, translate them and remove it |
 | fields-at-chosen-places | The fields of a word stand at places that hardware has chosen |  |  | unused | remove: packed with a field for the gap gives the same places, and txn writes a field without dropping high bits, as putfield does |
 | numbers-side-by-side | Four small numbers in one word are added, multiplied and blended at once |  |  | unused | keep pack4, lane4, swar_dot4, rescale and mul_shr_q12: a program outside this count uses them. Remove swar_add4_sat and swar_lerp4: nobody does, and a program can have them as functions of its own |
-| open-places | A program with a place that is still open is checked, and the command says what belongs there |  |  | unused | remove: none of the 1,034 refused versions in bench/replies had one, though all were still being written, and nobody asked `baifai holes` |
+| open-places | A program with a place that is still open is checked, and the command says what belongs there |  |  | unused | keep for now: `baifai holes`, `fill_hole` and `--allow-partial` need the word. But none of the 1,034 refused versions in bench/replies had one, so ask again after the next trial |
 | second-names | A second, longer name for a word: list_fold for fold, bit_and for band, bi_add for bi+, (ctor Some x) for (Some x), (untag x) for x |  |  | unused | remove: no counted program and none of the 1,034 refused versions has one. Keep add, not, ushr and the like, which agents do write, and copy, which the compiler itself writes into a printed function |
 
 ## Met

@@ -100,8 +100,8 @@ It also compares the compiler with the pin in `evolution/meta_manifest.json`. It
 
 Until the end of 2026 every piece of work had to propose something for the language. Proposals were built on the day they were written or hardly ever, and nobody could say which one was needed most. Four things replace that.
 
-1. **One list of demands.** Each need of the language is in it once, with the number of times it came up in real work and a small program that shows whether it is met. A program works out the state, so nobody writes "implemented" by hand. `make target/baifai/demands.txt` runs them all and prints one line for each, the best evidence first: `ID STATE COUNT TITLE`. Add to the list when the language got in the way, and count on an existing demand first. Work in which nothing got in the way adds nothing.
-2. **A way out for each demand.** Every release with more than repairs in it decides about the first three demands that no earlier release has decided. It builds them, or it rejects them with a reason. A rejected demand comes back by itself when its count has grown. One that was built has to stay met in all later releases.
+1. **One list of demands.** [DEMANDS.md](../evolution/DEMANDS.md) has each need of the language once, with what it has cost in attempts and a state that its own small programs show. [How to use it](#the-list-of-demands) is below. Add to it when the language got in the way, and to an existing demand first. Work in which nothing got in the way adds nothing.
+2. **A way out for each demand.** Every release with more than repairs in it decides about the first three demands that no earlier release has decided. It builds them, or it rejects them with a reason. A rejected demand comes back by itself when its cost has grown. One that was built has to stay met in all later releases, and a `broken` one stops every release.
 3. **Numbers that steer.** Every release says how many of the program versions refused in the [recorded trial](../tests/refusals.txt) are still refused, which words of the language no counted program uses, and which part of the project the new lines went to. `make release-numbers LAST=COMMIT` shows the same at any time. If most lines went to a part that the first demands don't name, the next work is somewhere else.
 4. **Words earn their place.** A new word of the language needs a program that uses it. A word that none uses is kept with a reason or removed. The count covers the programs of this repository and of the [library](https://github.com/tommac/baifai-library) at the commit that the website names, without tests, examples and measurements. Programs elsewhere may use a word too, so the count asks a question and decides nothing. Ask it before you remove one.
 
@@ -115,8 +115,8 @@ make release-check VERSION=2.4.0 LAST=COMMIT
 
 | Line | Meaning |
 |---|---|
-| `demand ID built` | The program of this demand says that it is met. |
-| `demand ID rejected COUNT REASON` | It isn't built. `COUNT` is its count in the list on that day. |
+| `demand NAME built` | The programs of this demand pass. |
+| `demand NAME rejected COST REASON` | It isn't built. `COST` is its cost in the list on that day. |
 | `word WORD keep REASON` | No counted program uses it, and it stays. This holds for later releases too. |
 | `word WORD remove REASON` | It is gone by the next release that isn't a repair. |
 | `test PATH REASON` | A test file that this release no longer has, and what became of its cases. |

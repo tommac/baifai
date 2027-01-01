@@ -4,5 +4,5 @@
 
 - [ ] `make verify` passes
 - [ ] `docs/GUIDE.md` is still true, and `make guide` passes
-- [ ] A language change names the demand that it meets (`docs/EVOLUTION.md`, "What gets built"), and a program uses every new word
+- [ ] A language change names the demand that it meets (`evolution/DEMANDS.md`), and a program uses every new word
 - [ ] A new proof rule has one accepted and one refused program in `evolution/proof_controls.json`

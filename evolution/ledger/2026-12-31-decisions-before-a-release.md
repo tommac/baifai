@@ -1,3 +1,5 @@
+Demand: closing-brackets 13
+
 # Decisions before a release
 
 | Iteration | Evidence | Recommendation and test | Status |
@@ -8,7 +10,7 @@
 
 `steer release` lets a version out only when its decisions are complete and true, and `steer numbers` says what became of the refusals of the recorded trial, which words no counted program uses, and where the new lines went. [The protocol](../../docs/EVOLUTION.md#what-gets-built) has the rules, [next.txt](../releases/next.txt) the first decisions.
 
-Checked with 11 tests in the program and 20 cases in a repository of its own ([tests/steer.py](../../tests/steer.py)). Each rule has a case that it refuses. Between 2.2.0 and 2.3.0 the numbers say: 84 new lines for the strict language, 233 for the prover, 7,945 for the short form. The refusals stayed at 925 of 1,034.
+Checked with 11 tests in the program and 20 cases in a repository of its own ([tests/steer.py](../../tests/steer.py)). Each rule has a case that it refuses. The list of demands is [DEMANDS.md](../DEMANDS.md). Between 2.2.0 and 2.3.0 the numbers say: 84 new lines for the strict language, 233 for the prover, 7,945 for the short form. The refusals stayed at 925 of 1,034.
 
 `evolve score` and `evolve cluster` of 2.3.0 stop at a folder without receipts, which is what a week without receipts leaves. They count zero again, as 2.2.0 did, and a missing folder is still refused ([tests/quarantine.py](../../tests/quarantine.py)).
 
