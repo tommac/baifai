@@ -16,6 +16,7 @@ Each demand stands here once. Its state is what its small programs did when this
 | loops | A loop is said where it is used, can stop early and needs no written measure | language | 93 | 0 (7) | 8287 in 671 | 11 | open |
 | arithmetic-in-proofs | Safe arithmetic is one step for the prover, and ways that meet again are followed once | proof | 65 | 52 (134) | 175 in 113 | 12 | open |
 | type-from-place | none, (some x), (ok x) and (err e) take their type from the place they stand in | language | 58 | 20 (12) | 3541 in 251 | 3 | open |
+| python-spelling | The short form takes Python as it is written, with Python's meaning or a refusal | short | 49 |  |  | 49 | partly, 1 of 12 |
 | free-names | A word is refused as a name only where it could be read in two ways | language | 47 | 46 (0) |  | 1 | open |
 | default-for-missing | (get_or X d) takes the value out of every option and result, and reads a byte | language | 45 | 34 (0) | 1006 in 371 | 1 | open |
 | records | The fields of a value have names, and one of them is changed without writing the others | language | 34 |  | 2916 in 109 | 5 | open |
@@ -29,6 +30,7 @@ Each demand stands here once. Its state is what its small programs did when this
 | word-without-at | A word at the head that nothing defines is answered with what was meant: the call of a function, or the operator | reply | 16 | 14 (229) |  | 2 | open |
 | imports | An import says what it takes, what it replaces and which program it expects, and names everything that is missing | language | 15 |  |  | 15 | open |
 | tests-that-tell | A reply says what the tests left open: branches nobody asked about, tests that compare nothing, tests that didn't run | reply | 15 |  |  | 15 | open |
+| guide-in-parts | The guide gives only what a file or a word needs, and every example in it builds | tool | 14 |  |  | 14 | partly, 2 of 4 |
 | tree-in-a-list | An adt may hold itself anywhere, also in a list | language | 14 | 12 (31) |  | 2 | open |
 | decode-by-type | A declared type reads and writes its own text and JSON, and every fault is named with its place | language | 13 |  |  | 13 | open |
 | bare-machine | A function for a kernel takes booleans and bytes, runs in bounded stack and registers, and its machine code is checked | machine | 12 |  |  | 12 | open |
@@ -39,6 +41,7 @@ Each demand stands here once. Its state is what its small programs did when this
 | nested-types | A type between < and > is written as anywhere else: O<[I]>, R<{I S},S> | language | 9 | 8 (11) |  | 1 | open |
 | short-form-with-types | What runs in the short form also compiles with types, one function at a time | short | 9 |  |  | 9 | open |
 | nothing-added | A module, and the C and WebAssembly made from it, hold what the program says and nothing more | machine | 8 |  |  | 8 | open |
+| requirements-stay | What an operator requires stays the same through every edit, also the next one | tool | 8 |  |  | 8 | partly, 1 of 2 |
 | text-of-many-parts | Texts, bytes and lists are joined in any number, with or without something between them | language | 8 |  | 731 in 154 | 1 | open |
 | ways-to-say-a-condition | A condition proves the same however it is written: as a flag, with "or" or if, as a case, over texts or bits | proof | 8 |  |  | 8 | open |
 | a-failing-input | A refusal shows an input that fails, the function it belongs to and the one that stopped | reply | 7 |  |  | 7 | partly, 1 of 2 |
@@ -115,10 +118,7 @@ Each demand stands here once. Its state is what its small programs did when this
 
 | Demand | What is asked | Places in programs | Rows | State | Advice |
 |---|---|---|---|---|---|
-| python-spelling | The short form takes Python as it is written, with Python's meaning or a refusal |  | 49 | met |  |
-| guide-in-parts | The guide gives only what a file or a word needs, and every example in it builds |  | 14 | met |  |
 | fields-in-a-word | Bit fields of a word have names, and a value that doesn't fit changes nothing | 100 in 29 | 9 | met |  |
-| requirements-stay | What an operator requires stays the same through every edit, also the next one |  | 8 | met |  |
 | folds | Map, filter, fold and scan go over lists, bytes and places, and an option's default is computed only if it is needed |  | 6 | met |  |
 | loops-without-lists | A native loop over a range builds no list, and a check guards its speed |  | 4 | met |  |
 | case-over-keys | A case over numbers or texts computes one arm, several keys can share it, and no key stands twice |  | 2 | met |  |

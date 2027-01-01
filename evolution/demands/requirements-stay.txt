@@ -22,3 +22,13 @@ keep refused E_BASE_MISMATCH ; another base than the approved one
 !bf2 a
 fn f(I)->I ! (>= $ret 0):(clamp $0 0 9)
 $ t a.bfc >r; echo '{"operations":[]}' >e; "$B" commit x.bf e y.bf --require-proven --edit-entry f --require-base 0000000000000000000000000000000000000000000000000000000000000000 --json
+want refused ; an edit that keeps the old code for the caller whose test it would break
+!bf2 a
+fn f(I)->I ! (>= $ret 0):(clamp $0 0 9)
+fn g(I)->I:(sadd 1 (@f $0))
+test t:(assert (== (@g 5) 6))
+$ E='--require-proven --edit-entry f --json'; t a.bfc >r || exit 0; echo '{"operations":[]}' >e
+$ "$B" commit x.bf e y.bf $E --require-base $(shasum -a 256 x.bf | cut -c1-64) >r || exit 0
+$ p=$(sed 's/.*"policy_sha256":"\([0-9a-f]*\)".*/\1/' r)
+$ echo '{"operations":[{"op":"upsert","preserve_old_callers":true,"declaration":{"k":"fn","bind":"f","in":["i64"],"out":"i64","eff":[],"body":{"b":[{"i":[],"p":[],"t":["ret",0]}]},"post":{"b":[{"i":[[0,"ge","$ret",0]],"p":[],"t":["ret","%0"]}]}}}]}' >g
+$ "$B" commit y.bf g z.bf $E --require-policy $p
