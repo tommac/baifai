@@ -1116,6 +1116,42 @@ class C27(C3):
     print("4 class displays, a custom method and 6 wrong answers checked")
 
 
+def decode_and_bisect():
+    """99820bccae. Preserve exception order even when two arguments are invalid."""
+    src = """import bisect
+def decoded(b, name, errors='strict'):
+    try:
+        return b.decode(name, errors), b
+    except Exception as e:
+        return type(e).__name__
+def search(a, x, lo, hi=None):
+    try:
+        return bisect.bisect_right(a, x, lo, hi)
+    except Exception as e:
+        return type(e).__name__
+def insert(a, x, lo):
+    try:
+        bisect.insort_left(a, x, lo=lo)
+        return a
+    except Exception as e:
+        return type(e).__name__
+"""
+    calls = ["b''.decode('a,b,,c')", "bytearray().decode('missing')",
+             "decoded(b'x', 'a,b,,c')", "decoded(b'x', 'utf-8')",
+             "decoded(b'', None)", "decoded(b'', 'x', False)",
+             r"decoded(b'', 'bad\x00name')", r"decoded(b'', 'utf-8', 'bad\x00err')",
+             "search({1, 2}, 'é', -2**63)", "search({}, 1, -1)",
+             "search(1, 2, -1)", "search(1, 2, 0, 0)", "search({1}, 2, 0, 0)",
+             "search([1, 2], 2, 0)", "search([1], 2, 1, 2**63-1)",
+             "insert({1}, 2, -1)", "insert([1, 3], 2, 0)"]
+    want = python(src, calls)
+    with tempfile.TemporaryDirectory() as td:
+        code, got = free(Path(td), src, calls)
+        if not want or code or got != want:
+            raise AssertionError(("decode and bisect", code, want, got))
+    print(f"{len(calls)} codec and sequence boundary calls checked")
+
+
 def json_quoting():
     """A top-level string needs quoting before any attempt to expand indent."""
     # 1c54b156b4, python_calls. Keep the original size, signs and surrounding failures.
@@ -1286,6 +1322,7 @@ def main():
     class_set_rendering()
     failure_rendering()
     list_index_failures()
+    decode_and_bisect()
     json_quoting()
     sheet_spelling(not o.free and o.only is None)
     if not o.free and o.only is None: late_locals()
