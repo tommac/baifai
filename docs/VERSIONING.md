@@ -10,7 +10,7 @@ Two faults of 2.3.0 are repaired in the source. Until a release has the repairs,
 For programs that run now:
 
 - The policy of a pinned edit has version 2, which also binds the names that the tests reach. Digests of version 1 answer `E_POLICY_MISMATCH`: enroll the approved base again with `--require-base`. New answers are `E_CHANGED_NAMES` and `E_POLICY_CALLERS`.
-- `baifai check` refuses some programs of the short form that it took before: default values that can change, `is` between lists, maps or values of different types, and `m[k] += xs.pop()`. They run without types.
+- `baifai check` refuses some programs of the short form that it took before: default values that are changed or handed on, and `is` between lists, maps or values of different types. They run without types.
 - `re.compile` reports a wrong pattern as Python does, as `re.error`.
 
 ## Version 2.3.0 candidate

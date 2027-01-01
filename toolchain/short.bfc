@@ -1492,8 +1492,9 @@ fn still(Ps I)->Ps eff(diverge):
         (("expr" "let" "des" "ret" "emit" "say") (let ((k (@hoist_kids ns ks 0 (list_len ks) false $1 no no)) (m (@nd (.0 k) (.0 n) (.1 n) (.2 k) e $1))) (@behind (.1 k) m $1)))
         ("need" (let ((h (@hoist_if ns a $1)) (m (@nd (.0 h) "need" (.1 n) (list I (.2 h) b) e $1))) (@behind (.1 h) m $1)))
         ("set" (let ((v0 (@hoist ns b false $1)) (v (if (@meets (.0 v0) (.2 v0) (@outs_of ns (list I a))) (@kept_in v0 (@new_var (.0 v0)) false $1) v0)) (t (@hoist (.0 v) a true $1)) (m (@nd (.0 t) "set" (.1 n) (list I (.2 t) (.2 v)) e $1))) (@behind (@cat (.1 v) (.1 t)) m $1)))
-        ("aug" (let ((t (@hoist ns a true $1)) (bo (@outs_of ns (list I b)))) (if (| (& (> (list_len bo) 0) (@in_idx ns a 999)) (@meets (.0 t) (.2 t) bo)) (let ((m (@nd ns "no" "a value is taken out while a place in a list or map is changed; take it out on a line of its own" no e $1))) (@nd (.0 m) "expr" "" (list I (.2 m)) e $1))
-          (let ((v (@hoist (.0 t) b false $1)) (m (@nd (.0 v) "aug" (.1 n) (list I (.2 t) (.2 v)) e $1))) (@behind (@cat (.1 t) (.1 v)) m $1)))))
+        ("aug" (let ((t (@hoist ns a true $1)) (bo (@outs_of ns (list I b)))) (if (@meets (.0 t) (.2 t) bo) (let ((m (@nd ns "no" "a value is taken out of the place that is changed; take it out on a line of its own" no e $1))) (@nd (.0 m) "expr" "" (list I (.2 m)) e $1))
+          ; Python reads the place first: if it isn't there, nothing is taken out
+          (let ((r (if (& (> (list_len bo) 0) (@in_idx (.0 t) (.2 t) 999)) (@kept_in t (@new_var (.0 t)) false $1) t)) (v (@hoist (.0 r) b false $1)) (m (@nd (.0 v) "aug" (.1 n) (list I (.2 t) (.2 v)) e $1))) (@behind (@cat (.1 r) (.1 v)) m $1)))))
         (_ $0)))))
 fn as_when(Ps I)->Ps eff(diverge):
   (let ((ns (.0 $0)) (e (.1 $0)) (ks (.2 (@node0 ns (get_or (.2 (@node0 ns (.2 $0))) 0 -1)))) (c (@hoist_if ns (get_or ks 0 -1) $1)) (a (@popped (@nd (.0 c) "expr" "" (list I (get_or ks 1 -1)) e $1) $1)) (ba (@nd (.0 a) "block" "" (list I (.2 a)) e $1))
@@ -4714,16 +4715,19 @@ fn params([Tk] I [Nd] S [I] I)->(+ S (* [Nd] I S [I])) eff(diverge):
 ; ---- default values ----
 ; Python works a default value out once, where the function is defined. Here every call that leaves it out works it out, so only one that can't fail
 ; and is the same each time will do: a written value, what is put together from such values without a list or map, a function, and a name that has
-; such a value and stands above. $1: all lines, $3: does the function stand in another one, whose names nobody knows here
+; such a value and stands above. A list or map of them has to be looked at further: default_list. $1: all lines, $3: does the function stand in another one, whose names nobody knows here
 fn default_fixed(St [Ln] I B I)->B ~ $4:
   (let ((n (@node0 (.0 $0) $2)) (w (.1 n)) (ks (.2 n)) (b (@node0 (.0 $0) (get_or ks 1 -1))) (lits (& (== (.0 (@node0 (.0 $0) (get_or ks 0 -1))) "int") (== (.0 b) "int"))))
     (if (<= $4 0) false (case (.0 n)
       (("int" "str") true)
       ("name" (if (@has (list S "true" "false" "none") w) true (if $3 false (@default_fixed_name $0 $1 w (- $4 1)))))
       ("lam" (! $3))
+      ("call" (& (& (== w "float") (< (get_or (.1 $0) w -1) 0)) (& (== (list_len ks) 1) (@is_far (@node0 (.0 $0) (get_or ks 0 -1))))))
       (("neg" "not" "tup") (@default_fixed_all $0 $1 ks 0 $3 (- $4 1)))
       ("bin" (if (case w (("+" "-" "*") true) (("**" "<<") lits) (("//" "%") (& lits (!= (.1 b) "0"))) (_ false)) (@default_fixed_all $0 $1 ks 0 $3 (- $4 1)) false))
       (_ false))))
+; "inf", as in float("inf")
+fn is_far(Nd)->B:(& (== (.0 $0) "str") (@has (list S "inf" "-inf" "+inf" "infinity" "-infinity") (.1 $0)))
 fn default_fixed_all(St [Ln] [I] I B I)->B ~ $5:(if (>= $3 (list_len $2)) true (if (<= $5 0) false (if (@default_fixed $0 $1 (get_or $2 $3 -1) $4 (- $5 1)) (@default_fixed_all $0 $1 $2 (+ $3 1) $4 (- $5 1)) false)))
 ; What this file defines further down, or changes, isn't known yet; a name that it doesn't define is one of the library.
 fn default_fixed_name(St [Ln] S I)->B ~ $3:
@@ -4732,7 +4736,56 @@ fn default_fixed_name(St [Ln] S I)->B ~ $3:
       (if (> (list_len (@split_words (.1 f))) 1) true
         (if (& (> $3 0) (& (& (== (.0 b) "block") (== (list_len (.2 b)) 1)) (== (.0 x) "expr"))) (@default_fixed $0 $1 (get_or (.2 x) 0 -1) false (- $3 1)) false))))
 fn defines(B Ln S)->B:(let ((ts (.2 $1))) (| $0 (& (== (.0 $1) 0) (== (@tx ts (if (== (@tx ts 0) "def") 1 0)) $2))))
-fn unfixed(I I St [Ln] B)->I:(if (| (>= $0 0) (< $1 0)) $0 (if (@default_fixed $2 $3 $1 $4 999) -1 $1))
+fn unfixed(I I St [Ln] B)->I:(if (| (>= $0 0) (< $1 0)) $0 (if (| (@default_fixed $2 $3 $1 $4 999) (@default_list $2 $3 $1 $4)) -1 $1))
+; A list or map of such values is a new one at every call here and the same one in Python. Nobody can tell if all that get it only read it: defaults_kept
+; looks at that when all functions are known.
+fn default_list(St [Ln] I B)->B:
+  (let ((n (@node0 (.0 $0) $2)) (ks (.2 n)))
+    (case (.0 n)
+      (("list" "map") (@default_fixed_all $0 $1 ks 0 $3 999))
+      ("call" (& (== (list_len ks) 0) (& (@has (list S "set" "dict" "list") (.1 n)) (< (get_or (.1 $0) (.1 n) -1) 0))))
+      (_ false)))
+; the parts of the node $1, as far as $2, where a list or map may stand as it is, because they only read it and give no name to it: (first, behind the last)
+fn read_parts([Nd] Nd)->(* I I):
+  (let ((ks (.2 $1)) (w (.1 $1)) (one (tup 0 1)))
+    (case (.0 $1)
+      ("call" (if (@has (list S "min" "max") w) (if (| (== (list_len ks) 1) (== (.0 (@node0 $0 (get_or ks 1 -1))) "lam")) one (tup 0 0))
+        (if (@has (list S "get" "items" "keys" "values" "count" "index" "len" "sum" "sorted" "set" "list" "tuple" "dict" "any" "all" "enumerate" "zip" "join" "Counter" "map^" "keep^" "list^") w) one (tup 0 0))))
+      ("bin" (if (@has (list S "and" "or") w) (tup 0 0) (tup 0 2)))
+      (("not" "when" "if" "while" "need" "for" "idx" "cutout") one)
+      ("comp" (tup 1 2))
+      (_ (tup 0 0))))
+; Where the nodes $1 hand on the value of the parameter $3: "" if it gets another name, is given back, stored or changed, and "f p" for the parameter p of f
+fn hands_on(St [I] {S B} S)->{S B} eff(diverge):
+  (let ((z (- (list_len $1) 1)) (n (@node0 (.0 $0) (get_or $1 z -1))) (ks (.2 n)) (own (& (& (== (.0 n) "call") (! (| (@mutates (.1 n)) (@has (list S "popleft" "appendleft") (.1 n))))) (>= (get_or (.1 $0) (.1 n) -1) 0))) (r (if own (tup 0 0) (@read_parts (.0 $0) n))))
+    (if (< z 0) $2
+      (if (| (& (== (.0 n) "name") (== (.1 n) $3)) (& (@has (list S "set" "aug") (.0 n)) (@starts_at (.0 $0) (get_or ks 0 -1) $3))) (map_put $2 "" true)
+        (let ((k (fold (range 0 (list_len ks)) (tup (@first_of $1 z) $2) @hands_part $0 ks $3 (tup (.0 r) (.1 r) (if own (.1 n) ""))))) (@hands_on $0 (.0 k) (.1 k) $3)))))
+; is $1, which a statement changes, a place or a part in the variable $2
+fn starts_at([Nd] I S)->B:(let ((n (@node0 $0 $1))) (== (@place $0 (if (== (.0 n) "cutout") (get_or (.2 n) 0 -1) $1)) $2))
+; the name of parameter $2 of the function $1
+fn param_of(St S I)->S:(get_or (@split_words (.1 (@node0 (.0 $0) (get_or (.1 $0) $1 -1)))) (+ $2 1) "")
+fn hands_part((* [I] {S B}) I St [I] S (* I I S))->(* [I] {S B}):
+  (let ((q (get_or $3 $1 -1)) (n (@node0 (.0 $2) q)))
+    (if (! (& (== (.0 n) "name") (== (.1 n) $4))) (tup (list_push (.0 $0) q) (.1 $0))
+      (if (!= (.2 $5) "") (tup (.0 $0) (map_put (.1 $0) (@j3 (.2 $5) " " (@param_of $2 (.2 $5) $1)) true)) (if (& (>= $1 (.0 $5)) (< $1 (.1 $5))) $0 (tup (.0 $0) (map_put (.1 $0) "" true))))))
+; do the functions $1, each with the name of a parameter, only read it, and all those that they give it to; $2: those that were asked
+fn only_read(St [S] {S B})->B eff(diverge):
+  (let ((z (- (list_len $1) 1)) (k (get_or $1 z "")) (ws (@split_words k)) (f (@node0 (.0 $0) (get_or (.1 $0) (get_or ws 0 "") -1))) (p (get_or ws 1 "")))
+    (if (< z 0) true (if (get_or $2 k false) (@only_read $0 (@first_part $1 z) $2)
+      (let ((h (@hands_on $0 (list I (get_or (.2 f) 0 -1)) (map_new S B) p)))
+        (if (| (== p "") (get_or h "" false)) false (@only_read $0 (fold (map_keys h) (@first_part $1 z) @put_s) (map_put $2 k true)))))))
+fn first_part([S] I)->[S]:(fold (range 0 $1) (list_new S) @put_nth $0)
+fn put_nth([S] I [S])->[S]:(list_push $0 (get_or $2 $1 ""))
+fn put_s([S] S)->[S]:(list_push $0 $1)
+fn defaults_kept([Ln] Top [S] I)->(+ S Top) eff(diverge):
+  (let ((s (.0 $1)) (w (get_or $2 $3 "")) (f (@node0 (.0 s) (get_or (.1 s) w -1))) (ps (@split_words (.1 f))) (j (if (== (.0 f) "fn") (@default_shared s (.2 f) w 1) -1)))
+    (if (>= $3 (list_len $2)) (ok $1) (if (< j 0) (@defaults_kept $0 $1 $2 (+ $3 1))
+      (err (@bad (.3 f) (@j3 "with types a default value that is a list or a map can only be read, because all calls share it: '" (get_or ps j "") "' is changed, given back, stored or gets a second name. Give `none` and make the value in the function, or pass it"))))))
+; the first default value from $3 on, among the parts $1 of the function $2, that isn't only read, or -1
+fn default_shared(St [I] S I)->I eff(diverge):
+  (let ((d (get_or $1 $3 -1)) (n (@node0 (.0 $0) d)) (li (& (>= d 0) (& (@has (list S "list" "map" "call") (.0 n)) (!= (.1 n) "float")))))
+    (if (>= $3 (list_len $1)) -1 (if (if li (@only_read $0 (list S (@j3 $2 " " (@param_of $0 $2 (- $3 1)))) (map_new S B)) true) (@default_shared $0 $1 $2 (+ $3 1)) $3)))
 ; the variants of `one`: \0| and the type's name gives their names, \0: and a variant's name gives the type and the fields
 fn variants([Tk] I S {S [S]} [S])->{S [S]} eff(diverge):
   (if (>= $1 (list_len $0)) (map_put $3 (str_concat "\0|" $2) $4)
@@ -4755,7 +4808,7 @@ fn begins([Ln] I)->B eff(diverge):
 type Top = (* St [(* I I S)])    ; state, tests: node of the value, 0 it holds, 1 it fails, 2 it is printed; the expected text
 fn top([Ln] I Top)->(+ S Top) eff(diverge):
   (let ((l (@ln_at $0 $1)) (ts (.2 l)) (n (.1 l)) (w (@tx ts 0)) (s (.0 $2)) (nx (+ $1 1)) (no (list_new I)))
-    (if (>= $1 (list_len $0)) (ok $2)
+    (if (>= $1 (list_len $0)) (@defaults_kept $0 $2 (map_keys (.1 s)) 0)
       (if (!= (.0 l) 0) (err (@bad n (@j3 "this line belongs to nothing: no function or block begins with '" (@tx (.2 (@ln_at $0 (- $1 1))) 0) "' above it")))
         (case (if (| (& (@has (list S "one" "import" "from") w) (! (.2 (@tk ts 1)))) (& (@has (list S "show" "rec") w) (@begins $0 $1))) "" w)
           ("\0init"
@@ -4781,7 +4834,7 @@ fn top([Ln] I Top)->(+ S Top) eff(diverge):
           (_ (if (!= (.0 (@tk ts 0)) 1) (err (@bad n (@j3 "unexpected '" (.1 (@tk ts 0)) "'")))
             (let ((call (& (== (@tx ts 1) "(") (! (.2 (@tk ts 1))))) (pr (if call (@params ts 2 (.0 s) w (list I -1) n) (ok (+ S (* [Nd] I S [I])) (tup (.0 s) 1 w (list I -1))))?) (q (.1 pr)) (ps (.2 pr)) (ds (@drop (.3 pr) 1)) (s2 (@with_nodes s (.0 pr))))
               (if (>= (get_or (.1 s) w -1) 0) (err (@bad n (@j3 "'" w "' stands twice")))
-              (if (>= (fold ds -1 @unfixed s2 $0 (@was_inner (.0 s) w)) 0) (err (@bad n "with types a default value has to be a number, a text, a tuple of those or a function: another one is made once, where the function is defined, and all calls share it. Give `none` and make the value in the function, or pass it"))
+              (if (>= (fold ds -1 @unfixed s2 $0 (@was_inner (.0 s) w)) 0) (err (@bad n "with types a default value has to be a number, a text, a tuple, list or map of those or a function: another one is made once, where the function is defined, and all calls share it. Give `none` and make the value in the function, or pass it"))
                 (if (& (== (@tx ts q) "=") (! (@opens ts (+ q 1))))
                   (let ((v (@rest_of ts (+ q 1) (.0 s2) n)?) (x (@popped (@nd (.0 v) "expr" "" (list I (.2 v)) 0 n) n)) (b (@nd (.0 x) "block" "" (list I (.2 x)) 0 n)) (d (@nd (@gives_also (@none_behind (@ends_in (if (@pyl s n) (.0 b) (@last_line s (.0 b) (.2 b) n true)) (.2 b) (> (list_len (@io_of (.0 s) w)) 0)) (.2 b)) (.2 b) (@drop (@split_words ps) 1) (@io_of (.0 s) w)) "fn" ps (@cat (list I (.2 b)) ds) 0 n))) (@top $0 nx (tup (@def (@with_nodes s (.0 d)) w (.2 d)) (.1 $2))))
                   (let ((b (@body_at $0 $1 q (.0 s2))?) (d (@nd (@gives_also (@none_behind (@ends_in (@last_line s (.0 b) (.2 b) n (>= (@top_at ts q ":") 0)) (.2 b) (> (list_len (@io_of (.0 s) w)) 0)) (.2 b)) (.2 b) (@drop (@split_words ps) 1) (@io_of (.0 s) w)) "fn" ps (@cat (list I (.2 b)) ds) 0 n))) (@top $0 (.1 b) (tup (@def (@with_nodes s (.0 d)) w (.2 d)) (.1 $2))))))))))))))

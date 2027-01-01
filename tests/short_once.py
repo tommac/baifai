@@ -46,7 +46,8 @@ CASES = [
     ("place first", "def f(ys):\n    xs = []\n    return ys[3] + xs.pop()", "f([1])", 'fails "no place 3"', 'fails "the last of nothing"', ""),
     ("argument first", "def g(a, b):\n    return a + b\ndef f(z):\n    xs = []\n    return g(a=1 // z, b=xs.pop())", "f(0)", 'fails "division by zero"',
      'fails "the last of nothing"', ""),
-    ("changed place first", "def f(z):\n    a = [1]\n    xs = []\n    a[z] += xs.pop()\n    return a", "f(5)", 'fails "no place 5"', 'fails "the last of nothing"', "line of its own"),
+    ("changed place first", "def f(z):\n    a = [1]\n    xs = []\n    a[z] += xs.pop()\n    return a", "f(5)", 'fails "no place 5"', 'fails "the last of nothing"', ""),
+    ("place by what is taken", "def f(xs):\n    r = [0, 0]\n    r[xs.pop()] += xs.pop()\n    return (r, xs)", "f([7, 5, 1])", "== ([0, 5], [7])", "== ([0, 1], [7])", ""),
     ("arguments by name", "def g(a, b):\n    return (a, b)\ndef f():\n    xs = [1, 2]\n    return g(b=xs.pop(), a=len(xs))", "f()", "== (1, 2)", "== (2, 2)", ""),
     # `is` asks whether two values are one and the same.
     ("1 is True", "def f(a):\n    return a is True", "f(1)", "== False", "== True", "`is` asks"),
@@ -62,6 +63,17 @@ CASES = [
     # A default value is made once, where the function is defined.
     ("shared default", STEP + "def f():\n    add(1)\n    return add(2)", "f()", "== [1, 2]", "== [2]", "default value"),
     ("returned default", "def g(ys=[1]):\n    return ys\ndef f():\n    a = g()\n    a.append(2)\n    return g()", "f()", "== [1, 2]", "== [1]", "default value"),
+    ("default under a second name", "def f(x, acc=[]):\n    b = acc\n    b.append(x)\n    return len(acc)\na = f(1)", "f(1)", "== 2", "== 1", "default value"),
+    ("default in a tuple", "def f(x, acc=[]):\n    t = (acc, x)\n    t[0].append(x)\n    return len(acc)\na = f(1)", "f(1)", "== 2", "== 1", "default value"),
+    ("default by or", "def f(x, acc=[1]):\n    b = acc or [7]\n    b.append(x)\n    return len(acc)\na = f(1)", "f(1)", "== 3", "== 2", "default value"),
+    ("default handed on", "def f(x, acc=[]):\n    return g(x, acc)\ndef g(x, m):\n    return h(m, x)\ndef h(m, x):\n    m.append(x)\n    return len(m)\na = f(1)",
+     "f(1)", "== 2", "== 1", "default value"),
+    ("default of a function inside", "def f(x, acc=[]):\n    def g():\n        acc.append(x)\n        return len(acc)\n    return g()\na = f(1)", "f(1)", "== 2", "== 1", "default value"),
+    ("default changed in part", "def f(x, acc=[1, 2]):\n    acc[1:] = acc + [x]\n    return len(acc)\na = f(1)", "f(1)", "== 6", "== 4", "default value"),
+    ("default under a method's name", "def append(m, x):\n    return len(m)\ndef f(x, acc=[]):\n    acc.append(x)\n    return append(acc, x)\na = f(1)", "f(1)", "== 2", "== 1", "default value"),
+    # Who only reads a list or map can't tell whether it is shared.
+    ("default that is read", "def f(x, ok=[1, 2], m={}, t=()):\n    n = len(t)\n    for a in ok:\n        n += a\n    return m.get(x, n) if x in ok else -n", "(f(1), f(3))", "== (3, -3)", "== (3, 3)", ""),
+    ("default handed to readers", "def f(n, seen=[1]):\n    if n == 0:\n        return g(seen)\n    return f(n - 1, seen)\ndef g(s):\n    return len(s)", "f(3)", "== 1", "== 0", ""),
     ("default of then", "N = 1\ndef f(x=N):\n    return x\nN = 2", "f()", "== 1", "== 2", "default value"),
     ("default of a name inside", "def f(n):\n    def g(x=n):\n        return x\n    n = n + 1\n    return g()", "f(1)", "== 1", "== 2", "default value"),
     ("lambda with a default", "def f(n):\n    g = lambda x=n: x\n    n = n + 1\n    return g()", "f(1)", "== 1", "== 2", "unexpected ':'"),
