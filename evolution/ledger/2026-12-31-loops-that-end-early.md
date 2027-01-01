@@ -1,3 +1,5 @@
+Demand: loops
+
 # Loops that can stop early
 
 | Iteration | Evidence | Recommendation and test | Status |

@@ -1,3 +1,5 @@
+Demand: sealed-types
+
 # A type says who may make its values
 
 | Iteration | Evidence | Recommendation and test | Status |

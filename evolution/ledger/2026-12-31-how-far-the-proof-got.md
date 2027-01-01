@@ -1,3 +1,5 @@
+Demand: proof-within-a-budget
+
 # A refusal says how far the proof got
 
 | Iteration | Evidence | Recommendation and test | Status |

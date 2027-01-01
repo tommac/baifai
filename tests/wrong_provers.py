@@ -69,6 +69,7 @@ WRONG = {   # name: (what is wrong, the texts and what replaces them)
     "wrapped is exact": ("what wraps around is the exact result", ("(if (.0 s) (@d_fit (.1 s) $4)", "(if $5 (@d_fit (.1 s) $4)")),
     "shift keeps the sign": (">>> is read as >>", ("(if (== $2 29) (get_or $3 63 -1) -1)", "(if (>= $2 29) (get_or $3 63 -1) -1)")),
     "shift, one too few": ("a shift to the right goes one bit less far", ("(from (if (== $2 28) (- $1 $4) (+ $1 $4)))", "(from (if (== $2 28) (- $1 $4) (+ $1 (- $4 1))))")),
+    "nothing above": ("a part of a number that isn't negative reaches up to its highest bit", ("(& (<= $2 30) (<= (@s_width (@span (.0 $0) $1)) end))", "(<= $2 30)")),
     "one way is enough": ("of two ways only the first is followed", ("(if (.0 one) (@side (- $0 1) $1 (get_or es 1 (tup -1 (list Opd))) (@f_not (.1 top)) $3 (.1 h) (tup p (.1 one))) one)",
         "one")),
     "always the first choice": ("a choice between two sums is the first", ("(@q_if (@q_if (tup (.0 (.1 a)) (.1 f)) (@f_not $1) (.0 e)) $1 (.0 f))",

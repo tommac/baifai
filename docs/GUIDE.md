@@ -385,7 +385,7 @@ fn count([I])->I:(loop (x $0) ((n 0)) (+ 1 (next n)) n)
 
 Keep a loop that several functions need, or whose proof takes long, in a function of its own.
 
-**Recursion.** Use it for what calls itself more than once, such as trees. Only recursive functions (direct or mutual) take `~` and require it. Give a nonnegative `I` decreasing on each recursive call. Stop at the base. For list index `$1` use `(ssub (list_len $0) $1)`. For `/` by at least 2 use the dividend itself (`>>` differs). For `[$1,$2)` use `(ssub $2 $1)`, inclusive `(ssub (+ $2 1) $1)`. Capping can prevent decrease.
+**Recursion.** Use it for what calls itself more than once, such as trees. Only recursive functions (direct or mutual) take `~` and require it. Give a nonnegative `I` decreasing on each recursive call. Stop at the base. For list index `$1` use `(ssub (list_len $0) $1)`. For `/` by at least 2 or `>>` use the number itself. For `[$1,$2)` use `(ssub $2 $1)`, inclusive `(ssub (+ $2 1) $1)`. Capping can prevent decrease.
 
 ```bfc
 !bf2 recursion

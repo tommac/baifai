@@ -1,3 +1,5 @@
+Demand: what-a-verdict-rests-on
+
 # What a machine does is declared, not invented
 
 | Iteration | Evidence | Recommendation and test | Status |

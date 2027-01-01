@@ -1,3 +1,5 @@
+Demand: equal-values
+
 # Laws of lists, maps and remainders
 
 | Iteration | Evidence | Recommendation and test | Status |
