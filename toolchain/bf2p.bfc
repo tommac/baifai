@@ -756,7 +756,7 @@ fn code_behind(Above Bytes I I [PTok])->S:
 ; stay as they are. $3: does only blank space stand before $1 on its line?
 fn is_directive(S)->B:
   (case $0
-    (("!use" "!tag" "!rec" "!tbl" "!codec" "!fsm" "!fn" "!test" "!packed" "!bitstruct" "!adt" "!type" "!sealed") true)
+    (("!use" "!tag" "!rec" "!tbl" "!codec" "!fsm" "!fn" "!test" "!packed" "!bitstruct" "!adt" "!type" "!sealed" "!message") true)
     (_ (@str_starts_with $0 "!bf2p")))
 ; the place behind the text that opens at $1, or the end
 fn behind_text(Bytes I I)->I:
@@ -994,7 +994,7 @@ fn is_top_directive(PTok)->B:(& (.2 $0) (@is_top_word (.0 $0)))
 fn is_top_word(S)->B:
   (case $0
     (("!bf2p" "!bf2" "!use" "!tag" "!rec" "!tbl" "!codec" "!fsm"
-      "!fn" "!test" "!packed" "!bitstruct" "!adt" "!type" "!sealed" "!alias") true)
+      "!fn" "!test" "!packed" "!bitstruct" "!adt" "!type" "!sealed" "!message" "!alias") true)
     (_ false))
 
 ; A line that starts with a word such as `!struct` is meant to be a declaration, and there is none of this name.
@@ -1869,7 +1869,7 @@ fn nothing_after([PTok] I)->(+ S I):
   (if (>= $1 (list_len $0)) (ok $1)
     (let ((t (@tok_at $0 $1)) (head (@tok_text $0 0))
           (own_line (& (! (.2 t)) (case head (("!use" "!bf2" "!bf2p") true) (_ false))))
-          (declares (| (@str_starts_with (.0 t) "!") (case (.0 t) (("fn" "test" "type" "sealed" "adt" "alias" "packed" "bitstruct") true) (_ false)))))
+          (declares (| (@str_starts_with (.0 t) "!") (case (.0 t) (("fn" "test" "type" "sealed" "message" "adt" "alias" "packed" "bitstruct") true) (_ false)))))
       (err (@err_at (.1 t)
         (if (& (== head "!use") (== (.0 t) ")")) "'!use' has one ')' too many"
           (@cat4 "'" (.0 t) "' would be left out: "
@@ -2092,7 +2092,7 @@ fn late_operator(S)->I:
 ; these take a type, a function or a name first, or any number of values
 fn needs_brackets(S)->B:
   (case $0
-    (("call" "call_inst" "call_scc" "call_self" "case" "cata" "cfg" "ctor" "do" "exact" "field" "field_offset" "filter" "fold" "fold_adt" "foldi" "getf" "hole"
+    (("call" "call_inst" "call_scc" "call_self" "case" "cata" "cfg" "ctor" "decode" "do" "encode" "exact" "field" "field_offset" "filter" "fold" "fold_adt" "foldi" "getf" "hole"
       "inj" "let" "list" "list_filter" "list_fold" "list_map" "list_new" "list_of" "list_scan" "list_tabulate" "loop" "map" "map_new" "match" "match_adt" "mk"
       "next" "next_at" "pipe" "putfield" "scan" "tabulate" "tup" "txn" "txn_reason" "txn_result" "upd" "|>") true)
     (_ false))
@@ -2102,7 +2102,7 @@ fn gives_way(S)->B:(| (>= (@late_operator $0) 0) (@needs_brackets $0))
 fn is_sexpr_only(S)->B:
   (case $0
     (("let" "do" "tup" "list" "list_of" "list_new" "map_new" "txn" "txn_result" "txn_reason" "field" "field_offset" "putfield" "some" "none" "ok" "err"
-      "assert" "range" "map" "filter" "fold" "foldi" "tabulate" "scan" "loop" "exact") true)
+      "assert" "range" "map" "filter" "fold" "foldi" "tabulate" "scan" "loop" "exact" "decode" "encode") true)
     (_ false))
 ; `.x` or `.P.x`
 fn is_field_read(S)->B:(& (> (str_len $0) 1) (@str_starts_with $0 ".") (! (@is_all_digits (@s_slice $0 1 (str_len $0)))))
@@ -2873,7 +2873,7 @@ fn expand_polish_test([PTok] SchemaCtx)->(+ S S):
 fn defined_type([PTok])->S:
   (let ((name (.0 (@tok_at $0 1))))
     (case (if (< (list_len $0) 2) "" (.0 (@tok_at $0 0)))
-      (("!rec" "!tag" "!codec" "!type" "!sealed" "!packed" "!bitstruct" "!adt") name)
+      (("!rec" "!tag" "!codec" "!type" "!sealed" "!message" "!packed" "!bitstruct" "!adt") name)
       ("!tbl" (str_concat name "Row"))
       (_ "")))
 ; the types defined here, and a message for each second definition
@@ -2919,7 +2919,7 @@ fn add_type(Declared DeclType SchemaCtx)->Declared:(tup (map_put (.0 $0) (.0 $1)
 
 ; 1: here a type is declared as in a `.bfc` file, 2: something else is, 0: neither
 fn plain_start(PTok)->I:
-  (if (.2 $0) (case (.0 $0) (("type" "sealed" "adt" "packed" "bitstruct") 1) (("fn" "test" "alias") 2) (_ 0)) 0)
+  (if (.2 $0) (case (.0 $0) (("type" "sealed" "message" "adt" "packed" "bitstruct") 1) (("fn" "test" "alias") 2) (_ 0)) 0)
 fn next_start([PTok] I)->I ~ (if (> (list_len $0) $1) (ssub (list_len $0) $1) 0):
   (if (| (>= $1 (list_len $0)) (!= (@plain_start (@tok_at $0 $1)) 0)) $1 (@next_start $0 (+ $1 1)))
 fn add_plain_type(Declared I [PTok])->Declared:
@@ -3187,7 +3187,7 @@ fn expand_chunk([PTok] SchemaCtx)->(+ S S):
       ("!tbl" (@expand_tbl $0 $1))
       ("!codec" (@expand_codec $0))
       ("!fsm" (@expand_fsm $0))
-      (("!packed" "!bitstruct" "!type" "!sealed" "!adt" "!alias") (ok (@expand_passthrough (@s_slice head 1 (str_len head)) $0 1)))
+      (("!packed" "!bitstruct" "!type" "!sealed" "!message" "!adt" "!alias") (ok (@expand_passthrough (@s_slice head 1 (str_len head)) $0 1)))
       ("!fn" (@expand_polish_fn $0 $1))
       ("!test" (@expand_polish_test $0 $1))
       (_ (if (@is_no_declaration (@tok_at $0 0)) (err (@no_declaration (@tok_at $0 0)))

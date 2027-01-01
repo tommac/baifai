@@ -231,6 +231,7 @@ guarantees guarantees-replay: $(CLI)/baifai $(OUT)/rebuilt.bf
 	@$(PYTHON) -B tests/guarantee_seals.py $(CLI)/baifai $(OUT)/rebuilt.bf
 	@$(PYTHON) -B tests/guarantee_exact.py $(CLI)/baifai $(OUT)/rebuilt.bf
 	@$(PYTHON) -B tests/guarantee_ranges.py $(CLI)/baifai $(OUT)/rebuilt.bf
+	@$(PYTHON) -B tests/guarantee_messages.py $(CLI)/baifai $(OUT)/rebuilt.bf
 	@$(PYTHON) -B tests/guarantee_random.py $(CLI)/baifai $(OUT)/rebuilt.bf
 guarantees-faults: $(CLI)/baifai $(OUT)/rebuilt.bf
 	@$(PYTHON) -B tests/guarantee_faults.py $(CLI)/baifai $(OUT)/rebuilt.bf

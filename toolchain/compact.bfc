@@ -253,7 +253,7 @@ fn is_operator(S)->B:
     (("!" "!=" "%" "&" "*" "+" "-" "/" "<" "<<" "<=" "==" ">" ">=" ">>" ">>>" "?" "add" "and" "assert" "b2i" "band" "bi" "bi*" "bi+" "bi-" "bi<"
       "bi<=" "bi==" "bi>" "bi>=" "bi_add" "bi_cmp" "bi_eq" "bi_from_i64" "bi_ge" "bi_gt" "bi_le" "bi_lt" "bi_mul" "bi_neg" "bi_sub" "bi_to_str"
       "bit_and" "bit_or" "bit_xor" "bits" "bor" "bxor" "byte_at" "bytes_concat" "bytes_from_u8_list" "bytes_len" "bytes_rep" "bytes_slice"
-      "bytes_to_str" "call" "call_inst" "call_scc" "call_self" "cas" "case" "cata" "cfg" "clamp" "clock_now" "copy" "ctor" "div" "do" "emit" "eq"
+      "bytes_to_str" "call" "call_inst" "call_scc" "call_self" "cas" "case" "cata" "cfg" "clamp" "clock_now" "copy" "ctor" "decode" "div" "do" "emit" "encode" "eq"
       "err" "exact" "field" "field_offset" "filter" "fold" "fold_adt" "foldi" "fs_read" "fs_remove" "fs_rename" "fs_write" "ge" "get_or" "gt" "hole" "i64_to_str"
       "if" "inj" "lane4" "le" "let" "list" "list_filter" "list_fold" "list_get" "list_len" "list_map" "list_new" "list_of" "list_push"
       "list_range" "list_scan" "list_set" "list_tabulate" "loop" "lt" "map" "map_del" "map_get" "map_keys" "map_len" "map_new" "map_put" "match"
@@ -1942,7 +1942,7 @@ type Split = (* [Tok] I B)
 fn split_word(Split I [Tok] I)->Split:
   (let ((tk (@tok_get $2 $1)) (word (.1 tk)))
     (if (| (< $1 $3) (!= (.0 tk) 6) (> (.1 $0) 0) (< (str_len word) 2)) (tup (list_push (.0 $0) tk) (@depth_behind (.1 $0) (.0 tk)) (.2 $0))
-      (let ((adt (case word ("adt" true) (("type" "sealed" "packed" "bitstruct" "fn" "test" "alias") false) (_ (.2 $0)))))
+      (let ((adt (case word ("adt" true) (("type" "sealed" "message" "packed" "bitstruct" "fn" "test" "alias") false) (_ (.2 $0)))))
         (if (@stays_whole word (.1 (@tok_get $2 (- $1 1))) (@tok_get $2 (+ $1 1))) (tup (list_push (.0 $0) tk) 0 adt)
           (let ((bs (str_to_bytes word)) (n (bytes_len bs)) (cut (fold (range 0 n) (tup (.0 $0) 0) @cut_sign bs adt tk)))
             (tup (if (< (.1 cut) n) (list_push (.0 cut) (@sign_part tk (.1 cut) n)) (.0 cut)) 0 adt))))))
@@ -6024,6 +6024,18 @@ fn lower_exact(RegState [I] Span {S Op} I)->(+ S (* RegState Op)) ~ (if (> $4 0)
           (r2 (@rs_set_term (.0 yes) (.11 (.0 e)) (@tm_jmp (.1 join) (list Op (.1 yes))))))
       (ok (@keep_type (@rs_emit (@rs_set_cur r2 (.1 join)) "copy" (list Op (@op_bparam 0)) (.1 ty)) (.1 te)))))))
 
+; `(decode Grant x)` of a text or bytes, `(encode Grant v)`: calls of the functions that `with_messages` has made
+fn lower_message(RegState S [I] Span {S Op} I)->(+ S (* RegState Op)) ~ (if (> $5 0) $5 0):
+  (if (<= $5 0) (err (@diag_raw "E_COMPACT_SYNTAX" "fuel exhausted"))
+    (let ((_c (@check_arity $1 (- (list_len $2) 1) 2 $3)?) (name (.1 (@fa_sym (.2 (.0 $0)) (get_or $2 1 0)))) (f (@cat3 "__msg." (if (== $1 "decode") "read." "write.") name))
+          (e (@lower_expr $0 (get_or $2 2 0) $4 (- $5 1))?) (rs (.0 e)) (ty (@rs_read_ty rs (.1 e))))
+      (match (map_get (.4 (.0 rs)) f)
+        ((_) (err (@message_err $3 (@cat3 "'" name "' is no message of this module: declare it with 'message', as in 'message Grant (who S) (until O<I>)'"))))
+        ((sig)
+          (if (== $1 "encode") (ok (@rs_emit_call_alias rs f (list Op (.1 e)) (.1 sig)))
+            (if (& (!= ty 4) (!= ty 5)) (err (@message_err $3 (str_concat "'decode' reads a text or bytes, and this is " (@tp_display (.0 (.0 rs)) ty 10000000))))
+              (let ((b (if (== ty 5) (@rs_emit rs "str_to_bytes" (list Op (.1 e)) 4) e))) (ok (@rs_emit_call_alias (.0 b) f (list Op (.1 b)) (.1 sig))))))))))
+
 fn lower_compound(RegState S [I] Span {S Op} I)->(+ S (* RegState Op)) ~ (if (> $5 0) $5 0):
   (if (<= $5 0) (err (@diag_raw "E_COMPACT_SYNTAX" "fuel exhausted"))
     (let ((ac (- (list_len $2) 1))
@@ -6161,6 +6173,7 @@ fn lower_compound(RegState S [I] Span {S Op} I)->(+ S (* RegState Op)) ~ (if (> 
         ("do" (@lower_expr_seq $0 $2 1 $4 (@op_unit) f1))
         ("loop" (@lower_loop $0 $2 $3 $4 f1))
         ("exact" (@lower_exact $0 $2 $3 $4 f1))
+        (("decode" "encode") (@lower_message $0 $1 $2 $3 $4 f1))
         (("next" "next_at") (@lower_next $0 $2 $3 $4 f1))
         ("let"
           (if (< ac 2)
@@ -8354,7 +8367,8 @@ fn parse_compact_top(S S Needs S)->(+ S ParsedTop):
                (ok (+ S (* S I)) (tup def_m 0))))
         (hi hdr?)
         (split (@split_signs toks (.1 hi)))
-        (all (fold (range (.1 hi) (ssub (list_len split) (.1 hi))) split @range_maker split)))
+        (with (@with_messages split (.1 hi))?)
+        (all (fold (range (.1 hi) (ssub (list_len with) (.1 hi))) with @range_maker with)))
     (@parse_top_loop all (.1 hi) (.0 hi) $3 (@tp_new) (@empty_tenv) (list FNode)
       (list FnTmpl) (map_new S FnTmpl) (list TestDecl) (list (* S S Span))
       (.1 $2) (map_new S RNode) (map_new S S)))
@@ -8458,6 +8472,321 @@ fn with_ranges(ParsedTop TEnv)->(+ S (* ParsedTop [S])):
           (named (fold (map_keys (.5 $0)) (ok (+ S (* [FNode] {S FnTmpl})) (tup (.0 fns) (map_new S FnTmpl))) @put_ranged (.5 $0) $1)?))
       (ok (tup (tup (.0 $0) (.1 $0) (.2 $0) (.0 named) (.1 fns) (.1 named) (.6 $0) (.7 $0) (.8 $0) (.9 $0) (.10 $0))
                (fold (.4 $0) (list S) @only_ranged (.3 $0) $1)))))
+
+; --- Messages: `message Grant (who S 1..64) (until O<I>)` ---
+;
+; A message is a record of JSON that is known in full: what a text has to be is said once, and a text with a member that isn't in it, that stands twice,
+; that is missing or that has another type is an error. `(decode Grant x)` reads one and `(encode Grant v)` writes one. Both are functions in `.bfc` that
+; are made here as text, so they are proven like those of the author. `message Act by op (Mint (who S)) (Keys)` chooses among several by a word.
+
+; its name in JSON, the form of its type, the limits `LO..HI`, and the form of the value that it has where it is missing, -1 if it must be there
+type Field = (* S I S I)
+; the variant, its word in JSON, its fields
+type Kind = (* S S [Field])
+; the member with the word, empty if there is one kind, whose name is empty then
+type Msg = (* S [Kind] Span)
+; the forms, the messages, the forms and limits of the other names of types, the functions that are there, their texts, and the messages to do: `<` for
+; a reader, `>` for a writer
+type Gen = (* [FNode] {S Msg} {S (* I S)} {S B} [S] [S])
+
+fn message_err(Span S)->S:(@diag_at "E_MESSAGE" $0 $1)
+; whether a message is declared at $1: the word can also be a name
+fn starts_message([Tok] I)->B:
+  (let ((before (.1 (@tok_get $0 (ssub $1 1)))) (behind (.1 (@tok_get $0 (sadd $1 2)))))
+    (if (! (@is_tok_sym $0 $1 "message")) false
+      (& (== (.0 (@tok_get $0 (sadd $1 1))) 6)
+         (& (case before (("fn" "test" "type" "sealed" "adt" "packed" "bitstruct" "alias" "module" "!bf2" "by" "=" ":") false) (_ true))
+            (| (== (.0 (@tok_get $0 (sadd $1 2))) 0) (== behind "by"))))))
+; a name in JSON: a word or a text
+fn json_name([FNode] I)->S:(let ((nd (@fa_get $0 $1))) (if (<= (.0 nd) 1) (.1 nd) ""))
+fn message_field([FNode] I)->(+ S Field):
+  (let ((nd (@fa_get $0 $1)) (its (.3 nd)) (n (list_len its)) (name (@json_name $0 (get_or its 0 -1))) (word (.1 (@fa_sym $0 (get_or its 2 -1))))
+        (limited (.0 (@limits_of word))) (at (if limited 3 2)) (given (& (== (- n at) 2) (== (.1 (@fa_sym $0 (get_or its at -1))) "="))))
+    (if (& (== (.0 nd) 3) (& (!= name "") (| given (== n at)))) (ok (tup name (get_or its 1 0) (if limited word "") (if given (get_or its (+ at 1) -1) -1)))
+      (err (@message_err (.4 nd) "a field is (NAME TYPE), (NAME TYPE LO..HI) with limits, and each of them can end in '= VALUE' for where it is missing"))))
+fn add_message_field((+ S [Field]) I [FNode])->(+ S [Field]):
+  (let ((fs $0?) (f (@message_field $2 $1)?))
+    (if (fold fs false @is_field (.0 f)) (err (@message_err (.4 (@fa_get $2 $1)) (@cat3 "the field '" (.0 f) "' stands twice"))) (ok (list_push fs f))))
+fn is_field(B Field S)->B:(| $0 (== (.0 $1) $2))
+fn add_kind((+ S [Kind]) I [FNode] S)->(+ S [Kind]):
+  (let ((ks $0?) (nd (@fa_get $2 $1)) (its (.3 nd)) (name (@fa_sym $2 (get_or its 0 -1))) (second (@fa_get $2 (get_or its 1 -1))) (own (== (.0 second) 1))
+        (word (if own (.1 second) (.1 name))) (at (if own 2 1)))
+    (if (! (& (== (.0 nd) 3) (.0 name))) (err (@message_err (.4 nd) "behind 'by' and its member come the kinds, each as (Variant (NAME TYPE) ...) or (Variant \"word\" (NAME TYPE) ...)"))
+      (let ((fs (fold (range at (ssub (list_len its) at)) (ok (+ S [Field]) (list Field)) @add_field_at its $2)?))
+        (if (| (fold ks false @is_kind (.1 name) word) (fold fs false @is_field $3))
+          (err (@message_err (.4 nd) (@cat3 "'" (.1 name) "' stands twice, or its word, or it has the member that chooses the kind as a field")))
+          (ok (list_push ks (tup (.1 name) word fs)))))))
+fn add_field_at((+ S [Field]) I [I] [FNode])->(+ S [Field]):(@add_message_field $0 (get_or $2 $1 0) $3)
+fn is_kind(B Kind S S)->B:(| $0 (| (== (.0 $1) $2) (== (.1 $1) $3)))
+; the forms in brackets from $1 on
+fn message_forms([Tok] I [FNode] [I] I)->(+ S (* [FNode] [I] I)) ~ (if (> $4 0) $4 0):
+  (if (| (<= $4 0) (!= (.0 (@tok_get $0 $1)) 0)) (ok (tup $2 $3 $1))
+    (let ((f (@parse_form_at $0 $1 $2 10000000)?)) (@message_forms $0 (.2 f) (.0 f) (list_push $3 (.1 f)) (- $4 1))))
+fn read_message([Tok] I Gen)->(+ S (* Gen I)):
+  (let ((name (@tok_get $0 (+ $1 1))) (by (@is_tok_sym $0 (+ $1 2) "by")) (tag (@tok_get $0 (+ $1 3))) (sp (.3 name))
+        (_t (if (& by (| (> (.0 tag) 7) (< (.0 tag) 6))) (err (+ S U) (@message_err sp "behind 'by' comes the name of the member that chooses the kind")) (ok (+ S U) ()))?)
+        (fs (@message_forms $0 (+ $1 (if by 4 2)) (.0 $2) (list I) 1000000)?)
+        (kinds (if by (fold (.1 fs) (ok (+ S [Kind]) (list Kind)) @add_kind (.0 fs) (.1 tag))
+                 (match (fold (.1 fs) (ok (+ S [Field]) (list Field)) @add_message_field (.0 fs)) ((e) (err (+ S [Kind]) e)) ((all) (ok (+ S [Kind]) (list Kind (tup "" "" all)))))))
+        (ks kinds?))
+    (if (| (< (list_len (.1 fs)) (if by 2 1)) (> (list_len (.1 fs)) 255)) (err (@message_err sp (if by "a message with 'by' has 2 to 255 kinds" "a message has 1 to 255 fields")))
+      (if (match (map_get (.1 $2) (.1 name)) ((_) false) ((_) true)) (err (@message_err sp (@cat3 "the message '" (.1 name) "' is declared twice")))
+        (ok (tup (tup (.0 fs) (map_put (.1 $2) (.1 name) (tup (if by (.1 tag) "") ks sp)) (.2 $2) (.3 $2) (.4 $2) (.5 $2)) (.2 fs))))))
+; the tokens without the messages, where the next one that stays is, and the messages
+fn take_message((+ S (* [Tok] I Gen)) I [Tok])->(+ S (* [Tok] I Gen)):
+  (let ((st $0?))
+    (if (< $1 (.1 st)) (ok st)
+      (if (@starts_message $2 $1) (let ((m (@read_message $2 $1 (.2 st))?)) (ok (tup (.0 st) (.1 m) (.0 m))))
+        (ok (tup (list_push (.0 st) (@tok_get $2 $1)) $1 (.2 st))))))
+; the other names of types, which a field can have as well
+fn take_alias((+ S Gen) I [Tok])->(+ S Gen):
+  (let ((g $0?) (name (.1 (@tok_get $2 (sadd $1 1)))))
+    (if (! (& (@is_tok_sym $2 $1 "type") (@is_tok_sym $2 (sadd $1 2) "="))) (ok g)
+      (match (@parse_form_at $2 (+ $1 3) (.0 g) 10000000)
+        ((_) (ok g))
+        ((f) (let ((word (.1 (@tok_get $2 (.2 f))))) (ok (tup (.0 f) (.1 g) (map_put (.2 g) name (tup (.1 f) (if (.0 (@limits_of word)) word ""))) (.3 g) (.4 g) (.5 g))))))))
+fn to_do(Gen S S)->Gen:
+  (let ((w (str_concat $1 $2))) (if (get_or (.3 $0) w false) $0 (tup (.0 $0) (.1 $0) (.2 $0) (map_put (.3 $0) w true) (.4 $0) (list_push (.5 $0) w))))
+fn take_use(Gen I [Tok])->Gen:
+  (let ((name (.1 (@tok_get $2 (sadd $1 1)))) (known (match (map_get (.1 $0) name) ((_) false) ((_) true))))
+    (if (& known (== (.0 (@tok_get $2 (ssub $1 1))) 0)) (if (@is_tok_sym $2 $1 "decode") (@to_do $0 "<" name) (if (@is_tok_sym $2 $1 "encode") (@to_do $0 ">" name) $0)) $0))
+
+; the text $0 as the source writes it
+fn text_literal(S)->S:(match (bytes_to_str (u8_list_to_bytes (list_push (fold (str_to_bytes $0) (list I 34) @add_source_byte) 34))) ((_) "\"\"") ((t) t))
+fn add_source_byte([I] I)->[I]:
+  (case $1 (0 (list_push (list_push $0 92) 48)) (10 (list_push (list_push $0 92) 110)) (13 (list_push (list_push $0 92) 114)) (9 (list_push (list_push $0 92) 116)) ((34 92) (list_push (list_push $0 92) $1)) (_ (list_push $0 $1)))
+; the form $1 as text
+fn form_text([FNode] I I)->S ~ (if (> $2 0) $2 0):
+  (if (<= $2 0) ""
+    (let ((nd (@fa_get $0 $1)))
+      (case (.0 nd) (0 (.1 nd)) (1 (@text_literal (.1 nd))) (3 (@cat3 "(" (@forms_text $0 (.3 nd) 0 "" (- $2 1)) ")")) (4 (@cat3 "[" (@forms_text $0 (.3 nd) 0 "" (- $2 1)) "]"))
+        (5 (@cat3 "{" (@forms_text $0 (.3 nd) 0 "" (- $2 1)) "}")) (_ ""))))
+fn forms_text([FNode] [I] I S I)->S ~ (if (> $4 0) $4 0):
+  (if (| (<= $4 0) (>= $2 (list_len $1))) $3
+    (@forms_text $0 $1 (+ $2 1) (@cat3 $3 (if (== $2 0) "" " ") (@type_text $0 (get_or $1 $2 0) (- $4 1))) (- $4 1)))
+; the same for a type: where words stand for a text, it is a text
+fn type_text([FNode] I I)->S ~ (if (> $2 0) $2 0):(if (<= $2 0) "" (if (@is_words $0 $1) "S" (@form_text $0 $1 (- $2 1))))
+fn is_words([FNode] I)->B:(let ((nd (@fa_get $0 $1))) (& (== (.0 nd) 3) (& (> (list_len (.3 nd)) 0) (fold (.3 nd) true @is_word_form $0))))
+fn is_word_form(B I [FNode])->B:(& $0 (== (.0 (@fa_get $2 $1)) 1))
+fn field_type(Gen Field)->S:(@type_text (.0 $0) (.1 $1) 1000)
+
+fn add_made(Gen S S)->Gen:(if (get_or (.3 $0) $1 false) $0 (tup (.0 $0) (.1 $0) (.2 $0) (map_put (.3 $0) $1 true) (list_push (.4 $0) $2) (.5 $0)))
+fn with_forms(Gen [FNode])->Gen:(tup $1 (.1 $0) (.2 $0) (.3 $0) (.4 $0) (.5 $0))
+; what a type is to JSON: 0 none, 1 text, 2 words, 3 number, 4 `B`, 5 option, 6 list, 7 map, 8 message, 9 another name. With the form of its part.
+type Shape = (* I I [FNode])
+fn json_shape(Gen I)->Shape:
+  (let ((fa (.0 $0)) (nd (@fa_get fa $1)) (its (.3 nd)) (w (.1 nd)) (n (str_len w)))
+    (case (.0 nd)
+      (0 (case w ("S" (tup 1 0 fa)) ("I" (tup 3 0 fa)) ("B" (tup 4 0 fa))
+           (_ (if (& (@str_starts_with w "O<") (@str_ends_with w ">"))
+                (match (@lex_compact (@s_slice w 2 (ssub n 1)))
+                  ((_) (tup 0 0 fa))
+                  ((toks) (match (@parse_form_at toks 0 fa 1000) ((_) (tup 0 0 fa)) ((f) (tup 5 (.1 f) (.0 f))))))
+                (match (map_get (.1 $0) w) ((_) (match (map_get (.2 $0) w) ((_) (tup 0 0 fa)) ((a) (tup 9 (.0 a) fa)))) ((_) (tup 8 0 fa)))))))
+      (3 (if (@is_words fa $1) (tup 2 0 fa) (if (& (== (.1 (@fa_sym fa (get_or its 0 -1))) "O") (== (list_len its) 2)) (tup 5 (get_or its 1 0) fa) (tup 0 0 fa))))
+      (4 (if (== (list_len its) 1) (tup 6 (get_or its 0 0) fa) (tup 0 0 fa)))
+      (5 (if (& (== (.1 (@fa_sym fa (get_or its 0 -1))) "S") (== (list_len its) 2)) (tup 7 (get_or its 1 0) fa) (tup 0 0 fa)))
+      (_ (tup 0 0 fa))))
+fn range_args(S S)->S:(let ((l (@limits_of $0))) (if (.0 l) (@cat3 (i64_to_str (.1 l)) " " (i64_to_str (.2 l))) $1))
+fn no_shape(Gen I)->S:
+  (@message_err (@fa_span (.0 $0) $1)
+    (@cat3 "no field can have the type " (@form_text (.0 $0) $1 1000) ": there are S, I, B, O<T>, [T], {S T}, words as in (\"low\" \"high\"), messages, and names of these"))
+fn words_text([FNode] [I] I S)->S ~ (ssub (list_len $1) $2):
+  (if (>= $2 (list_len $1)) "" (@cat3 (if (== $2 0) "" $3) (@text_literal (.1 (@fa_get $0 (get_or $1 $2 0)))) (@words_text $0 $1 (+ $2 1) $3)))
+
+; The function that reads a value of the type $1 from `$0` between two places, and what it takes behind them. $2: a name for what is made, $3: limits.
+fn reader_of(Gen I S S I)->(+ S (* Gen S S)) ~ (if (> $4 0) $4 0):
+  (if (<= $4 0) (err (@no_shape $0 $1))
+    (let ((sh (@json_shape $0 $1)) (g (@with_forms $0 (.2 sh))) (k (.0 sh)) (fa (.0 g)) (ty (@type_text fa $1 1000)) (made (@cat5 "fn __msg." $2 "(Y I I)->(+ S " ty "):"))
+          (name (str_concat "__msg." $2)))
+      (if (& (!= $3 "") (case k ((1 3 5 6 9) false) (_ true))) (err (@message_err (@fa_span fa $1) (@cat3 "limits are for texts, whole numbers and lists, not for " ty "")))
+      (case k
+        (1 (ok (tup g "__json.text" (@range_args $3 "0 4611686018427387903"))))
+        (3 (ok (tup g "__json.int" (@range_args $3 "-9223372036854775808 9223372036854775807"))))
+        (4 (ok (tup g "__json.bool" "")))
+        (8 (ok (tup (@to_do g "<" (.1 (@fa_get fa $1))) (str_concat "__msg." (.1 (@fa_get fa $1))) "")))
+        (9 (let ((a (get_or (.2 g) (.1 (@fa_get fa $1)) (tup 0 ""))))
+             (if (& (!= $3 "") (!= (.1 a) "")) (err (@message_err (@fa_span fa $1) (@cat3 "'" ty "' has limits already")))
+               (@reader_of g (.0 a) $2 (if (== $3 "") (.1 a) $3) (- $4 1)))))
+        (2 (let ((its (.3 (@fa_get fa $1))))
+             (ok (tup (@add_made g name (@cat7 made "(let ((t (@__json.text $0 $1 $2 0 4611686018427387903)?)) (case t (" (if (== (list_len its) 1) (@words_text fa its 0 " ") (@cat3 "(" (@words_text fa its 0 " ") ")")) " (ok t)) (_ (err "
+                       (@text_literal (str_concat ": expected one of " (@words_text fa its 0 ", "))) "))))" "")) name ""))))
+        (5 (let ((r (@reader_of g (.1 sh) (str_concat $2 ".some") $3 (- $4 1))?) (inner (@type_text fa (.1 sh) 1000)))
+             (ok (tup (@add_made (.0 r) name (@cat7 made (@cat3 "(if (@__json.is $0 $1 $2 b\"6e756c6c\") (ok (none (O " inner "))) (match (@") (.1 r) " $0 $1 $2 " (.2 r)
+                       (@cat3 ") ((e) (err e)) ((v) (ok (some (O " inner ") v)))))") "")) name ""))))
+        ((6 7)
+          (let ((r (@reader_of g (.1 sh) (str_concat $2 ".one") "" (- $4 1))?) (inner (@type_text fa (.1 sh) 1000)) (l (@limits_of $3))
+                (lo (i64_to_str (.1 l))) (hi (i64_to_str (.2 l)))
+                (fits (if (.0 l) (@cat7 "(if (| (< (list_len items) " lo ") (> (list_len items) " hi ")) (err \": expected " (@cat4 lo " to " hi " items") "\") ") "")))
+            (ok (tup (@add_made (.0 r) name
+              (if (== k 6)
+                (@cat7 made "(let ((items (@__json.items $0 $1 $2)?)) " fits (@cat7 "(loop (x items i) ((xs (list " inner "))) (match (@" (.1 r) " $0 (.0 x) (.1 x) " (.2 r)
+                  ") ((e) (err (@__json.under (i64_to_str i) e))) ((v) (next (list_push xs v)))) (ok xs))") (if (.0 l) ")" "") ")" "")
+                (@cat7 made "(let ((at (@__json.open $0 $1 $2 123 125 \": expected an object\")?)) (if (< at 0) (ok (map_new S " inner (@cat7
+                  ")) (loop (j at (bytes_len $0)) ((xs (map_new S " inner "))) (let ((m (@__json.member $0 j $2)?)) (match (map_get xs (.0 m)) ((_) (match (@" (.1 r) " $0 (.1 m) (.2 m) " (.2 r)
+                  ") ((e) (err (@__json.under (.0 m) e))) ((v) (let ((now (map_put xs (.0 m) v))) (if (< (.3 m) 0) (ok now) (if (> (.3 m) j) (next_at (.3 m) now) (err \": expected an object\")))))))")
+                  " ((_) (err (@__json.under (.0 m) \": given twice\"))))) (err \": expected an object\"))))" "" ""))) name ""))))
+        (_ (err (@no_shape $0 $1)))))))
+; the function that reads the field $1 of a kind: `(Y [(* I I)])`, the second one being where the members are
+fn field_reader(Gen Field S I)->(+ S Gen):
+  (let ((base (@cat3 $2 "." (i64_to_str $3))) (r (@reader_of $0 (.1 $1) (str_concat base ".of") (.2 $1) 100)?) (g (.0 r)) (ty (@field_type g $1)) (key (@text_literal (.0 $1)))
+        (gone (if (>= (.3 $1) 0) (@cat3 "(ok " (@form_text (.0 g) (.3 $1) 1000) ")") (if (== (.0 (@json_shape g (.1 $1))) 5) (@cat3 "(ok (none " ty "))") (@cat3 "(err " (@text_literal (str_concat (.0 $1) ": missing")) ")")))))
+    (ok (@add_made g (str_concat "__msg." base)
+      (@cat7 "fn __msg." base "(Y [(* I I)])->(+ S " ty "):(let ((x (get_or $1 "
+        (@cat7 (i64_to_str $3) " (tup -1 -1)))) (if (< (.0 x) 0) " gone " (match (@" (.1 r) " $0 (.0 x) (.1 x) " (.2 r))
+        (@cat3 ") ((e) (err (@__json.under " key " e))) ((v) (ok v)))))")))))
+fn field_step((+ S Gen) I [Field] S I)->(+ S Gen):(let ((g $0?)) (@field_reader g (get_or $2 $1 (tup "" 0 "" -1)) $3 (+ $1 $4)))
+; `"who" "path"`
+fn field_names(S Field)->S:(@cat3 $0 " " (@text_literal (.0 $1)))
+fn bind_field(S I S I)->S:(@cat7 $0 " (v" (i64_to_str $1) (@cat3 " (@__msg." $2 ".") (i64_to_str (sadd $1 $3)) " $0 at)?)" "")
+fn name_field(S I)->S:(@cat3 $0 " v" (i64_to_str $1))
+; reads one kind; with `by` the first member is the word that chose it
+fn kind_reader((+ S Gen) Kind S S)->(+ S Gen):
+  (let ((g $0?) (fs (.2 $1)) (at (range 0 (list_len fs))) (by (!= $3 "")) (first (b2i by)) (base (if by (@cat3 $2 "." (.0 $1)) $2)) (g1 (fold at (ok (+ S Gen) g) @field_step fs base first)?)
+        (names (fold fs (if by (str_concat " " (@text_literal $3)) "") @field_names)))
+    (ok (@add_made g1 (str_concat "__msg." base)
+      (@cat7 "fn __msg." base "(Y I I)->(+ S " $2 "):(let ((at (@__json.members $0 $1 $2 (list S" names
+        (@cat7 "))?)" (fold at "" @bind_field base first) ") (ok (" (if by (@cat3 $2 "::" (.0 $1)) "tup") (fold at "" @name_field) ")))" "")))))
+fn choose_kind(S Kind S)->S:(@cat7 $0 " (" (@text_literal (.1 $1)) " (@__msg." (@cat3 $2 "." (.0 $1)) " $0 $1 $2))" "")
+fn kind_word([S] Kind)->[S]:(list_push $0 (@text_literal (.1 $1)))
+fn message_reader(Gen S Msg)->(+ S Gen):
+  (let ((g (fold (.1 $2) (ok (+ S Gen) $0) @kind_reader $1 (.0 $2))?)
+        (words (@text_literal (@cat3 (.0 $2) ": expected one of " (@join_strs (fold (.1 $2) (list S) @kind_word) 0 ", " ""))))
+        (text (@cat7 "fn __msg." $1 "(Y I I)->(+ S " $1 "):(let ((t (@__json.tag $0 $1 $2 " (@text_literal (.0 $2)) (@cat4 ")?)) (case t" (fold (.1 $2) "" @choose_kind $1) " (_ (err " (str_concat words "))))")))))
+    (ok (if (== (.0 $2) "") g (@add_made g (str_concat "__msg." $1) text))))
+fn top_reader(Gen S)->Gen:
+  (@add_made $0 (str_concat "__msg.read." $1)
+    (@cat7 "fn __msg.read." $1 "(Y)->(+ S " $1 "):(let ((w (@__json.whole $0)?)) (match (@__msg." $1 " $0 (.0 w) (.1 w)) ((e) (err (@__json.said e))) ((v) (ok v))))"))
+
+; the text that writes the value $4 of the type $1
+fn writer_of(Gen I S S I)->(+ S (* Gen S)) ~ (if (> $4 0) $4 0):
+  (if (<= $4 0) (err (@no_shape $0 $1))
+    (let ((sh (@json_shape $0 $1)) (g (@with_forms $0 (.2 sh))) (fa (.0 g)) (name (str_concat "__msg.write." $2)) (ty (@type_text fa $1 1000)) (f (- $4 1)))
+      (case (.0 sh)
+        ((1 2) (ok (tup g (@cat3 "(@__json.quote " $3 ")"))))
+        (3 (ok (tup g (@cat3 "(i64_to_str " $3 ")"))))
+        (4 (ok (tup g (@cat3 "(if " $3 " \"true\" \"false\")"))))
+        (5 (let ((w (@writer_of g (.1 sh) (str_concat $2 ".some") "v" f)?)) (ok (tup (.0 w) (@cat5 "(match " $3 " ((_) \"null\") ((v) " (.1 w) "))")))))
+        (6 (let ((w (@writer_of g (.1 sh) (str_concat $2 ".one") "x" f)?))
+             (ok (tup (@add_made (.0 w) name (@cat7 "fn " name (@cat3 "(" ty ")->S:(loop (x $0 i) ((out \"[\")) (next (str_concat out (str_concat (if (== i 0) \"\" \",\") ") (.1 w) "))) (str_concat out \"]\"))" "" ""))
+                      (@cat5 "(@" name " " $3 ")")))))
+        (7 (let ((w (@writer_of g (.1 sh) (str_concat $2 ".one") "v" f)?))
+             (ok (tup (@add_made (.0 w) name (@cat7 "fn " name (@cat3 "(" ty ")->S:(loop (x (map_keys $0)) ((out \"\")) (match (map_get $0 x) ((_) (next out)) ((v) (next (str_concat out (str_concat \",\" (str_concat (@__json.quote x) (str_concat \":\" ")
+                        (.1 w) "))))))) (@__json.braces out))" "" "")) (@cat5 "(@" name " " $3 ")")))))
+        (8 (ok (tup (@to_do g ">" (.1 (@fa_get fa $1))) (@cat5 "(@__msg.write." (.1 (@fa_get fa $1)) " " $3 ")"))))
+        (9 (@writer_of g (.0 (get_or (.2 g) (.1 (@fa_get fa $1)) (tup 0 ""))) $2 $3 f))
+        (_ (err (@no_shape $0 $1))))))
+; `,"who":"x"`, and nothing for an option without a value
+fn field_writer((+ S Gen) I [Field] S)->(+ S Gen):
+  (let ((g $0?) (f (get_or $2 $1 (tup "" 0 "" -1))) (base (@cat3 $3 "." (i64_to_str $1))) (ty (@field_type g f)) (sh (@json_shape g (.1 f))) (may (== (.0 sh) 5))
+        (w (@writer_of (@with_forms g (.2 sh)) (if may (.1 sh) (.1 f)) (str_concat base ".of") (if may "v" "$0") 100)?) (key (@text_literal (@cat3 "," (@json_quote (.0 f)) ":")))
+        (text (@cat5 "(str_concat " key " " (.1 w) ")")))
+    (ok (@add_made (.0 w) (str_concat "__msg.write." base) (@cat7 "fn __msg.write." base "(" ty ")->S:" (if may (@cat3 "(match $0 ((_) \"\") ((v) " text "))") text) ""))))
+fn write_field(S I S S)->S:(@cat7 "(str_concat " $0 (@cat3 " (@__msg.write." $2 ".") (i64_to_str $1) " " (if (== $3 "") (@cat3 "(." (i64_to_str $1) " $0)") (str_concat "v" (i64_to_str $1))) "))")
+fn kind_writer((+ S (* Gen S)) Kind S S)->(+ S (* Gen S)):
+  (let ((st $0?) (fs (.2 $1)) (at (range 0 (list_len fs))) (by (!= $3 "")) (base (if by (@cat3 $2 "." (.0 $1)) $2)) (g (fold at (ok (+ S Gen) (.0 st)) @field_writer fs base)?)
+        (first (if by (@text_literal (@cat4 "," (@json_quote $3) ":" (@json_quote (.1 $1)))) "\"\""))
+        (text (fold at first @write_field base $3)))
+    (ok (tup g (if by (@cat7 (.1 st) " ((" (@cat3 $2 "::" (.0 $1)) (fold at "" @name_field) ") " text ")") text))))
+fn message_writer(Gen S Msg)->(+ S Gen):
+  (let ((st (fold (.1 $2) (ok (+ S (* Gen S)) (tup $0 "")) @kind_writer $1 (.0 $2))?))
+    (ok (@add_made (.0 st) (str_concat "__msg.write." $1)
+      (@cat7 "fn __msg.write." $1 "(" $1 ")->S:(@__json.braces " (if (== (.0 $2) "") (.1 st) (@cat3 "(match $0" (.1 st) ")")) ")"))))
+
+; the names in the form $1
+fn names_in_form([S] I [FNode] I)->[S] ~ (if (> $3 0) $3 0):
+  (if (<= $3 0) $0 (let ((nd (@fa_get $2 $1)) (w (.1 nd)))
+    (if (== (.0 nd) 0) (list_push $0 (if (@str_starts_with w "O<") (@s_slice w 2 (ssub (str_len w) 1)) w)) (@names_in_forms $0 (.3 nd) 0 $2 (- $3 1)))))
+fn names_in_forms([S] [I] I [FNode] I)->[S] ~ (if (> $4 0) $4 0):
+  (if (| (<= $4 0) (>= $2 (list_len $1))) $0 (@names_in_forms (@names_in_form $0 (get_or $1 $2 0) $3 (- $4 1)) $1 (+ $2 1) $3 (- $4 1)))
+fn kind_names([S] Kind [FNode])->[S]:(fold (.2 $1) $0 @names_of_field $2)
+fn names_of_field([S] Field [FNode])->[S]:(@names_in_form $0 (.1 $1) $2 1000)
+; whether the type $3 is reached from those in $1; $2: those that have been looked at
+fn reaches(Gen [S] {S B} S I)->B ~ (if (> $4 0) $4 0):
+  (if (| (<= $4 0) (== (list_len $1) 0)) false
+    (let ((w (get_or $1 0 "")) (rest (fold (range 1 (- (list_len $1) 1)) (list S) @keep_name $1)))
+      (if (== w $3) true
+        (if (get_or $2 w false) (@reaches $0 rest $2 $3 (- $4 1))
+          (@reaches $0 (match (map_get (.1 $0) w) ((_) (match (map_get (.2 $0) w) ((_) rest) ((a) (@names_in_form rest (.0 a) (.0 $0) 1000)))) ((m) (fold (.1 m) rest @kind_names (.0 $0))))
+            (map_put $2 w true) $3 (- $4 1))))))
+fn keep_name([S] I [S])->[S]:(list_push $0 (get_or $2 $1 ""))
+fn check_message((+ S U) S Gen)->(+ S U):
+  (let ((_ $0?) (m (get_or (.1 $2) $1 (@no_message))))
+    (if (@reaches $2 (fold (.1 m) (list S) @kind_names (.0 $2)) (map_new S B) $1 100000)
+      (err (@message_err (.2 m) (@cat3 "the message '" $1 "' contains itself: a message has a fixed depth"))) (ok ())))
+fn no_message()->Msg:(tup "" (list Kind) (tup 1 1 0))
+
+; `type Grant = (* S I)`, `adt Act = Mint(S) | Keys`
+fn message_type(S S Gen)->S:
+  (let ((m (get_or (.1 $2) $1 (@no_message))))
+    (@cat7 $0 (if (== (.0 m) "") " type " " adt ") $1 " =" (fold (.1 m) "" @kind_type (.0 $2)) "" ""))
+fn kind_type(S Kind [FNode])->S:
+  (let ((ts (fold (.2 $1) "" @add_type $2)))
+    (if (== (.0 $1) "") (@cat3 " (*" ts ")") (@cat5 $0 (if (== $0 "") " " " | ") (.0 $1) (if (== ts "") "" (@cat3 "(" (@s_slice ts 1 (str_len ts)) ")")) "")))
+fn add_type(S Field [FNode])->S:(@cat3 $0 " " (@type_text $2 (.1 $1) 1000))
+; makes what is still to do, and what that needs
+fn make_messages(Gen I I)->(+ S Gen) ~ (if (> $2 0) $2 0):
+  (if (| (<= $2 0) (>= $1 (list_len (.5 $0)))) (ok $0)
+    (let ((w (get_or (.5 $0) $1 "")) (name (@s_slice w 1 (str_len w))) (m (get_or (.1 $0) name (@no_message))))
+      (@make_messages (if (@str_starts_with w "<") (@message_reader $0 name m) (@message_writer $0 name m))? (+ $1 1) (- $2 1))))
+fn add_top(Gen S)->Gen:(if (@str_starts_with $1 "<") (@top_reader $0 (@s_slice $1 1 (str_len $1))) $0)
+; the function $1 of the two lists in `JSON_TEXT`, if a word of the tokens names it
+fn add_json_fn((+ S (* [Tok] {S B})) I [S])->(+ S (* [Tok] {S B})):
+  (let ((st $0?))
+    (if (! (get_or (.1 st) (str_concat "@" (get_or $2 (+ $1 $1) "")) false)) (ok st)
+      (let ((toks (@lex_compact (get_or $2 (+ (+ $1 $1) 1) ""))?)) (ok (tup (fold toks (.0 st) @add_tok) (fold toks (.1 st) @add_tok_word))))))
+fn add_tok_word({S B} Tok)->{S B}:(map_put $0 (.1 $1) true)
+fn with_messages([Tok] I)->(+ S [Tok]):
+  (let ((at (range $1 (ssub (list_len $0) $1))))
+    (if (! (fold $0 false @is_word_tok "message")) (ok $0)
+      (let ((none_yet (tup (list FNode) (map_new S Msg) (map_new S (* I S)) (map_new S B) (list S) (list S)))
+            (st (fold at (ok (+ S (* [Tok] I Gen)) (tup (list Tok) $1 none_yet)) @take_message $0)?) (own (.0 st)) (names (map_keys (.1 (.2 st)))))
+        (if (== (list_len names) 0) (ok $0)
+          (let ((g (fold at (ok (+ S Gen) (.2 st)) @take_alias $0)?)
+                (_ (fold names (ok (+ S U) ()) @check_message g)?)
+                (used (fold at g @take_use $0))
+                (made (@make_messages used 0 1000000)?)
+                (all (fold (.5 used) made @add_top))
+                (toks (@lex_compact (@cat3 (fold names "" @message_type all) "\n" (@join_strs (.4 all) 0 "\n" "")))?)
+                (rest (@json_fns))
+                (full (fold (range 0 (/ (list_len rest) 2)) (ok (+ S (* [Tok] {S B})) (tup toks (fold toks (map_new S B) @add_tok_word))) @add_json_fn rest)?)
+                (sp (.2 (get_or (.1 (.2 st)) (get_or names 0 "") (@no_message))))
+                (head (fold (range 0 $1) (list Tok) @copy_tok $0)))
+            (ok (fold own (fold (map (.0 full) @tok_at_span sp) head @add_tok) @add_tok)))))))
+; The functions that the made ones call, each behind its name: who calls stands before who is called.
+fn json_fns()->[S]:
+  (list S
+    "__json.braces" "fn __json.braces(S)->S:(str_concat \"{\" (str_concat (@__json.part $0 1 (str_len $0)) \"}\"))"
+    "__json.members" "fn __json.members(Y I I [S])->(+ S [(* I I)]): (let ((at (@__json.open $0 $1 $2 123 125 \": expected an object\")?)) (if (< at 0) (ok (map $3 @__json.absent)) (loop (j at (bytes_len $0)) ((got (map $3 @__json.absent))) (let ((m (@__json.member $0 j $2)?) (k (@__json.place $3 (.0 m)))) (if (< k 0) (err (@__json.under (.0 m) \": unknown\")) (if (>= (.0 (get_or got k (tup 0 0))) 0) (err (@__json.under (.0 m) \": given twice\")) (let ((now (match (list_set got k (tup (.1 m) (.2 m))) ((_) got) ((n) n)))) (if (< (.3 m) 0) (ok now) (if (> (.3 m) j) (next_at (.3 m) now) (err \": expected an object\"))))))) (err \": expected an object\"))))"
+    "__json.items" "fn __json.items(Y I I)->(+ S [(* I I)]): (let ((at (@__json.open $0 $1 $2 91 93 \": expected a list\")?)) (if (< at 0) (ok (list (* I I))) (loop (j at (bytes_len $0)) ((got (list (* I I)))) (let ((to (@__json.end $0 j)) (now (list_push got (tup j to))) (more (@__json.next $0 to $2 93))) (if (== more -1) (ok now) (if (> more j) (next_at more now) (err \": expected ',' or ']' behind an item\")))) (err \": expected a list\"))))"
+    "__json.int" "fn __json.int(Y I I I I)->(+ S I) ! (match $ret ((_) true) ((v) (& (>= v $3) (<= v $4)))): (let ((minus (== (@__json.at $0 $1) 45)) (from (if minus (sadd $1 1) $1)) (n (if (| (< from 0) (& (== (@__json.at $0 from) 48) (!= (sadd from 1) $2))) (none O<I>) (@__json.digits $0 from $2)))) (match n ((none) (@__json.no_int $3 $4)) ((some m) (match (if minus (some O<I> m) (exact (neg m))) ((none) (@__json.no_int $3 $4)) ((some v) (if (& (>= v $3) (<= v $4)) (ok v) (@__json.no_int $3 $4)))))))"
+    "__json.bool" "fn __json.bool(Y I I)->(+ S B):(if (@__json.is $0 $1 $2 b\"74727565\") (ok true) (if (@__json.is $0 $1 $2 b\"66616c7365\") (ok false) (err \": expected true or false\")))"
+    "__json.tag" "fn __json.tag(Y I I S)->(+ S S): (let ((at (@__json.open $0 $1 $2 123 125 \": expected an object\")?)) (if (< at 0) (err (@__json.under $3 \": missing\")) (loop (j at (bytes_len $0)) (let ((m (@__json.member $0 j $2)?)) (if (== (.0 m) $3) (match (@__json.text $0 (.1 m) (.2 m) 0 4611686018427387903) ((e) (err (@__json.under $3 e))) ((t) (ok t))) (if (> (.3 m) j) (next_at (.3 m)) (err (@__json.under $3 \": missing\"))))) (err \": expected an object\"))))"
+    "__json.whole" "fn __json.whole(Y)->(+ S (* I I)) ! (match $ret ((_) true) ((v) (& (>= (.0 v) 0) (<= (.0 v) (.1 v))))): (let ((from (@__json.gap $0 0)) (to (@__json.end $0 from))) (if (== (@__json.gap $0 to) (bytes_len $0)) (ok (tup from to)) (err \"expected one value, and there is more behind it\")))"
+    "__json.said" "fn __json.said(S)->S:(match (str_slice $0 0 2) ((_) $0) ((s) (if (== s \": \") (match (str_slice $0 2 (str_len $0)) ((_) $0) ((t) t)) $0)))"
+    "__json.quote" "fn __json.quote(S)->S: (let ((b (str_to_bytes $0))) (loop (c b i) ((out \"\\\"\") (from 0)) (if (& (>= c 32) (& (!= c 34) (!= c 92))) (next out from) (next (str_concat out (str_concat (@__json.part $0 from i) (@__json.escaped c))) (+ i 1))) (str_concat out (str_concat (@__json.part $0 from (bytes_len b)) \"\\\"\"))))"
+    "__json.member" "fn __json.member(Y I I)->(+ S (* S I I I)): (let ((name (@__json.string $0 $1)?) (colon (@__json.gap $0 (.1 name)))) (if (!= (@__json.at $0 colon) 58) (err \": expected ':' behind a name\") (if (>= colon (bytes_len $0)) (err \": expected ':' behind a name\") (let ((from (@__json.gap $0 (+ colon 1))) (to (@__json.end $0 from)) (more (@__json.next $0 to $2 125))) (if (< more -1) (err (@__json.under (.0 name) \": expected ',' or '}' behind it\")) (ok (tup (.0 name) from to more)))))))"
+    "__json.open" "fn __json.open(Y I I I I S)->(+ S I): (if (| (< $1 0) (!= (@__json.at $0 $1) $3)) (err $5) (if (>= $1 (bytes_len $0)) (err $5) (let ((at (@__json.gap $0 (+ $1 1)))) (if (!= (@__json.at $0 at) $4) (ok at) (if (== (+ at 1) $2) (ok -1) (err $5))))))"
+    "__json.absent" "fn __json.absent(S)->(* I I):(tup -1 -1)"
+    "__json.place" "fn __json.place([S] S)->I:(loop (x $0 i) (if (== x $1) i (next)) -1)"
+    "__json.digits" "fn __json.digits(Y I I)->O<I>: (if (| (< $1 0) (>= $1 $2)) none (loop (j $1 $2) ((n 0)) (let ((c (@__json.at $0 j))) (if (| (< c 48) (> c 57)) none (next (exact (- (* n 10) (- c 48)))?))) (some n)))"
+    "__json.no_int" "fn __json.no_int(I I)->(+ S I) ! (match $ret ((_) true) ((_) false)): (err (if (& (== $0 -9223372036854775808) (== $1 9223372036854775807)) \": expected a whole number\" (str_concat \": expected a whole number from \" (str_concat (i64_to_str $0) (str_concat \" to \" (i64_to_str $1))))))"
+    "__json.text" "fn __json.text(Y I I I I)->(+ S S): (let ((t (@__json.string $0 $1)?) (n (str_len (.0 t)))) (if (!= (.1 t) $2) (err \": expected a text\") (if (& (>= n $3) (<= n $4)) (ok (.0 t)) (err (str_concat \": expected a text of \" (str_concat (i64_to_str $3) (str_concat \" to \" (str_concat (i64_to_str $4) \" bytes\"))))))))"
+    "__json.is" "fn __json.is(Y I I Y)->B:(== (@__json.cut $0 $1 $2) $3)"
+    "__json.escaped" "fn __json.escaped(I)->S: (case $0 (34 \"\\\\\\\"\") (92 \"\\\\\\\\\") (10 \"\\\\n\") (13 \"\\\\r\") (9 \"\\\\t\") (_ (str_concat \"\\\\u00\" (str_concat (i64_to_str (band (>> $0 4) 1)) (@__json.part \"0123456789abcdef\" (band $0 15) (+ (band $0 15) 1))))))"
+    "__json.string" "fn __json.string(Y I)->(+ S (* S I)) ! (match $ret ((_) true) ((v) (& (> (.1 v) (if (< $1 0) 0 $1)) (<= (.1 v) (bytes_len $0))))): (if (!= (@__json.at $0 $1) 34) (err \": expected a text\") (if (| (< $1 0) (>= $1 (bytes_len $0))) (err \": expected a text\") (loop (j (+ $1 1) (bytes_len $0)) ((out b\"\") (from (+ $1 1))) (let ((c (@__json.at $0 j))) (if (== c 34) (match (bytes_to_str (if (== (bytes_len out) 0) (@__json.cut $0 from j) (bytes_concat out (@__json.cut $0 from j)))) ((_) (err \": not in UTF-8\")) ((s) (ok (tup s (+ j 1))))) (if (< c 32) (err \": a control character in a text\") (if (!= c 92) (next out from) (let ((e (@__json.escape $0 j))) (if (== (.1 e) 0) (err \": an escape that JSON doesn't have\") (next_at (+ j (.1 e)) (bytes_concat out (bytes_concat (@__json.cut $0 from j) (.0 e))) (+ j (.1 e))))))))) (err \": a text without an end\"))))"
+    "__json.end" "fn __json.end(Y I)->I ? (& (>= $1 0) (<= $1 (bytes_len $0))) ! (& (>= $ret $1) (<= $ret (bytes_len $0))): (loop (j $1 (bytes_len $0)) ((depth 0) (in false)) (let ((c (@__json.at $0 j))) (if in (if (== c 92) (next_at (+ j 2) depth true) (if (!= c 34) (next depth true) (if (== depth 0) (+ j 1) (next depth false)))) (case c (34 (next depth true)) ((91 123) (next (sadd depth 1) false)) ((93 125) (if (<= depth 0) j (if (== depth 1) (+ j 1) (next (ssub depth 1) false)))) ((44 32 9 10 13) (if (<= depth 0) j (next depth false))) (_ (next depth false))))) (bytes_len $0))"
+    "__json.next" "fn __json.next(Y I I I)->I ? (& (>= $1 0) (<= $1 (bytes_len $0))) ! (>= $ret -2): (let ((at (@__json.gap $0 $1)) (c (@__json.at $0 at))) (if (>= at (bytes_len $0)) -2 (if (== c 44) (@__json.gap $0 (+ at 1)) (if (& (== c $3) (== (+ at 1) $2)) -1 -2))))"
+    "__json.under" "fn __json.under(S S)->S:(str_concat $0 (if (== (str_slice $1 0 1) (some O<S> \":\")) $1 (str_concat \".\" $1)))"
+    "__json.part" "fn __json.part(S I I)->S:(match (str_slice $0 $1 $2) ((_) \"\") ((s) s))"
+    "__json.gap" "fn __json.gap(Y I)->I ? (& (>= $1 0) (<= $1 (bytes_len $0))) ! (& (>= $ret $1) (<= $ret (bytes_len $0))): (loop (j $1 (bytes_len $0)) (if (case (@__json.at $0 j) ((32 9 10 13) true) (_ false)) (next) j) (bytes_len $0))"
+    "__json.cut" "fn __json.cut(Y I I)->Y:(match (bytes_slice $0 $1 $2) ((_) b\"\") ((s) s))"
+    "__json.escape" "fn __json.escape(Y I)->(* Y I) ! (& (>= (.1 $ret) 0) (<= (.1 $ret) 12)): (case (@__json.at $0 (sadd $1 1)) (34 (tup b\"22\" 2)) (92 (tup b\"5c\" 2)) (47 (tup b\"2f\" 2)) (98 (tup b\"08\" 2)) (102 (tup b\"0c\" 2)) (110 (tup b\"0a\" 2)) (114 (tup b\"0d\" 2)) (116 (tup b\"09\" 2)) (117 (@__json.wide (@__json.hex4 $0 (sadd $1 2)) (if (& (== (@__json.at $0 (sadd $1 6)) 92) (== (@__json.at $0 (sadd $1 7)) 117)) (@__json.hex4 $0 (sadd $1 8)) -1))) (_ (tup b\"\" 0)))"
+    "__json.hex4" "fn __json.hex4(Y I)->I: (let ((a (@__json.digit (@__json.at $0 $1))) (b (@__json.digit (@__json.at $0 (sadd $1 1)))) (c (@__json.digit (@__json.at $0 (sadd $1 2)))) (d (@__json.digit (@__json.at $0 (sadd $1 3))))) (if (< (bor (bor a b) (bor c d)) 0) -1 (bor (bor (<< a 12) (<< b 8)) (bor (<< c 4) d))))"
+    "__json.wide" "fn __json.wide(I I)->(* Y I) ! (& (>= (.1 $ret) 0) (<= (.1 $ret) 12)): (if (| (< $0 0) (== (band $0 64512) 56320)) (tup b\"\" 0) (if (!= (band $0 64512) 55296) (tup (@__json.utf8 $0) 6) (if (== (band $1 -1024) 56320) (tup (@__json.utf8 (w+ 65536 (bor (<< (band $0 1023) 10) (band $1 1023)))) 12) (tup b\"\" 0))))"
+    "__json.at" "fn __json.at(Y I)->I ! (if (< $ret 0) (== $ret -1) (& (<= $ret 255) (& (>= $1 0) (< $1 (bytes_len $0))))):(match (byte_at $0 $1) ((_) -1) ((b) b))"
+    "__json.digit" "fn __json.digit(I)->I:(if (& (>= $0 48) (<= $0 57)) (w- $0 48) (if (& (>= $0 97) (<= $0 102)) (w- $0 87) (if (& (>= $0 65) (<= $0 70)) (w- $0 55) -1)))"
+    "__json.utf8" "fn __json.utf8(I)->Y: (if (< $0 128) (u8_list_to_bytes (list I $0)) (if (< $0 2048) (u8_list_to_bytes (list I (bor 192 (>> $0 6)) (bor 128 (band $0 63)))) (if (< $0 65536) (u8_list_to_bytes (list I (bor 224 (>> $0 12)) (bor 128 (band (>> $0 6) 63)) (bor 128 (band $0 63)))) (u8_list_to_bytes (list I (bor 240 (>> $0 18)) (bor 128 (band (>> $0 12) 63)) (bor 128 (band (>> $0 6) 63)) (bor 128 (band $0 63)))))))")
 
 ; Stores the recursive types. A type that nothing uses is written out once as well, so that a mistake in it is named.
 fn check_declared(TPool TEnv)->(+ S (* TPool TEnv)):

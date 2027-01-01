@@ -78,6 +78,7 @@ On Apple silicon, `make start && make rebuild` builds `target/cli/baifai` from s
 | `type Name = T` | Another name for a type. |
 | `type Name = I 0..99` | A number with limits (see "Exact numbers"). |
 | `sealed Name = T by f` | A type whose values only `@f` makes. |
+| `message Name (field T) ...` | A JSON record (see "Messages"). |
 | `packed Name(field u8 flag B)` | Bit fields of one word, from the lowest bit up. |
 | `bitstruct Name((field lo width) ...)` | Bit fields at places you choose. |
 | `test name:body` | Test without parameters. |
@@ -155,7 +156,7 @@ fn go(S I)->S:(match (@port $1) ((_) "no port") ((p) (@host $0 p)))
 
 `(@host $0 $1)` in `go` is refused (`E_SEALED`), and so is a list, an option or a variant with such a number in it. `by (f g)` names several makers, functions of the same module without type parameters. In them a plain value becomes sealed where the result says so, everywhere else a `Port` can only be passed on. Everybody reads it as the `I` that it is, but `(sadd p 1)` is an `I` again. Two sealed types with the same inside are two types, as for metres and seconds. The program is the same as with `type`: nothing is checked while it runs, and a value from outside, as in `run --call`, is taken as it is. `!use` brings the type along with the functions that name it: don't declare it again. Change such a module in its source: a patch and a printed module no longer say what is sealed.
 
-## Exact numbers: overflow as a value, and ranges
+## Exact numbers: overflow and ranges
 
 `sadd` and `smul` give a wrong number without a word once the right one doesn't fit, and the gate takes them: such a program is proven and wrong. `(exact E)` gives `(some n)` if every step of E fits in an `I`, and `none` if one doesn't or divides by zero. `(exact E ERR)` gives `(ok n)` or `(err ERR)` instead, so `?` passes it on:
 
@@ -178,6 +179,7 @@ test t:(do
   (assert (== (exact (neg (- 0 5))) (some O<I> 5)))
   (assert (== (mul_shr 6144 8192 12) (mul_shr_q12 6144 8192)))
   (assert (== (sadd 9223372036854775807 1) 9223372036854775807))
+  (assert (== (w- 1 (w* 2 3)) -5))
   (assert (== (@read 4) (some O<I> 12)))
   (assert (== (@read -1) (none O<I>))))
 ```
@@ -185,6 +187,37 @@ test t:(do
 - Inside E, `+ - * / %` and `neg` are exact, also nested. Anything else in it is an ordinary value, an `I` or an `O<I>`: with `none` the whole is `none`. Each step has to fit: `(exact (- (* a b) c))` is `none` if `(* a b)` doesn't fit, even where the difference would. ERR is only computed when it is needed. The gate never asks for a precondition.
 - `type Place = I LO..HI` is an `I` with a promise: a function requires it of each `Place` among its parameters, also in a tuple, an option or a variant, and promises it for its result. So `+` on places needs no test, and a caller who may be outside is refused. It is the same program as with the contracts written out. `(@Place.of n)` gives `O<Place>`. Inside a function a number has no range until it is passed on or returned.
 - No contract can speak about each element, so a `Place` in a list, a map or a type that contains itself is refused (`E_RANGE`): store an `I` and use `@Place.of` on what you take out. `sealed Port = I 1..65535 by port` has both, a range and a maker.
+
+## Messages: JSON from outside
+
+A `message` says once what a JSON text has to be. `(decode Grant x)` takes an `S` or `Bytes` and gives `R<S,Grant>`; `(encode Grant v)` gives the text. A member that isn't declared, that stands twice, that is missing, or that has another type or size is an error, and the error names it. So nothing that a caller wrote is ever skipped:
+
+```bfc
+!bf2 messages
+message Grant (who S 1..64) (path S) (until O<I>) (mode ("read" "write") = "read")
+message Act by op (Mint "mint" (grant Grant) (uses I 1..100)) (Keys "keys") (Drop (ids [I] 1..8))
+
+fn who(Bytes)->S:(match (decode Grant $0) ((e) (str_concat "refused: " e)) ((g) (.0 g)))
+fn act(S)->R<S,I>:
+  (match (decode Act $0)?
+    ((Mint grant uses) (ok uses))
+    ((Keys) (ok 0))
+    ((Drop ids) (ok (list_len ids))))
+
+test t:(do
+  (assert (== (@who (str_to_bytes "{\"who\":\"ann\",\"path\":\"/a\"}")) "ann"))
+  (assert (== (@who (str_to_bytes "{\"who\":\"ann\",\"path\":\"/a\",\"prefix\":1}")) "refused: prefix: unknown"))
+  (assert (== (@act "{\"op\":\"Drop\",\"ids\":[4,5]}") (ok R<S,I> 2)))
+  (assert (== (@act "{\"op\":\"keys\",\"uses\":1}") (err R<S,I> "uses: unknown")))
+  (assert (== (@act "{\"op\":\"Drop\",\"ids\":[4,5.5]}") (err R<S,I> "ids.1: expected a whole number")))
+  (assert (== (encode Grant (tup "ann" "/a" (none O<I>) "read")) "{\"who\":\"ann\",\"path\":\"/a\",\"mode\":\"read\"}")))
+```
+
+- A field is `(NAME TYPE)`, `(NAME TYPE LO..HI)` or either of them with `= VALUE` at the end, which is used where the member is missing. Put a name that is no word in quotes: `("content-type" S)`. Types are `S`, `I`, `B`, `O<T>`, `[T]`, `{S T}`, words such as `("low" "high")`, which are an `S`, other messages, and names that `type` gives to these. Limits count the bytes of a text and the items of a list.
+- A member of type `O<T>` may be missing or `null`. Everywhere else `null` is an error. Numbers are whole: `1.0` and `1e3` are errors.
+- `message Grant ...` declares `type Grant`, a tuple of the fields in their order. `message Act by op ...` declares `adt Act`: the member `op` says which kind it is, by the word behind its name or the name itself, and each kind has only its own fields.
+- A field of a type with a range, `(n Place)`, keeps its promise: `(@after (.0 m) 8)` needs no test. `encode` doesn't check limits.
+- The readers are ordinary functions made from the declaration. The strict gate proves that they end and don't trap on any bytes.
 
 ## Expressions
 
@@ -398,7 +431,7 @@ The choice matters:
 | Operators | On overflow | Use when |
 |---|---|---|
 | `(exact (- (* a d) (* b c)))` | gives `none`, else `(some n)` | a wrong number is a wrong answer |
-| `sadd` `ssub` `smul` | stay at the largest or smallest value, silently | that value is right there, or never reached |
+| `sadd` `ssub` `smul` | stay at the largest or smallest value, silently | that is right, or never reached |
 | `+` `-` `*` `/` `%`, `(neg x)` or `(- x)` | stop the program (a trap) | the values are known to be small and you prove it |
 | `w+` `w-` `w*` | wrap around | hashes, checksums, bit tricks |
 
@@ -420,8 +453,6 @@ test numbers:(do
   (assert (== (@mean (list I 1 2 6)) 3))
   (assert (== (@mean (list_new I)) 0))
   (assert (== (w+ 9223372036854775807 1) -9223372036854775808))
-  (assert (!= (>> -7 1) (/ -7 2)))
-  (assert (== (w- 1 (w* 2 3)) -5))
   (assert (== (@middle_percent 40 500) 70)))
 ```
 
@@ -731,6 +762,7 @@ test large:(do
 | `E_RESERVED_NAME` | Avoid `true`, `none`, `$0`, numbers, function `self`, operator variants and types `I`, `str`, `P [T]`. Use `@` only on calls. Put success second for `Ok`, `?`, `try`, `ok`, `err`, `some`, `none` or match explicitly by variant. |
 | `E_MATCH_CTOR` | a pattern that names no variant of this value, one with only names for the payload where the type has names for its variants (write `((Circle r) ...)`), `error` in the arm for `ok`, or a variant that has different places in two types |
 | `E_TYPE_FIELD_UNKNOWN` | in prefix form: a field that the record doesn't have, or a value whose type isn't known at this place |
+| `E_MESSAGE` | a `message` with a field, a type or limits that it can't have, or `decode` of a name that is no message. See "Messages" |
 | `E_RANGE` | a type with a range in a list, a map or a type that contains itself: store an `I` there. See "Exact numbers" |
 | `E_SEALED` | a value of a `sealed` type that none of its makers gave: call the maker that the message names, or pass on what it gave. See "Sealed types". |
 | `E_DUPLICATE` | one name for two functions, tests or types; in a patch, a name given twice or a block changed twice |
