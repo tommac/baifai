@@ -57,7 +57,7 @@ def expression(fields, calls, b, op, xs):
         # No candidate text interpolated as program syntax.
         return json.dumps(xs[0]) if xs[0] in {
             "pre", "dec", "body", "post", "entry", "E_PRECONDITION", "E_POSTCONDITION",
-            "E_RESOURCE", "E_DEC_NEGATIVE", "E_DEC_NOT_DECREASING"} else '""'
+            "E_RESOURCE", "E_INTERNAL", "E_DEC_NEGATIVE", "E_DEC_NOT_DECREASING"} else '""'
     if op == "call":
         name = xs[0]
         if name in DETAILS:
@@ -79,12 +79,12 @@ def expression(fields, calls, b, op, xs):
         return "size " + a(0)
     if op == "list_of":
         require(len(xs) == 1, "nonempty invocation list")
-        return "([] : " + {3: "Blocks", 30: "List Nat", 27: "List Nat", "i64": "Args"}[xs[0]] + ")"
+        return "([] : " + {3: "Blocks", 30: "List Nat", 27: "List Nat", 214: "List Saved", "i64": "Args"}[xs[0]] + ")"
     if op == "tup":
         return "(" + ", ".join(map(lambda x: atom(x, b), xs)) + ")"
     if op == "inj":
         tag, typ, _ = xs
-        kind = {78: "Measure", 187: "Reply", 206: "Rank"}[typ]
+        kind = {78: "Measure", 187: "Reply", 206: "Rank", 202: "Retry", 209: "BodyReply", 213: "Rank"}[typ]
         return f"(Sum.{['inl','inr'][tag]} {a(2)} : {kind})"
     if op == "str_concat":
         return '""'

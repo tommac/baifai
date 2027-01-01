@@ -8,6 +8,7 @@ import sys
 import tempfile
 from copy import deepcopy
 
+import tail_chain
 import vm_invocation as old
 from guarantee_loaded import VERSION, digest, require, same
 from vm_registers import COMPILER
@@ -132,12 +133,14 @@ def check(fs, root):
         require(run.returncode == 1 and error and start <= int(error[1]) < stop
                 and "Tactic `rfl` failed" in error[2], (name, thm, run.stdout[:520]))
     require(digest(f) == original, "tail equations changed during check")
-    return dict(kernel_sha256=original, axioms=dict(rows),
+    chain = tail_chain.check(fs, root, original, CLAIMS)
+    return dict(kernel_sha256=original, axioms=dict(rows), chain=chain,
                 rejected=len(mutations) + len(changes) + len(substitutions))
 
 
 def test(cli, compiler, source):
-    paths = [cli, compiler, source, Path(__file__), PROOF, old.SPEC, Path(old.__file__)]
+    paths = [cli, compiler, source, Path(__file__), PROOF, old.SPEC, Path(old.__file__),
+             Path(tail_chain.__file__), tail_chain.TEMPLATE, tail_chain.CLOCK]
     pins = list(map(digest, paths))
     require(pins[1:3] == [COMPILER, SOURCE], "wrong tail-call source or compiler")
     with tempfile.TemporaryDirectory() as tmp:

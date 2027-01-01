@@ -76,3 +76,32 @@ The 2.3.1 invocation, control and contract graphs cannot be credited to
 2.3.2. The new call loop, suspended register files, deferred charges, depth,
 failure replay and traces need their own complete simulation. Neither edition
 has a proof covering every instruction, recursive call, effect or backend.
+
+### Tail-call progress and failure replay
+
+The [signed clock](../../tests/tail_clock.lean) accounts for the separate
+step and contract limits, including scaling, clamping and the four extra
+ticks in the loop measure. With unchanged limits and both counters in
+bounds, a positive charge that fits decreases the measure without wrapping.
+
+The [chain test](../../tests/tail_chain.py) runs under `make vm-tail-post`.
+Its [Lean model](../../tests/tail_chain.lean) checks depth and fuel
+refusals, and the choice between returning a result and replaying from
+the initial state. A second request for replay returns the internal error.
+For any finite sequence of turns with the checked decrease and a final
+stack whose length is representable, completion charges the tail debt and
+resumes the saved callers in reverse order. A stalled measure cannot
+supply a successful projected path.
+
+The turn function, storage, traces, the control-flow projection and the
+meaning of the charged operations remain assumptions. These lemmas do
+not establish that every actual turn advances a counter, that replay
+reproduces every effect, or that every loaded program meets its contract.
+
+The new entry projection checks all 40 blocks of `vm_invoke_body`.
+Both a completed body and a suspended transfer must have passed the
+entry checks selected by the caller. If a recursive variant and a prior
+measure were supplied, the current measure must be nonnegative and
+strictly smaller. Correct selection of the ancestor, justification of
+the precondition bypass flag and execution of the nested region are
+separate obligations.
