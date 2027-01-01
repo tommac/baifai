@@ -1,6 +1,6 @@
 # What the language is asked for
 
-<!-- `make demands` writes this file. Change evolution/demands, not this. -->
+<!-- `make demands` writes this file. Change evolution/demands, not this. After a merge conflict in here, run it again. -->
 
 Each demand stands here once. Its state is what its small programs did when this list was made, and the demand with the most evidence comes first: **the top of the first table is what to build next.** Every row of the [record](ITERATIONS.md) and its [ledger](ledger) belongs to one demand. Rows that ask nothing of the language belong to `demands/none.txt`.
 
