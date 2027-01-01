@@ -33,7 +33,10 @@ Each fault is first stored as a control that fails, then repaired.
 - [x] **0.1 No verdict from outside the run.** A program called `z3` on the path, a stored check or a stored proof could make the command certify a wrong program. A solver may now propose a failing input and never decides, and no command reads or writes such stores.
 - [x] **0.2 No confirmed edit gets lost.** Two processes that wrote the same module overwrote each other, and both were told yes. Each now locks a file of its own beside the module, reads the module again, compares, writes and lets go. This holds for `commit`, `patch`, `verify --write-certs`, and `save` and `fork` in `serve`. 20 processes that mix them, with 5 edits each in 10 rounds, leave 1,000 of 1,000 edits.
 - [x] **0.3 A permission covers the act itself.** `--guard net=@may` proved that a function asked, not that it then did what it asked about. Until permissions are data (3.4), the operator names the one function in which the effect may stand, by its content id. Native programs get only what was granted when they were built.
-- [x] **0.4 No wrong answer without a word.** Numbers above 64 bits, Python that means something else in the short form, faulty strict programs that pass in silence, native programs that print raw memory, contracts lost on the way to WebAssembly, an old output file after a refused build, and deep nesting: each is now right, or a clear refusal, in the same words by both commands, and `526` written-down sessions hold it (`make silent-check`). The short form's cases stand in `bench/complex/short/tests`.
+- [ ] **0.4 No wrong answer without a word.** Numbers above 64 bits, Python that means something else in the short form, faulty strict programs that pass in silence, native programs that print raw memory, contracts lost on the way to WebAssembly, an old output file after a refused build, and deep nesting: each must be right, or a clear refusal, in the same words by both commands, and `526` written-down sessions hold it (`make silent-check`). The short form's cases stand in `bench/complex/short/tests`.
+
+  Reopened December 31. The public 2.3.0 is affected: `? True == False` passes in an ordinary run, and `check` accepts wrong assertions about aliases, defaults, generator order, chained comparisons, `is`, and which failure comes first. Under an operator's pin it also reports the approved tests as passed when a tested name has been given other code ([details](evolution/ledger/2026-12-31-names-keep-tested-code.md)). Until a release holds the repairs, a passed test of 2.3.0 in the short form and a pinned edit of 2.3.0 need a second look. A passing recorded session is insufficient evidence for those cases. Run the paired short checks ([order](tests/short_order.py), [once](tests/short_once.py)) via the standalone suite, and the [caller test](tests/guarantee_callers.py) under `make guarantees`, and retain the [failed attempts](evolution/ledger/2026-12-31-consumer-order.md). Close only after the affected revisions pass the full local and hosted gates and a clean release repeats the controls. A lowering refusal earns no typed completion. Extend the [source tracking controls](evolution/ledger/2026-12-31-alias-completeness.md) through removals, copies, search bounds and writes via another name. Also compare the typed display and the message matched by the assertion.
+
 - [x] **0.5 A release with all of this.** Release 2.2.0 (`f703ab5`) has 0.1 to 0.4. The library's proofs ran again with both commands, the one written in BAIFAI and the one in Rust: `1,105` programs, `1,000` of them proven, and the `8,954` generated ones, all proven. All program ids stay the same: the downloads of 2.0.1, 2.1.0 and 2.2.0 for Macs with Apple silicon give the ids that the library's commit `cfab56e` records.
 
 ## Phase 1: a gate, and four cheap tests
@@ -114,7 +117,7 @@ Use the regression programs in [tests](tests/) for development. Preserve indepen
 
 ### Operating system and tools
 
-Keep the phase hold below. Each product starts with its own measured need, a control that fails on the old bytes and an independent judge. Keep rejected attempts. Never transfer a proof across runtime boundaries merely because the source is shared.
+Keep the [hold below](#what-waits) and its one exception. Each product starts with its own measured need, a control that fails on the old bytes and an independent judge. Keep rejected attempts. Never transfer a proof across runtime boundaries merely because the source is shared.
 
 | Owner | Evidence to collect before the next change | Next qualifying result |
 |---|---|---|
@@ -127,7 +130,7 @@ Keep the phase hold below. Each product starts with its own measured need, a con
 
 ### Dependencies between Adamant and BAIFAI
 
-Use [separate language and OS decisions](docs/EVOLUTION.md#adamant-and-the-language). The phase hold below applies. Use prior operating systems, including Plan 9, as sources of experiments. Linux compatibility and human readability carry zero weight. Keep the path to a self-hosted build open.
+Use [separate language and OS decisions](docs/EVOLUTION.md#adamant-and-the-language). The [hold below](#what-waits) applies to everything but the assigned A2 work that it names. Use prior operating systems, including Plan 9, as sources of experiments. Linux compatibility and human readability carry zero weight. Keep the path to a self-hosted build open.
 
 | Dependency | Evidence that would justify adoption |
 |---|---|
@@ -147,8 +150,10 @@ Use [separate language and OS decisions](docs/EVOLUTION.md#adamant-and-the-langu
 
 Work to make BAIFAI known may start once 2.3 passes. Publication and outreach still need separate approval.
 
+The assigned Adamant A2 work goes on now, in its own workstream: durable task identity, authority, conserved budgets, orders with receipts, private trials and their adoption, handoff, and recovery after a restart. The OS and the language may record new needs at any time. A language change that A2 asks for still takes its place in the phases and passes the gate.
+
 If B says **go**, the following work waits until the second pilot of 3.5 is complete. Otherwise it waits until phase 2 ends.
 
-New features for Adamant, Beacon and Dripstone, more speed for Dripstone, the compiler on Adamant, more backends, shorter spellings, proofs of today's large verifiers, more library programs, and the jobs of the [signed population](docs/EVOLUTION.md) all wait. Repairs go on everywhere, and so does what has a date. Values that are stated instead of computed step by step ([results](bench/complex/RESULTS-derived.md)) stay in Dripstone: on programs that aren't about related data they saved almost nothing more.
+Other new features for Adamant, new features for Beacon and Dripstone, more speed for Dripstone, the compiler on Adamant, more backends, shorter spellings, proofs of today's large verifiers, more library programs, and the jobs of the [signed population](docs/EVOLUTION.md) all wait. Repairs go on everywhere, and so does what has a date. Values that are stated instead of computed step by step ([results](bench/complex/RESULTS-derived.md)) stay in Dripstone: on programs that aren't about related data they saved almost nothing more.
 
 Nobody says "correct" for what the gate accepts, or "cheaper than Python" before an unseen trial shows it.

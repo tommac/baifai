@@ -101,14 +101,14 @@ def replay(guest, compiler):
     def both(node):
         return [("io.out", node), ("fs.write", node)]
 
-    # A rejected draft changed the first remedy and reported overflow for the second.
-    fix = "move some of them into a function with a postcondition"
-    budget = ("f", "path budget", fix)
+    # Both ran out of paths until the prover judged sums of cases. The first never traps. The second traps for the smallest number, and that is what
+    # has to be reported, not that there were too many paths.
     check("preserve-fix", repeated("(sadd (sadd w q) z)"),
-          both("f727252e6992888ab327f7f5dd3d37034f868cfea5b5a128f24ccf409b13ace2"), [budget])
+          both("f727252e6992888ab327f7f5dd3d37034f868cfea5b5a128f24ccf409b13ace2"),
+          artifact="3c4a8e3c6007c4abea228681ab716cf9b4990c05ace0e86f4ec91e54a2106df5")
     denied = "c70ed6f88b30b2f7fc77c9ddc46860340ffc9b744dc152e91b5bfe60034d26e4"
     check("preserve-obligation", repeated("(neg z)"), both(wrong),
-          [budget, ("f", "io.out", denied), ("f", "fs.write", denied)])
+          [("f", "overflow", "use (ssub 0 X) instead of (neg X)"), ("f", "io.out", denied), ("f", "fs.write", denied)])
     check("safe", repeated("z"), both("c3ea3e3b9702d8f24d0fbba32aca819190aa1dbbf528665f8030ec9fcf45fe74"),
           artifact="f64fbdaf43e474a5c79e9dce7732cfed6193770de838505e201a3cc5866b0231")
 
@@ -122,8 +122,7 @@ def replay(guest, compiler):
     if sha(source) != "d20c46cdbc1876fa4714f04b87a4105834e774929047841ae56fec944ff6d886":
         raise AssertionError((seed, sha(source)))
     check(seed, source, errors=[("f2", "E_COUNTEREXAMPLE", "")] * 2 + [
-        ("f12", "E_COUNTEREXAMPLE", ""), ("f13", "E_TOTAL_UNPROVEN", ""),
-        ("f10", "E_TOTAL_UNPROVEN", ""), ("f11", "overflow", "use ssub instead of -")], seconds=60)
+        ("f12", "E_COUNTEREXAMPLE", ""), ("f13", "E_TOTAL_UNPROVEN", ""), ("f11", "overflow", "use ssub instead of -")], seconds=60)
     check("fresh-tags", tag_source({"f1"}), artifact="e8ee85d3101b3d05cc0d64f780108286bf082e9a21d3259a0dc80fc8e937ec75")
     # An unused answer cannot hide a trap. A used tag must retain both outcomes.
     option = '(str_slice "q" 0 (clock_now))'
@@ -147,7 +146,7 @@ def replay(guest, compiler):
     f0 = "adadb0c70dde14d0ab1c76267126a47062f3a5fd84ea05bdd0187a169efc394f"
     f3 = "0301e5ad88d5f9fd64cd228d567abd1f0849ed5dc35a2c333ee62430ad200f86"
     check(seed, source, guards, [("f2", "overflow", "(ssub 0 $7)"), ("f3", "overflow", "(ssub 0 $1)"),
-                                 ("f0", "path budget", fix), ("f0", "fs.write", f0),
+                                 ("f0", "path budget", "move some of them into a function with a postcondition"), ("f0", "fs.write", f0),
                                  ("f0", "io.out", f0), ("f3", "io.out", f3)], seconds=599)
 
 

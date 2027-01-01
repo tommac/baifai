@@ -32,7 +32,6 @@ KNOWN = [(re.compile(a), re.compile(b), c) for a, b, c in (
     (r"patterns work on text here, not on bytes", r"", "patterns over bytes"),
     (r"more than 62 bits|the recursion is too deep|a negative power is no whole number|no whole number comes of inf|: with types ", r"", "with types: the program runs again without them"),
     (r"has no attribute 'replace'", r"copy\.replace", "copy.replace of what can't be replaced"),
-    (r"can't multiply sequence", r"json\.dumps", "an odd indent is noticed also where nothing gets indented"),
     (r"object is not callable", r"\b(map|filter|filterfalse|takewhile|dropwhile|starmap|accumulate|reduce)\(|(sorted|min|max)\(.*key=", "what isn't a function is noticed before there is anything to call it with"),
     (r"'dict' object is not subscriptable|unhashable type: 'slice'", r"\)\[.*:|(del|set)(slice|item)|slice\(", "a map asked for a part"),
     (r"object cannot be interpreted as an integer", r"heapq\.n(small|larg)est\((1\.0|True)", "nsmallest and nlargest ask for a whole number always"),

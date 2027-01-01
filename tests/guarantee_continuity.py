@@ -13,9 +13,11 @@ from guarantees import LOW, block, calls, digest, require
 
 # Fixed test fixture only. The 2.2.0 guest cd204e521761 built this base.
 # Guest 654a7b22dba0 enrolled the approved bytes with an empty transaction.
-# Never derive these expectations from the candidate, its output or a refusal.
+# The digest of policy version 2 was worked out from what the released 2.3.0 shows of these bytes, by a script
+# that gives 2.3.0's own digest for version 1. Never derive these expectations from the candidate, its output or a refusal.
 APPROVED = "c8471954d6b7bce6d591820e27e33be45c71ead9c29fedb83945a437aa610f7f"
-POLICY = "d410859853545e8d56bcb147cab451c280617e108dd76f0f05320930112650e2"
+POLICY = "9e2d8600090e75255ac7aa18dfdcfd30ddb376a91f184aeefdf2e1560d04493c"
+OLD = "d410859853545e8d56bcb147cab451c280617e108dd76f0f05320930112650e2"  # version 1, which bound no names
 SOURCE = """!bf2 guarded
 fn safe(I I I)->I ! (| (!= $1 0) (== $ret $2)):(sdiv_or $0 $1 $2)
 test zero:(assert (== (@safe 9 0 42) 42))
@@ -39,9 +41,9 @@ def exercise(cli, guest, root):
     require(built.returncode == 0 and raw["success"] and raw["cross_checked"]
             and raw["compiler_sha256"] == hashes[1] and raw["sha256"] == digest(base) == APPROVED, raw)
 
-    def commit(name, before, *ops, entry="safe", expected=None, flags=()):
+    def commit(name, before, *ops, entry="safe", expected=None, flags=(), policy=POLICY):
         original, out = digest(before), root / (name + ".bf")
-        pin = ("--require-base", APPROVED) if before == base else ("--require-policy", POLICY)
+        pin = ("--require-base", APPROVED) if before == base else ("--require-policy", policy)
         patch.write_text(json.dumps(dict(operations=ops)))
         proc = run("commit", before, patch, out, "--require-proven", "--edit-entry", entry, *pin, *flags)
         require(digest(before) == original, (name, "input changed"))
@@ -63,7 +65,7 @@ def exercise(cli, guest, root):
                 and scope["gate"] == "require_proven" and scope["edit_entry"] == "safe"
                 and scope["protected_aliases"] == ["keep", "safe"]
                 and scope["pin"] == ("base" if before == base else "policy")
-                and scope["policy"] == dict(version=1, effects=[], tests="all", max_depth=1000, max_steps=100000)
+                and scope["policy"] == dict(version=2, effects=[], tests="all", max_depth=1000, max_steps=100000)
                 and scope["vm_refinement"] == scope["native_refinement"] == "unproven"
                 and {r["name"] for r in reply["tests"] if r["status"] == "passed"} == {"zero", "independent"}
                 and all(r["certificate"]["status"] == "proven" for r in reply["verification"]), (name, reply))
@@ -87,6 +89,8 @@ def exercise(cli, guest, root):
     extended = commit("helper", edited, add(helper))
     require(len(set(outcomes.values())) == 3, outcomes)
     commit("resume", extended)
+    # An approval under version 1 said nothing about names, so it doesn't count as one of version 2.
+    commit("old_version", extended, policy=OLD, expected="E_POLICY_MISMATCH")
     commit("other_valid_entry", edited, entry="keep", expected="E_POLICY_MISMATCH")
     test = {"k": "test", "in": [], "out": "unit", "body": region([0, "assert", True])}
     commit("named", edited, add(dict(test, bind="added")), expected="E_CHANGED_TESTS")

@@ -652,7 +652,36 @@ class Late(BaseException): pass
 MARK = "== the end of call "
 
 
-def python(text, calls, seconds=2):
+def ordered_fields(namespace):
+    """Only in a second Python run, give generated dataclasses the short form's ascending integer sets."""
+    import dataclasses, inspect
+
+    class Ascending(set):
+        def __repr__(self):
+            return "{" + ", ".join(map(str, sorted(self))) + "}"
+
+    def display(native, names):
+        def render(obj):
+            # Format a copy. Never replace the set used by the program, or edit brace-shaped text.
+            fields = vars(obj)
+            changes = {n: Ascending(v) for n in names if type(v := fields.get(n)) is set and len(v) > 1
+                       and all(type(x) is int for x in v)}
+            if not changes: return native(obj)
+            copy = object.__new__(type(obj))
+            vars(copy).update(fields, **changes)
+            return native(copy)
+        return render
+
+    for cls in namespace.values():
+        if type(cls) is not type or cls.__module__ != "p" or not dataclasses.is_dataclass(cls): continue
+        names = [f.name for f in dataclasses.fields(cls) if f.repr and f.type is set]
+        native = cls.__dict__.get("__repr__")
+        # CPython creates the default repr with exec. Leave user methods alone.
+        if names and inspect.isfunction(native) and inspect.unwrap(native).__code__.co_filename == "<string>":
+            cls.__repr__ = display(native, names)
+
+
+def python(text, calls, seconds=2, *, ascending=False):
     """What Python prints: a line for each call, `fails: KIND: TEXT` for a failure, and what the functions print themselves. None if it takes too long."""
     out = io.StringIO(); g = {"__name__": "p"}
     def late(*_): raise Late()
@@ -660,6 +689,7 @@ def python(text, calls, seconds=2):
     try:
         with contextlib.redirect_stdout(out):
             exec(compile(text, "p.b", "exec"), g)
+            if ascending: ordered_fields(g)
             for i, c in enumerate(calls):
                 try: print(shown(eval(c, g)))
                 except RecursionError: return None
@@ -741,11 +771,50 @@ def alike(want, got, way, text=""):
     return g[2] == w[2] and (g[3] == w[3] or not WORDS) or w[2] in ("UnboundLocalError", "NameError") and g[2] == "NameError"
 
 
-def first_other(want, got, calls, way, text=""):
+def caught_failure(d, text, calls, i, before_python, before_short, w, g):
+    """A bare message can look like a class. Require the exact original bytes and independent class and text."""
+    name = "_check_raised_call"
+    if name in text or any(name in c for c in calls): return False
+    prefix, kind, message = w.groups()
+    if not kind or g != prefix + "fails: " + message: return False
+    # Repeat the prefix, including all its effects. A normal return cannot supply the pair.
+    probe = text + f"""
+def {name}():
+    try:
+        _answer = ({calls[i]})
+    except Exception as _error:
+        return type(_error).__name__, str(_error)
+    return None
+"""
+    checked = calls[:i] + [name + "()"]
+    suffix = prefix + shown((kind, message)) + f'\n"{MARK}{i}"\n'
+    code, actual = free(d, probe, checked)
+    if code or actual != before_short + suffix: return False
+    return python(probe, checked) == before_python + suffix
+
+
+def first_other(want, got, calls, way, text="", ordered=None, *, d=None):
     """The first call that gives something else, with what Python gives and what it gave, or None; and the known limits that were met on the way."""
+    whole_want, whole_got = want, got
     met = []
     for i, c in enumerate(calls):
-        mark = f'"{MARK}{i}"\n'; w, _, want = want.partition(mark); g, there, got = got.partition(mark); w = w.rstrip("\n"); g = g.rstrip("\n")
+        pw, pg = len(whole_want) - len(want), len(whole_got) - len(got)
+        mark = f'"{MARK}{i}"\n'; w, _, want = want.partition(mark); g, there, got = got.partition(mark)
+        if ordered is not None:
+            exact, end, ordered = ordered.partition(mark)
+            if not end: raise AssertionError(("missing ascending set reference", i))
+            if exact != w:
+                if not there or exact != g: return (i, exact, g), met
+                met.append("ascending integer set in a dataclass")
+                continue
+        if way == "free" and d is not None and "fails: " in w:
+            a, b = FAILS.fullmatch(w.removesuffix("\n")), FAILS.fullmatch(g.removesuffix("\n"))
+            # Neither a missing type nor a prefix in the program's text can decide this comparison.
+            if a and (FAILS.fullmatch("fails: " + a[3])[2] or b and b[2] and g.startswith(b[1] + "fails: " + b[2])):
+                if (there and w.endswith("\n") and g.endswith("\n") and
+                        caught_failure(d, text, calls, i, whole_want[:pw], whole_got[:pg], a, g[:-1])): continue
+                return (i, w, g), met
+        w = w.rstrip("\n"); g = g.rstrip("\n")
         if there and alike(w, g, way, text + c): continue
         why = known(way, w, g, text + c)
         if not why: return (i, w, g), met
@@ -765,7 +834,6 @@ KNOWN = [(w, re.compile(a), re.compile(b), c) for w, a, b, c in (
     ("", r"E_HEAP_LIMIT", r"", "one text of more than 256 MiB"),
     ("", r"^[^\n]*\d{4301}", r"", "Python refuses to write a number of more than 4,300 digits"),
     ("", r"NotImplementedError: isidentifier\(\) knows only", r"isidentifier", "isidentifier of other letters than those of ASCII is refused"),
-    ("", r"\{-\d+, ", r"\bset\(|\{", "the text of a set with a number below 0: Python has another order"),
     ("", r"" if sys.version_info < (3, 14) else r"(?!)", r"\\B[^\n]*, ''\)", "\\B is in an empty text since Python 3.14"))]
 
 
@@ -777,10 +845,15 @@ def judge(d, text, calls, ways=("free", "typed"), sheet=False):
     want = python(text, calls); faults, became = [], {}
     if want is None or len(want) > 200000: return [], {"free": "too long"}
     if "free" in ways:
+        # Only Program.klass generates dataclasses, in programs without types.
+        ordered = None
+        if "@dataclasses.dataclass" in text and ": set" in text:
+            ordered = python(text, calls, ascending=True)
+            if ordered is None: raise AssertionError("ascending set reference did not finish")
         code, got = free(d, text, calls)
         if REFUSED.match(got) and not want.startswith(got[:20]) and "\n" not in got.strip(): became["free"] = "refused: " + reason(got)
         else:
-            became["free"] = "ran"; x, met = first_other(want, got, calls, "free", text); became.update({f"free limit {i}": m for i, m in enumerate(met)})
+            became["free"] = "ran"; x, met = first_other(want, got, calls, "free", text, ordered, d=d); became.update({f"free limit {i}": m for i, m in enumerate(met)})
             if x and x[2].startswith("no end"): became["free"] = "no end"
             elif x: faults.append(("free", *x))
     if "typed" in ways:
@@ -886,6 +959,135 @@ def one(job):
         faults, became = judge(d, p.text, p.calls, ways, p.sheet); small = None
         if faults and cut: small = smaller(d, p.text, p.calls, faults[0], cut)
     return i, faults, became, len(p.calls), small
+
+
+def list_index_failures():
+    """041d04b099/120. A handled miss must use the fixed CPython 3.14 text without rendering the value."""
+    src = """seen = []
+class Item:
+    def __repr__(self):
+        seen.append(1)
+        return 'item'
+def missing(xs, x):
+    try:
+        return xs.index(x)
+    except ValueError as e:
+        return type(e).__name__, str(e), len(seen)
+def direct():
+    try:
+        raise ValueError('30 is not in list')
+    except ValueError as e:
+        return str(e)
+"""
+    calls = ["missing([], 30)", "missing([1], 'x')", "missing([], [])",
+             "missing((), 3)", "missing([3], 3)", "direct()", "missing([], Item())"]
+    expected = (['("ValueError" "list.index(x): x not in list" 0)'] * 3 +
+                ['("ValueError" "tuple.index(x): x not in tuple" 0)', "0",
+                 '"30 is not in list"', '("ValueError" "list.index(x): x not in list" 0)'])
+    want = "".join(f'{value}\n"{MARK}{i}"\n' for i, value in enumerate(expected))
+    if sys.version_info[:2] == (3, 14) and python(src, calls) != want:
+        raise AssertionError(("list.index reference", python(src, calls), want))
+    with tempfile.TemporaryDirectory() as td:
+        code, got = free(Path(td), src, calls)
+        if code or got != want:
+            raise AssertionError(("list.index", code, got, want))
+    print(f"{len(calls)} list lookups and handled failures checked")
+
+
+def failure_rendering():
+    """c60c6b05a5/124 and other messages that look like a different exception."""
+    text = """steps = []
+def f(m):
+    steps.append(m)
+    print(len(steps))
+    if m == 'seed':
+        return 1
+    try:
+        raise ValueError('a')
+    except ValueError as e:
+        if m == 'double':
+            m = type(e).__name__ * 2
+    finally:
+        pass
+    raise ValueError(m)
+"""
+    calls = [f"f({m!r})" for m in ("seed", "double", "TypeError", "ValueError", "TypeError: bad", "ValueError: bad", "line 9: TypeError: wrong", "", "seed")]
+    want = python(text, calls)
+    with tempfile.TemporaryDirectory() as td:
+        d = Path(td)
+        code, got = free(d, text, calls)
+        if code or not want or not first_other(want, got, calls, "free")[0]:
+            raise AssertionError(("expected ambiguous bare message", code, got))
+        def check(src, actual, where):
+            fault, _ = first_other(want, actual, calls, "free", src, d=d)
+            if (fault[0] if fault else None) != where:
+                raise AssertionError(("exception replay", where, fault, actual))
+        check(text, got, None)
+        check(text.replace("raise ValueError(m)", "raise TypeError(m)"), got, 1)
+        check(text.replace("raise ValueError(m)", "return ('ValueError', m)"), got, 1)
+        check(text.replace("raise ValueError(m)", "raise ValueError('other')"), got, 1)
+        check(text.replace("print(len(steps))", "print(3)"), got, 1)
+        check(text, got.replace("ValueErrorValueError", "ValueError"), 1)
+        check(text, got.replace("TypeError: bad", "ValueError: bad"), 4)
+        check(text, got.replace("ValueError: bad", "ValueError: wrong"), 5)
+        check(text, got.replace('9\n1\n', '9\n9\n'), 8)
+        check(text, got.replace("ValueErrorValueError", "ValueError: ValueErrorValueError"), 1)
+        check(text, got.replace("line 9: TypeError: wrong", "line 9: TypeError: other"), 6)
+        check(text, got.replace("ValueErrorValueError", "oops"), 1)
+        check(text, got.replace("line 9: TypeError: wrong", "line 9: ValueError: other"), 6)
+    print("9 calls with ambiguous messages and 12 wrong answers checked")
+
+
+def set_rendering():
+    """Seed 9d6d9d6f34/20 and the former negative-number exception. Keep plain strings exact."""
+    text = "import dataclasses\n@dataclasses.dataclass\nclass C1:\n    a2: set\n    a3: int\n"
+    calls = ["str(C1(set([100, 1, 1000000000000000]), 5))", "repr(C1({-7, 1, 1000}, 9))",
+             "str(C1(set(), 2))", "'{1000, 1}'"]
+    expected = ["C1(a2={1, 100, 1000000000000000}, a3=5)", "C1(a2={-7, 1, 1000}, a3=9)",
+                "C1(a2=set(), a3=2)", "{1000, 1}"]
+    exact = "".join(f'{quoted(s)}\n"{MARK}{i}"\n' for i, s in enumerate(expected))
+    raw = python(text, calls)
+    if raw is None or python(text, calls, ascending=True) != exact:
+        raise AssertionError(("integer set reference", raw, exact))
+    with tempfile.TemporaryDirectory() as td:
+        code, got = free(Path(td), text, calls + ["str(set([1, 1000]))"])
+    if code or got != exact + f'"{{1, 1000}}"\n"{MARK}{len(calls)}"\n':
+        raise AssertionError(("set display", code, got))
+    if first_other(raw, exact, calls, "free", text, exact)[0]:
+        raise AssertionError("ascending set rejected")
+    for a, b in [("1, 100,", "100, 1,"), ("1, 100,", "1, 1, 100,"), ("1, 100,", "1, 101,"),
+                 ("a3=5", "a3=6"), ("a3=9", "a3=8"), ('"{1000, 1}"', '"{1, 1000}"')]:
+        if not first_other(raw, exact.replace(a, b, 1), calls, "free", text, exact)[0]:
+            raise AssertionError(("accepted wrong set display", a, b))
+    print("5 set displays and 6 wrong answers checked")
+
+
+def json_quoting():
+    """A top-level string needs quoting before any attempt to expand indent."""
+    # 1c54b156b4, python_calls. Keep the original size, signs and surrounding failures.
+    large = "187525063145160756953418530284332514941346527618280836433"
+    text = """import json
+def checked(o, i, sep=None):
+    try:
+        return json.dumps(o, indent=i, separators=sep)
+    except Exception as e:
+        return type(e).__name__
+"""
+    calls = [f"json.dumps((''), indent=({large}))", f"json.dumps('x', indent=-{large})",
+             "json.dumps('a\\x7fb', indent=0.5)", "json.dumps(['\\x7f', '⌘'])",
+             "json.dumps('⌘', ensure_ascii=False, indent=[])",
+             "json.dumps(['x', ['y']], indent=2)", "json.dumps({'7': [1]}, indent='.')",
+             "json.dumps([0, 1], separators=(',', ':'))", "json.dumps('\\\\\\n\\t\"', indent={})",
+             f"checked(0, {large})", f"checked([1], -{large})", "checked({}, 0.5)",
+             "checked(None, [])", "checked('x', 0.5, [])", "checked('x', 0.5, ['x'])",
+             "checked('x', 0.5, False)", "checked('x', 0.5, [1, 2])"]
+    want = python(text, calls)
+    with tempfile.TemporaryDirectory() as td:
+        code, got = free(Path(td), text, calls)
+        if not want or code or got != want:
+            raise AssertionError(("json.dumps", code, want, got))
+    print(f"{len(calls)} JSON calls checked with text, separators and invalid indents")
+
 
 
 def sheet_spelling(check_types):
@@ -1026,6 +1228,10 @@ def main():
     if o.print:
         for i in which: p = Program(f"{seed}/{i}"); print(source(p.text, p.calls))
         return 0
+    set_rendering()
+    failure_rendering()
+    list_index_failures()
+    json_quoting()
     sheet_spelling(not o.free and o.only is None)
     if not o.free and o.only is None: late_locals()
     count = collections.Counter(); bad = []; calls = 0

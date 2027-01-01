@@ -42,11 +42,11 @@ def specimens():
         join = "(let ((v (if (!= $1 0) (@per $1) 0))) (if (== $0 0) (@per $1) v))"
         yield "join" + suffix, PER, result, join, [0, 0], "E_PRECONDITION"
 
-    # Same guard, different proof obligations. Report conservative refusals separately.
+    # Same guard, different proof obligations. All three hold, and the prover finds each.
     guarded = f"(if {BOTH} (@gate $0 $1) 0)"
-    yield "compound", GATE, "", guarded, GATES, "precondition"
+    yield "compound", GATE, "", guarded, GATES, "proven"
     yield "compound_fallback", GATE, FALLBACK, guarded, GATES, "proven"
-    yield "compound_exact", GATE, EXACT, guarded, GATES, "postcondition"
+    yield "compound_exact", GATE, EXACT, guarded, GATES, "proven"
     for suffix, result in [("", ""), ("_fallback", FALLBACK)]:
         for name, guard in [("missing", "(!= $1 0)"), ("wrong", "(& (!= $1 0) (!= $0 1))")]:
             yield name + suffix, GATE, result, f"(if {guard} (@gate $0 $1) 0)", [-1, 1], "E_PRECONDITION"

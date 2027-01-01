@@ -11,8 +11,8 @@ file knows what every operator means and never asks BAIFAI for it, so a fault th
 - One in four is written in the prefix form too, with records, pipes, names bound again and few brackets: the ids and the answers must stay the same.
 - Both interpreters and the native code for this system must give the answers, and stop where they have to stop, with the right code.
 - So must the JavaScript that `bindgen` writes, and for one program in eight its C and Go, wherever node, cc and go are there.
-- Three of seven programs are for the provers: both must accept the same functions, and each accepted one is tried with a few hundred inputs here.
-  One that stops for an input, or whose promise fails, is a false proof.
+- Three of seven programs are for the prover. tests/judge.py judges each function that it accepts for every input, and it is tried with a few hundred inputs
+  here. One that stops for an input, or whose promise fails, is a false proof. What the last command in Rust accepted must be accepted too; more is welcome.
 - With --linux the programs are built on a Mac for Linux on x86-64, and run in one container without network. Nothing else is looked at then.
 The same seed gives the same programs. Without one every committed state of the repository has programs of its own, and always the same ones, so each change
 meets new programs. With --only N one of them is made again, and cut down to the smallest one that still fails.
@@ -491,6 +491,7 @@ class Make:
             new = E("I")
             if new.op == "const": new.a &= (1 << wide) - 1   # a written number that doesn't fit is refused, also behind a `let`
             elif new.op == "let": new = op("band", new, number((1 << wide) - 1))
+            elif new.op == "var" and new.a.startswith("v"): new = op("w+", new, number(0))   # and behind a name; of a computed one the low bits count
             return op("putbits", old, number(low), number(wide), new)
         if t == "B":
             way = r.random()
@@ -1096,7 +1097,7 @@ def rows(tried, made):
 
 def acted(calls, here, seed, linux):
     r, made, count = random.Random(seed), {}, collections.Counter(programs=1, acting=1); tried = acting(calls, made); bytes_ = shower("Y", made); count["calls"] = len(tried); count["traps"] = sum(t[3] is not None for t in tried)
-    if not linux: count += mocked(tried, made, bytes_, here, seed); permitted(functions(calls), here, r)
+    if not linux: count += mocked(tried, made, bytes_, here, seed); count += permitted(functions(calls), here, r) or collections.Counter()
     # The same calls on real files, for what doesn't depend on the clock or on chance
     proc = r.random() < .5; calls = [(f, args) for f, args in calls if not f.eff & {"clock", "rand"}]; tried = acting(calls, made := {}, (ECHO, TOUCH) if proc else ()); needs = set().union(*(t[0].eff for t in tried)) if tried else set()
     if not needs: return count
@@ -1227,6 +1228,108 @@ def direct_and_fold():
             raise Wrong("the two proven functions must be f2 and f3")
 
 
+def judged(fns, here, wanted, at=None):
+    """A module whose last function everything is about. `wanted` is what stops it, or "" where it is true for every input: so says the judge, and so has the guest's strict gate. The last command in
+    Rust may leave more open. `at` holds the arguments where it stops."""
+    import judge
+    last = fns[-1]; (here / "input.bfc").write_text("\n".join(["!bf2 proofs", *map(declare, fns)]) + "\n"); ids = set()
+    # Which of several inputs the solver finds depends on its version, so the error is asked for where it has to come: 1.7.4 found a division by zero where 3.0.1 found the overflow.
+    said = judge.decide(last); there = judge.decide(judge.pinned(last, at, None)) if wanted and at else said
+    if said[0] != ("false" if wanted else "holds") or wanted and (there[0] != "false" or wanted not in there[1]): raise Wrong(f"{last.name}: the judge says {said}, {there} instead of {wanted or 'holds'}")
+    for side, command in (("guest", FREE), ("host", RUST)):
+        (image := here / f"{side}.bf").unlink(missing_ok=True); r = reply(command, "build-total", "input.bfc", image.name, here=here); ds = [d for d in r["diagnostics"] if d["severity"] == "error"]
+        if r["success"] is not (not ds) or image.exists() is not r["success"] or {d["alias"] for d in ds} - {last.name}: raise Wrong(f"{side}: a stale or wrong verdict: {json.dumps(r)[:400]}")
+        codes = [d["code"] for d in ds]
+        if wanted and (codes != ["E_COUNTEREXAMPLE"] or ds[0]["details"].get("underlying_code") != wanted or at and ds[0]["details"].get("counterexample") != at): raise Wrong(f"{side}: lost {wanted}: {json.dumps(ds)[:400]}")
+        if not wanted and codes and (side == "guest" or codes != ["E_TOTAL_UNPROVEN"]): raise Wrong(f"{side}: refused what is true for every input: {codes}")
+        if not ds: ids.add(r["program_id"])   # the files may name different ways to the same proof
+    if len(ids) > 1: raise Wrong("the two commands build different programs")
+
+
+def projected_inputs():
+    """eac1b3fab1/265. Two calls that differ only in an argument that the callee ignores give the same, and one that it reads makes them differ."""
+    call = lambda f, *v: Node("call", "I", list(v), f); less = lambda a, b: do("/", num(9), do("+", num(1), do("-", a, b)))
+    with tempfile.TemporaryDirectory(prefix="call-inputs-") as d:
+        for op in ("%", "/"):
+            for operand, second, wanted in (("$0", 1, ""), ("$0", 0, ""), ("$1", 1 if op == "%" else 2, "E_DIV_ZERO")):   # 0 % 2 - 1 % 2 and 0 / 2 - 2 / 2 are -1
+                step, outer = Fn("step", ["I", "I"], "I"), Fn("outer", ["I"], "I"); step.body = do(op, var(operand), num(2))
+                outer.body = less(call(step, var("$0"), num(0)), call(step, var("$0"), num(second))); judged([step, outer], pathlib.Path(d), wanted)
+
+
+def inlined_guards():
+    """1c54b156b4/6. Two equal calls of a function with branches give the same, whichever branch it is. Keep the checked division in the postcondition and the two real traps."""
+    x = lambda: var("$0"); far = -9223372036854775807; case = lambda end: Node("case", "I", [x(), x(), x(), x(), num(end)], [[1], [2], [3]])
+    branches = Node("if", "I", [do("==", num(1), x()), x(), Node("if", "I", [do("==", x(), num(2)), x(), Node("if", "I", [do("==", num(3), x()), x(), num(far)])])])
+    divides = Node("let", "B", [do("/", x(), var("$ret")), Node("const", "B", a=True)], "x"); nonzero = do("!=", var("$ret"), num(0))
+    with tempfile.TemporaryDirectory(prefix="inlined-guards-") as d:
+        for body, post, add, second, wanted in ((case(far), divides, 1, x(), ""), (branches, divides, 1, x(), ""), (case(4), divides, 1, x(), ""), (case(far), nonzero, 1, x(), ""),
+                                                (case(far), divides, 0, x(), "E_DIV_ZERO"), (case(far), divides, 1, num(3), "E_OVERFLOW")):
+            pick, outer = Fn("pick", ["I"], "I"), Fn("outer", ["I"], "I"); pick.body, pick.post = body, post
+            outer.body = do("/", num(9), do("+", num(add), do("-", Node("call", "I", [x()], pick), Node("call", "I", [second], pick))))
+            judged([pick, outer], pathlib.Path(d), wanted, [MIN])
+
+
+def sampled_fold():
+    """A sampled caller can depend on a step that was too slow as a separate root."""
+    seed = "3d777068b2/236"
+    fns = functions(Chance(seed).calls)
+    roots = [f for f in fns if quick(f, seed)]
+    if {f.name for f in fns if f not in roots} != {"f3"} or not any(f.name == "f4" for f in roots):
+        raise Wrong("lost the unsampled step or its caller")
+    if len(fns) != 14 or functions([(f, ()) for f in roots]) != fns:
+        raise Wrong("sampled roots do not recover the original declarations")
+    with tempfile.TemporaryDirectory(prefix="sampled-fold-") as d:
+        here = pathlib.Path(d)
+        (here / "cut.bfc").write_text("\n".join(["!bf2 proofs", *map(declare, roots)]) + "\n")
+        for command in (FREE, RUST):
+            for op in ("assemble", "build-total"):
+                result = reply(command, op, "cut.bfc", "cut.bf", here=here)
+                if (result["success"] is not False or result.get("program_id") or (here / "cut.bf").exists()
+                        or not any(x["code"] == "E_NAME" and x.get("alias") == "__comb.fold.f3.y.i."
+                                   for x in result["diagnostics"])):
+                    raise Wrong(f"{op} failed to reject a missing fold step")
+        count = prove(roots, here, seed)
+        kept = [declare(f) for f in fns if f.name in ("f0", "f1", "f2", "f3", "f5", "f6", "f7", "f12")]
+        if count["proven"] != 8 or (here / "t.bfc").read_text().splitlines()[1:] != kept:
+            raise Wrong("lost proof comparison coverage after restoring the step")
+
+
+def late_proof():
+    """Of what goes wrong with a proof, only the time limit is counted, also for programs with the clock and random numbers in them."""
+    global prove
+    kept, said = prove, ""
+    def prove(left, here, seed): raise Wrong(said)
+    try:
+        for said, counted in (("cli build-total: no end after 60 seconds", True), ("release build-total: no end after 60 seconds", True),
+                              ("cli assemble: no end after 60 seconds", False), ("build-total: BAIFAI says True, Rust says False: []", False),
+                              ("FALSE PROOF of f0: (@f0 0) gives E_DIV_ZERO", False), ("cli build-total: no reply, exit -9: ", False)):
+            try: found = chance([], None, "", "")["proofs without an end"] == 1
+            except Wrong as wrong:
+                if str(wrong) != said: raise
+                found = False
+            if found != counted: raise RuntimeError(f"a proof check that says {said!r} is {'counted' if found else 'not counted'}")
+    finally: prove = kept
+
+
+def late_permission():
+    """When permissions are compared, only the frozen command may run out of time or memory. Ours has to answer, and every other reply is compared."""
+    global reply
+    kept, fns = reply, functions(Acts("485e6d47b2/66").calls); empty = {"code": "E_RESOURCE", "message": "memory exceeded 8192 MiB"}
+    def late(): raise Wrong("release build-total: no end after 20 seconds")
+    cases = ((RUST, {"success": False, "diagnostics": [empty]}, True), (RUST, late, True), (FREE, {"success": False, "diagnostics": [empty]}, False), (FREE, late, False),
+             (RUST, {"success": True, "diagnostics": []}, False), (RUST, {"success": True, "diagnostics": [empty]}, False),
+             (RUST, {"success": False, "diagnostics": [empty, {"code": "E_TOTAL_UNPROVEN", "message": ""}]}, False))
+    for command, answer, counted in cases:
+        def reply(c, *args, here, seconds=60):
+            if c != command or args[0] != "build-total": return kept(c, *args, here=here, seconds=seconds)
+            return answer() if callable(answer) else answer
+        with tempfile.TemporaryDirectory(prefix="late-permission-") as d:
+            try: found = (permitted(fns, pathlib.Path(d), random.Random(0)) or {}).get("proofs without an end") == 1
+            except Wrong: found = False
+            finally: reply = kept
+        if found != counted: raise RuntimeError(f"{command.parent.name} says {'nothing in time' if callable(answer) else answer}: that is {'counted' if found else 'not counted'}")
+
+
 def shared_step():
     """Both folds must be named even if they share a single generated helper."""
     fns = {f.name: declare(f) for f in functions(Edge("3eb40b30fb/244").calls)}
@@ -1260,13 +1363,18 @@ def permitted(fns, here, r):
     ids = {k: v.lstrip("#") for k, v in reply(FREE, "inspect", "g.bf", here=here)["aliases"].items()}; does = {(e, ids[f.name]) for f in fns for e in effects(f.body, f, False)}
     if not does: return
     guards = {g for g in [*sorted(does), *((r.choice(ALL), ids[r.choice(fns).name]) for _ in range(3))] if r.random() < .6}; limited = {e for e, _ in guards}; wanted = {(e, i) for e, i in does if e in limited} - guards
-    # Both commands prove the body before checking permissions. Share one bounded wait,
-    # and fail on expiry even if all the other permission cases succeeded.
+    # Both commands prove the body before checking permissions. Share one bounded wait. Ours has to answer in it, and
+    # rightly. The frozen one follows each way through a function to its end and runs out of time or memory on a few small
+    # programs (485e6d47b2/66 and /122): these are counted as proofs without an end. Whatever else it says is compared.
     deadline = time.monotonic() + 600
     for c in (FREE, RUST):
         left = int(deadline - time.monotonic())
         if left <= 0: raise Wrong("permission comparison did not finish within 600 seconds")
-        said = reply(c, "build-total", "g.bfc", "g2.bf", *(f"--guard={e}={i}" for e, i in sorted(guards)), here=here, seconds=left)
+        try: said = reply(c, "build-total", "g.bfc", "g2.bf", *(f"--guard={e}={i}" for e, i in sorted(guards)), here=here, seconds=left)
+        except Wrong as slow:
+            if c == RUST and re.search(r"build-total: no end after \d+ seconds$", str(slow)): return collections.Counter({"proofs without an end": 1})
+            raise
+        if c == RUST and said["success"] is False and [d["code"] for d in said["diagnostics"]] == ["E_RESOURCE"]: return collections.Counter({"proofs without an end": 1})
         got = {(re.search(r"performs ([a-z.]+),", d["message"])[1], d["node_id"]) for d in said["diagnostics"] if d["code"] == "E_EFFECT_UNGUARDED"}
         if got != wanted: raise Wrong(f"{c.parent.name}: under {sorted(guards)} refused are {sorted(got)} and not {sorted(wanted)}")
         if said["success"] and {(g["effect"], g["node_id"]) for g in said.get("guarded", [])} != does & guards: raise Wrong(f"{c.parent.name}: under {sorted(guards)} it names as permitted {said.get('guarded')} and not {sorted(does & guards)}")
@@ -1368,30 +1476,58 @@ def helper_owners(left, here, helpers):
     return owners
 
 
-def prove(left, here, seed):
-    """What the strict gate accepts of these functions, by both commands, and whether it is true.
-    The two explain a refusal in their own ways, but the same functions fall: those named, and all that need them."""
-    def fall(named, owners):
-        direct = {f.name for f in left if any(g.name in named for g in functions([(f, ())]))}
-        return direct.union(*(owners[name] for name in named if name in owners))
+def blamed(d):
+    """Whose fault a refusal is. It names the function where the failure shows: with a broken precondition that is the callee, and the one that called it so comes before it in the witness."""
+    stack = d.get("witness", {}).get("call_stack", []); return stack[-2]["alias"] if d.get("details", {}).get("underlying_code") == "E_PRECONDITION" and len(stack) > 1 else d.get("alias") or ""
+
+
+def accepted(command, side, left, here):
+    """The functions that a command's strict gate accepts. All that need a refused one fall with it."""
     while left:
-        (here / "t.bfc").write_text("\n".join(["!bf2 proofs", *map(declare, left)]) + "\n"); a, b = (reply(c, "build-total", "t.bfc", f"{s}.t.bf", here=here) for s, c in (("a", FREE), ("b", RUST)))
-        if a["success"] != b["success"]: raise Wrong(f"build-total: BAIFAI says {a['success']}, Rust says {b['success']}: {json.dumps((b if a['success'] else a)['diagnostics'])[:600]}")
-        if a["success"]: break
-        first, second = ({d.get("alias") or "" for d in said["diagnostics"]} for said in (a, b))
-        owners = helper_owners(left, here, {name for name in first | second if name.startswith("__comb.")})
-        gone, other = fall(first, owners), fall(second, owners)
-        if gone != other: raise Wrong(f"build-total: refused only by the BAIFAI prover: {sorted(gone - other)}, only by the Rust one: {sorted(other - gone)}")
-        if not gone: raise Wrong(f"build-total: refused, but no function is named: {json.dumps(a)[:600]}")
+        (here / "t.bfc").write_text("\n".join(["!bf2 proofs", *map(declare, left)]) + "\n"); said = reply(command, "build-total", "t.bfc", f"{side}.t.bf", here=here)
+        if said["success"]: break
+        named = set(map(blamed, said["diagnostics"])); owners = helper_owners(left, here, {name for name in named if name.startswith("__comb.")})
+        gone = {f.name for f in left if any(g.name in named for g in functions([(f, ())]))}.union(*(owners[name] for name in named if name in owners))
+        if not gone: raise Wrong(f"build-total: refused, but no function is named: {json.dumps(said)[:600]}")
         left = [f for f in left if f.name not in gone]
-    for f in left:
+    return left
+
+
+def blamed_caller():
+    """Only the one that breaks a precondition, and who needs it, may fall. The callee stays and gets judged."""
+    x = lambda: var("$0"); inner, outer, far = (Fn(n, ["I"], "I") for n in ("inner", "outer", "far")); inner.pre, inner.body = do(">", x(), num(0)), do("neg", x())
+    outer.body, far.body = Node("call", "I", [x()], inner), Node("call", "I", [num(7)], outer)
+    with tempfile.TemporaryDirectory(prefix="blamed-caller-") as d:
+        for side, command in (("a", FREE), ("b", RUST)):
+            if (kept := [f.name for f in accepted(command, side, [inner, outer, far], pathlib.Path(d))]) != ["inner"]: raise Wrong(f"a broken precondition: {side} keeps {kept}")
+
+
+def prove(left, here, seed):
+    """What the strict gate accepts of these functions, and whether it is true. tests/judge.py judges that for every input, without a prover. What the last command in Rust
+    accepted must not be lost. That it refuses something is no fault of ours: it knows none of the rules that are newer. Only where the judge has no answer does it have a say."""
+    # Sampling selects roots. The verifier and the graph which attributes
+    # generated helpers must both receive the complete original definitions.
+    # A cheap call can fold over an expensive step, even on an empty input.
+    import judge   # which takes the language's model from here
+    left = functions([(f, ()) for f in left]); old, ours = accepted(RUST, "b", left, here), accepted(FREE, "a", left, here); count = collections.Counter(proven=len(ours))
+    if lost := [f.name for f in old if f not in ours]: raise Wrong(f"build-total: refused only by the BAIFAI prover: {lost}")
+    for f in ours:
         if found := refute(f, seed): raise Wrong(f"FALSE PROOF of {f.name}: {told((f, found[0]))} gives {found[1]}")
-    return collections.Counter(proven=len(left))
+        said, why = judge.decide(f)
+        if said == "false": raise Wrong(f"FALSE PROOF of {f.name}: {why}")
+        if said == "open" and f not in old: raise Wrong(f"build-total: only the BAIFAI prover accepts {f.name}, and the judge has no answer: {why}")
+        count["true for every input" if said == "holds" else "left open by the judge"] += 1; count["beyond the prover of 2.2.0"] += f not in old
+    for f in left:
+        if f in ours: continue
+        found, said = refute(f, seed), judge.decide(f)[0]   # the judge's own control: what the model breaks it must not call true
+        if found and said == "holds": raise Wrong(f"tests/judge.py says that {f.name} is true, and {told((f, found[0]))} gives {found[1]}")
+        count["refused, and wrong for an input" if found or said == "false" else "refused, and true for every input" if said == "holds" else "refused, and open"] += 1
+    return count
 
 
 def chance(calls, here, seed, linux):
     """What the strict gate accepts of functions with the clock and random numbers in them."""
-    return collections.Counter(programs=1) + (collections.Counter() if linux else prove([f for f in functions(calls) if quick(f, seed)], here, seed))
+    return collections.Counter(programs=1) + (collections.Counter() if linux else in_time([f for f in functions(calls) if quick(f, seed)], here, seed))
 
 
 def told(t): return f"(@{' '.join([t[0].name, *map(lit, t[0].params, t[1])])})"
@@ -1486,9 +1622,15 @@ def main():
         formatter_guard()
         shared_step()
         direct_and_fold()
+        sampled_fold()
+        blamed_caller()
+        projected_inputs()
+        inlined_guards()
+        late_proof()
+        late_permission()
         # Keep the byte list hidden behind a local name and the inlined calls
         # whose literal remainders made the two safety checks disagree.
-        for case in ("238608f343/243", "small-guard-check/11", "3eb40b30fb/244", "d1fa5b35db/145", "2a9ba3e1a2/386", "141130f531/159"):
+        for case in ("238608f343/243", "small-guard-check/11", "3eb40b30fb/244", "d1fa5b35db/145", "2a9ba3e1a2/386", "141130f531/159", "3d777068b2/236", "eac1b3fab1/265", "1c54b156b4/6", "e8a643e2e4/306"):
             seed, wrong, count, _ = one((case, False, ""))
             if wrong or count.get("refused") or count.get("proofs without an end"): sys.exit(f"{seed}: {wrong or dict(count)}")
     if a.linux and subprocess.run(["docker", "image", "inspect", gate.IMAGE], stdin=subprocess.DEVNULL, capture_output=True).returncode: return print("no container here, only GitHub's machines run this")
@@ -1509,7 +1651,7 @@ def main():
             for x in said: bad.setdefault(f"{a.s}/{x.split()[0]}", x); print("native code for Linux:", x)
             if count < total["for Linux"]: sys.exit(f"only {count} programs ran on Linux")
     print(", ".join(f"{v} {k}" for k, v in total.items())); again = f"python3 -B tests/engines.py -s {a.s}{' --linux' * a.linux} --only {next(iter(bad)).split('/')[1]}" if bad else ""
-    print(f"{len(bad)} of {a.n} programs are wrong somewhere" + (f"; the first, made smaller: {again}" if bad else "")); sys.exit(bool(bad) or total["refused"] > a.n // 20 or total["proofs without an end"] > max(1, a.n // 50))
+    print(f"{len(bad)} of {a.n} programs are wrong somewhere" + (f"; the first, made smaller: {again}" if bad else "")); sys.exit(bool(bad) or total["refused"] > a.n // 20 or total["proofs without an end"] > max(1, a.n // 50) or total["left open by the judge"] > total["proven"] // 20)
 
 
 if __name__ == "__main__": main()

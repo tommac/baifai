@@ -8,9 +8,10 @@
     python3 -B tests/gate.py --may SHA       may this commit go to GitHub's main? .githooks/pre-push asks this
 
 `make gate` runs all parts. The tree must be committed, because the receipt names it. The receipts lie in the folder that all worktrees of this
-repository share, so a commit that passed in one of them may be pushed from any. A test harness, not part of the product.
+repository share, so a commit that passed in one of them may be pushed from any. A receipt counts only if it names this tree, every part, the library
+and the same programs that GitHub's Mac built from this commit (tests/receipts.py). A test harness, not part of the product.
 """
-import concurrent.futures as cf, fcntl, hashlib, json, os, pathlib, re, shutil, subprocess, sys, threading, time
+import ast, concurrent.futures as cf, fcntl, hashlib, json, os, pathlib, re, shutil, subprocess, sys, tempfile, threading, time
 
 ROOT = pathlib.Path(__file__).resolve().parent.parent
 LOGS = ROOT / "target/gate"
@@ -18,7 +19,10 @@ LOGS = ROOT / "target/gate"
 # that compare two.
 RUST = str(pathlib.Path(os.environ.get("CROSS_DIR") or pathlib.Path.home() / ".cache/baifai-cross/v2.2.0") / "target/release/baifai")
 FREE, GUEST = "target/cli/baifai", "target/baifai/rebuilt.bf"
-LIBRARY = re.search(r'^LIBRARY_REV = "([0-9a-f]{40})"', (ROOT / "website/build.py").read_text(), re.M)[1]
+# What has the same bytes wherever it is built. The Quarantine Gate builds them too, and keeps their digests as its artifact `digests`.
+BUILT = (FREE, "target/dripstone/native", GUEST)
+LIBRARY_REV = re.compile(r'^LIBRARY_REV = "([0-9a-f]{40})"', re.M)
+LIBRARY = LIBRARY_REV.search((ROOT / "website/build.py").read_text())[1]
 WORKFLOWS = ("quarantine.yml", "gate.yml")
 IMAGE = "postgis/postgis:17-3.5"  # any image for Linux on x86-64 with /bin/sh; none is fetched
 WIDTH = int(os.environ.get("GATE_JOBS", "5"))
@@ -35,8 +39,8 @@ PARTS = {
     "library-rust": f"python3 -B tests/gate.py --library {RUST}",
     "refusals": f"python3 -B tests/refusals.py {FREE} {RUST}",
     "programs": "make target/short/short && python3 -B tests/programs.py",
-    "slips": f"python3 -B tests/controls.py {FREE} {RUST} && python3 -B tests/slips.py {FREE} {RUST} -n 17000",
-    "engines": "python3 -B tests/engines.py -n 400",
+    "slips": f"python3 -B tests/controls.py {FREE} {RUST} && make wrong-provers && python3 -B tests/slips.py {FREE} {RUST} -n 17000",
+    "engines": "python3 -B tests/judge.py -n 120 && python3 -B tests/engines.py -n 400",
     "pythons": "make pythons-check",
     "commands": "make cli-check WRITERS=10",
     "dripstone": "make dripstone-check",
@@ -44,6 +48,7 @@ PARTS = {
     "files": "make files-check",
     "linux": "make zero-linux && python3 -B tests/gate.py --container && python3 -B tests/engines.py --linux -n 200",
     "machine": "python3 -B os/verify.py",
+    "receipts": "python3 -B tests/receipts.py",
 }
 
 
@@ -96,7 +101,7 @@ def gate(only):
     if committed() != tree: sys.exit("the tree changed during the run, so there is no receipt")
     path = receipt(tree); path.parent.mkdir(exist_ok=True); new = path.with_suffix(".new")
     new.write_text(json.dumps({"tree": tree, "commit": git("rev-parse", "HEAD"), "at": time.strftime("%Y-%m-%d %H:%M %Z"), "seconds": seconds, "library": LIBRARY,
-                               "programs": {p: digest(p) for p in (RUST, FREE, "target/dripstone/native", GUEST)}}, indent=1) + "\n"); new.rename(path)
+                               "programs": {p: digest(p) for p in (RUST, *BUILT)}}, indent=1) + "\n"); new.rename(path)
     print(f"receipt: {path}")
 
 
@@ -141,7 +146,7 @@ def github(sha):
     """What GitHub's checks say about this commit: for each workflow the newest run."""
     out = {}
     for name in WORKFLOWS:
-        found = subprocess.run(["gh", "run", "list", "--workflow", name, "--commit", sha, "--limit", "1", "--json", "status,conclusion,url"], cwd=ROOT, capture_output=True, text=True)
+        found = subprocess.run(["gh", "run", "list", "--workflow", name, "--commit", sha, "--limit", "1", "--json", "databaseId,status,conclusion,url"], cwd=ROOT, capture_output=True, text=True)
         rows = json.loads(found.stdout or "[]") if found.returncode == 0 else []
         out[name] = rows[0] if rows else None
     return out
@@ -158,18 +163,49 @@ def linux():
     subprocess.run(["git", "push", "origin", "--delete", branch], cwd=ROOT, check=True)
 
 
+def built(run):
+    """The digests of the programs that GitHub's Mac built in this run of the Quarantine Gate."""
+    with tempfile.TemporaryDirectory() as place:
+        subprocess.run(["gh", "run", "download", str(run), "-n", "digests", "-D", place], cwd=ROOT, capture_output=True)
+        file = pathlib.Path(place) / "built.sha256"
+        return {path: value for value, path in (line.split(None, 1) for line in file.read_text().splitlines())} if file.exists() else {}
+
+
+def fault(path, there):
+    """Why this file is no receipt of a whole run on the tree that it is named after, or None. $there: the digests of what GitHub built."""
+    tree, hexes = path.name, re.compile("[0-9a-f]{64}")
+    try: r = json.loads(path.read_text())
+    except (OSError, ValueError): return "it is not a receipt"
+    if not isinstance(r, dict) or set(r) != {"tree", "commit", "at", "seconds", "library", "programs"} or not all(isinstance(r[k], dict) for k in ("seconds", "programs")):
+        return "it is not a receipt"
+    of = subprocess.run(["git", "rev-parse", "--verify", "--quiet", f"{r['commit']}^{{tree}}"], cwd=ROOT, capture_output=True, text=True).stdout.strip()
+    if r["tree"] != tree or of != tree: return "it is about another tree"
+    # The parts that this tree itself has, not those of the folder that asks
+    sets = {n.targets[0].id: n.value for n in ast.parse(git("show", f"{tree}:tests/gate.py")).body if isinstance(n, ast.Assign) and isinstance(n.targets[0], ast.Name)}
+    names = {k.value for name in ("BUILD", "PARTS") for k in sets[name].keys}
+    if odd := sorted(names ^ set(r["seconds"]) | {n for n, s in r["seconds"].items() if type(s) is not int or s < 0}): return f"it doesn't show a whole run: {', '.join(odd)}"
+    if r["library"] != LIBRARY_REV.search(git("show", f"{tree}:website/build.py"))[1]: return "it is about another commit of the library"
+    if odd := [p for p in BUILT if p not in r["programs"]] + [p for p, d in r["programs"].items() if not isinstance(d, str) or not hexes.fullmatch(d)]: return f"no digest of {', '.join(odd)}"
+    if there and (odd := [p for p in BUILT if there.get(p) != r["programs"][p]]): return f"GitHub built other bytes from this commit: {', '.join(odd)}"
+
+
 def may(sha):
-    """The two halves of the gate for one commit: a receipt from here, and GitHub's checks."""
+    """The two halves of the gate for one commit: a true receipt from here, and GitHub's checks, which build the same programs."""
     sha = git("rev-parse", "--verify", f"{sha}^{{commit}}")   # GitHub knows a commit only by its whole name
-    tree, missing = git("rev-parse", f"{sha}^{{tree}}"), []
-    if not receipt(tree).exists():
-        kept = sorted((p for p in receipt("x").parent.glob("*") if re.fullmatch("[0-9a-f]{40}", p.name)), key=lambda p: -p.stat().st_mtime)[:30]
+    tree, missing, there = git("rev-parse", f"{sha}^{{tree}}"), [], {}
+    for name, r in github(sha).items():
+        if not r or r["conclusion"] != "success": missing.append(f"GitHub's {name}: {r['url'] + ' ' + (r['conclusion'] or r['status']) if r else 'never ran'}: `make gate-linux`")
+        elif name == "quarantine.yml" and not (there := built(r["databaseId"])): missing.append(f"GitHub's {name}: {r['url']} has no digests of what it built")
+    kept = [receipt(tree)]
+    if not kept[0].exists():
         def near(old):
             changed = subprocess.run(["git", "diff", "--name-only", "--no-renames", old.name, tree], cwd=ROOT, capture_output=True, text=True)
             return changed.returncode == 0 and all(PROSE.fullmatch(f) for f in changed.stdout.splitlines())
-        if not any(map(near, kept)): missing.append("no receipt from this Mac: check it out, then `make gate`")
-    for name, r in github(sha).items():
-        if not r or r["conclusion"] != "success": missing.append(f"GitHub's {name}: {r['url'] + ' ' + (r['conclusion'] or r['status']) if r else 'never ran'}: `make gate-linux`")
+        kept = sorted((p for p in receipt("x").parent.glob("*") if re.fullmatch("[0-9a-f]{40}", p.name)), key=lambda p: -p.stat().st_mtime)[:30]
+        kept = [p for p in kept if near(p)]
+    faults = [fault(p, there) for p in kept]
+    if not faults: missing.insert(0, "no receipt from this Mac: check it out, then `make gate`")
+    elif None not in faults: missing.insert(0, f"the receipt {kept[0]} doesn't count: {faults[0]}. `make gate` writes a new one")
     if missing: sys.exit(f"{sha[:12]} may not go to GitHub's main yet:\n  " + "\n  ".join(missing))
     print(f"{sha[:12]} has passed the gate")
 
