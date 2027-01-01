@@ -21,6 +21,7 @@ Each demand stands here once. Its state is what its small programs did when this
 | records | The fields of a value have names, and one of them is changed without writing the others | language | 34 |  | 2916 in 109 | 5 | open |
 | sealed-types | Only the functions named in its declaration make a value of a sealed type | language | 24 |  |  | 24 | open |
 | everyday-operations | Sort, compare, split, find, slice, take, drop and repeat come with the language, for every type | language | 22 |  | 647 in 187 | 16 | open |
+| proof-within-a-budget | Each function is proven once within a budget in steps, and the reply names the one that used it up | proof | 21 | 11 (44) |  | 10 | open |
 | short-form-replies | The short form says where a check failed and with what, tries calls that nobody wrote, and ends calls that don't | short | 19 |  |  | 19 | partly, 1 of 2 |
 | and-or-that-stop | "And" and "or" stop at the first argument that decides, and the prover knows it behind them | language | 18 |  | 1511 in 74 | 3 | open |
 | what-a-verdict-rests-on | A verdict is never given over nothing or by mistake, and it says what it took as given and who made it | proof | 18 |  |  | 18 | open |
@@ -33,7 +34,6 @@ Each demand stands here once. Its state is what its small programs did when this
 | bare-machine | A function for a kernel takes booleans and bytes, runs in bounded stack and registers, and its machine code is checked | machine | 12 |  |  | 12 | open |
 | types-of-one-base | Two types over the same base are different types, at no cost when running | language | 11 |  |  | 11 | open |
 | where-a-fault-is | Every fault has the line and the function that the author wrote, in generated helpers, in a stop at run time and in a native program too | reply | 11 |  |  | 11 | open |
-| proof-within-a-budget | Each function is proven once within a budget in steps, and the reply names the one that used it up | proof | 10 |  |  | 10 | open |
 | edit-in-parts | An agent reads and changes one declaration of a file, with as much around it as it asks for | tool | 9 |  |  | 9 | partly, 1 of 3 |
 | equal-values | What is equal is one value for the prover: the same call twice, a product turned round, an argument known to be 3 | proof | 9 |  |  | 9 | partly, 1 of 3 |
 | nested-types | A type between < and > is written as anywhere else: O<[I]>, R<{I S},S> | language | 9 | 8 (11) |  | 1 | open |
