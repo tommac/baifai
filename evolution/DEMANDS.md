@@ -24,7 +24,7 @@ Each demand stands here once. Its state is what its small programs did when this
 | short-form-replies | The short form says where a check failed and with what, tries calls that nobody wrote, and ends calls that don't | short | 23 |  |  | 23 | partly, 1 of 2 |
 | everyday-operations | Sort, compare, split, find, slice, take, drop and repeat come with the language, for every type | language | 22 |  | 647 in 187 | 16 | open |
 | proof-within-a-budget | Each function is proven once within a budget in steps, and the reply names the one that used it up | proof | 22 | 11 (44) |  | 11 | open |
-| what-a-verdict-rests-on | A verdict is never given over nothing or by mistake, and it says what it took as given and who made it | proof | 19 |  |  | 19 | open |
+| what-a-verdict-rests-on | A verdict is never given over nothing or by mistake, and it says what it took as given and who made it | proof | 20 |  |  | 20 | open |
 | and-or-that-stop | "And" and "or" stop at the first argument that decides, and the prover knows it behind them | language | 18 |  | 1511 in 74 | 3 | open |
 | nothing-left-out-silently | A reply is short, says what it left out, and names a file that it can't read | reply | 17 |  |  | 17 | partly, 1 of 4 |
 | word-without-at | A word at the head that nothing defines is answered with what was meant: the call of a function, or the operator | reply | 16 | 14 (229) |  | 2 | open |

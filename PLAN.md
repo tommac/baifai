@@ -6,6 +6,8 @@ The [charter](docs/CHARTER.md) ranks the goals. True claims, permission from out
 
 **Self-verification and self-proof govern every phase.** Steps 3.1 through 3.4 and 3.6 have first claim on engineering time and compute. Keep false-proof repairs, externally imposed authority and limits above all other work. The [current evidence and next obligations](docs/VERIFICATION.md#self-proof-checks) determine what to prove next. The two cost comparisons below measure progress separately.
 
+**Adamant verification comes before expansion.** A byte-identical build establishes reproducibility of the image alone. Hold new work, including A2 additions, until the [TLS capacity failure](https://github.com/tommac/adamant/actions/runs/53147755855/job/164579766477) has repeated passing idle and capacity replays on the same image and a full passing verification run. Preserve the failed case. Report emulation and physical runs separately.
+
 ## Aim
 
 **The lowest cost for a program that provably keeps a contract someone else has set, and still keeps it after many changes.** Beside it, a place among the five languages in which agents finish ordinary programs for the least.
@@ -137,14 +139,16 @@ Keep the [hold below](#what-waits) and its one exception. Each product starts wi
 
 ### Dependencies between Adamant and BAIFAI
 
-Use [separate language and OS decisions](docs/EVOLUTION.md#adamant-and-the-language). The [hold below](#what-waits) applies to everything but the assigned A2 work that it names. Use prior operating systems, including Plan 9, as sources of experiments. Linux compatibility and human readability carry zero weight. Keep the path to a self-hosted build open.
+Use [separate language and OS decisions](docs/EVOLUTION.md#adamant-and-the-language). The [hold below](#what-waits) applies to everything but the assigned A2 work that it names. Use prior operating systems, including Plan 9, as sources of experiments. Linux compatibility and human readability carry zero weight. The interface that serves people need not determine the kernel. Test even the persistent task abstraction against competing designs under the same operator requirements. Write new components in BAIFAI and replace inherited assembly and foreign tools with independently checked implementations on the path to a self-hosted build.
+
+The local product ledger covers the Raspberry Pi kernel. [Adamant](https://github.com/tommac/adamant) owns the cloud OS ledger in `evolution/ledger.json`. Follow its PLAN.md and docs/EVOLUTION.md. Its process must meet or exceed BAIFAI’s. Keep failures and evaluate against the trusted predecessor. Require separate approval for any signed population change, OS acceptance and operation of a machine. An unsuccessful replay reopens the need with its counterexample.
 
 | Dependency | Evidence that would justify adoption |
 |---|---|
-| Persistent tasks, handoff and restoration | Replay revoked parents, obsolete assignments, pending orders and restored snapshots against the original external authority. No child can amplify a grant. Repeated calls conserve the budget. |
+| Persistent tasks, handoff and restoration | Exercise 3.2 to 3.4. Replay revoked parents, obsolete assignments, pending orders and restored snapshots against the original external authority. No child can amplify a grant. Repeated calls conserve the budget. |
 | Native Parley requests | Revisit the unsigned BFC-NATIVE-BYTES-019 request. Compare the AArch64 service and hosted replies byte for byte on the original non-storage workload. Exhaust a bounded request arena, require a typed error and a working next request, then verify unchanged memory use across 10,000 requests. |
-| Review of private trials | Exercise BFC-REVIEW-FIELDS-001 on the exact trial and artifact. Reject a swapped evidence kind or a stale trial before evaluation. Recheck affected dependencies before adoption. |
-| Building and distributing software | Rebuild the isolated guest and OS twice. Compare one node with three on the same workload. Record a synthetic endurance run separately from the public unattended job in 5.5. |
+| Review of private trials | Exercise 4.1 to 4.4 and BFC-REVIEW-FIELDS-001 on the exact trial and artifact. Reject a swapped evidence kind or a stale trial before evaluation. Recheck affected dependencies before adoption. |
+| Building and distributing software | Rebuild the isolated guest and OS twice. Compare one node with three on the same workload. Record a 30-day synthetic endurance run separately from the public unattended job in 5.5. |
 
 ### Training and adoption
 
@@ -157,9 +161,9 @@ Use [separate language and OS decisions](docs/EVOLUTION.md#adamant-and-the-langu
 
 Work to make BAIFAI known may start once 2.3 passes. Publication and outreach still need separate approval.
 
-The assigned Adamant A2 work goes on now, in its own workstream: durable task identity, authority, conserved budgets, orders with receipts, private trials and their adoption, handoff, and recovery after a restart. The OS and the language may record new needs at any time. A language change that A2 asks for still takes its place in the phases and passes the gate.
+Once the verification hold clears, the assigned Adamant A2 work continues in its own workstream on durable task identity, authority, conserved budgets, orders with receipts, private trials and their adoption, handoff, and recovery after a restart. The OS and the language may record new needs at any time. A language change that A2 asks for still takes its place in the phases and passes the gate.
 
-If B says **go**, the following work waits until the second pilot of 3.5 is complete. Otherwise it waits until phase 2 ends.
+While B is unresolved the following work stays paused. If B says **go**, it waits until the second pilot of 3.5 is complete. Otherwise it waits until phase 2 ends.
 
 Other new features for Adamant, new features for Beacon and Dripstone, more speed for Dripstone, the compiler on Adamant, more backends, shorter spellings, proofs of today's large verifiers, more library programs, and the jobs of the [signed population](docs/EVOLUTION.md) all wait. Repairs go on everywhere, and so does what has a date. Values that are stated instead of computed step by step ([results](bench/complex/RESULTS-derived.md)) stay in Dripstone: on programs that aren't about related data they saved almost nothing more.
 
