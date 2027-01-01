@@ -1,6 +1,6 @@
 # Language feedback from builds
 
-These are local proposals. Promotion requires the [evolution protocol](../docs/EVOLUTION.md). Record failures as well as successes. Each entry names an observation, language change, decisive test and current build status. Since 26 December 2026 every new entry is a file of its own in [ledger](ledger), this table with one row, so that two sessions never write into the same file. The entries below stay here.
+**What gets built is decided in [DEMANDS.md](DEMANDS.md)**, where every demand stands once, with its evidence and a state that its own programs show. This is the record behind it: read a row when you work on its demand, not the whole table. Record failures as well as successes. Since 26 December 2026 every new entry is a file of its own in [ledger](ledger): a line `Demand: NAME`, then this table with one row that names an observation, a language change and a decisive test. The entries below stay here, and the files in [demands](demands) name them by line. The last column says what held on the day of the entry. These are local proposals: promotion requires the [evolution protocol](../docs/EVOLUTION.md).
 
 | Iteration | Evidence | Recommendation and test | Status |
 |---|---|---|---|

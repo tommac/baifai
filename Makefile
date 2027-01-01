@@ -91,6 +91,7 @@ rebuild: $(OUT)/compiler.bf
 	cmp -s $(OUT)/again.bf $(OUT)/rebuilt.bf && rm $(OUT)/again.bf || mv $(OUT)/again.bf $(OUT)/rebuilt.bf # the same compiler keeps its date, and so all that it built
 	$(BAIFAI) run $(OUT)/rebuilt.bf --max-steps 50000000 --no-cache --json
 	$(MAKE) zero
+	$(MAKE) demands-check
 	$(PYTHON) evolution/check_build.py
 	$(PYTHON) evolution/profiles.py
 	$(PYTHON) -B evolution/products/run.py
@@ -290,6 +291,25 @@ $(CLI)/2/transcript.bf: tests/transcript.bfc $(CLI)/2/baifai
 	$(call CLI_BUILD,$(CLI)/2/baifai)
 $(CLI)/2/transcript: $(CLI)/2/transcript.bf $(CLI_BACKEND) $(CLI_RUNTIME)
 	$(CLI_BACKEND) --allow fs.read,fs.write,proc $< $(CLI_RUNTIME) $@.new && chmod +x $@.new && mv $@.new $@
+
+# What agents ask of the language, each demand once: evolution/demands.bfc runs the small programs in evolution/demands, works out which demands are met and
+# writes evolution/DEMANDS.md, with the one to build next at its top. `make demand NAME=loops` runs those of one demand. `make demands-count` counts again what
+# each demand would have touched, in about ten minutes; it needs the code library in BAIFAI_LIBRARY_REPO.
+.PHONY: demands demand demands-check demands-count
+RUN_DEMANDS = BAIFAI=$(CLI)/baifai BAIFAI_BACKEND=$(CLI_BACKEND) BAIFAI_RUNTIME=$(CLI_RUNTIME) BAIFAI_COMPILER=$(OUT)/rebuilt.bf $(CLI)/2/demands
+demands demand demands-check demands-count: $(CLI)/2/demands $(CLI)/baifai
+demands:
+	$(RUN_DEMANDS) write
+demands-check:
+	$(RUN_DEMANDS) check
+demand:
+	$(RUN_DEMANDS) run $(NAME)
+demands-count:
+	$(RUN_DEMANDS) count $(BAIFAI_LIBRARY_REPO)
+$(CLI)/2/demands.bf: evolution/demands.bfc $(CLI)/2/driver.bf $(CLI)/2/transcript.bf $(CLI)/2/baifai
+	$(call CLI_BUILD,$(CLI)/2/baifai)
+$(CLI)/2/demands: $(CLI)/2/demands.bf $(CLI_BACKEND) $(CLI_RUNTIME)
+	$(CLI_BACKEND) --allow fs.read,fs.write,files,proc $< $(CLI_RUNTIME) $@.new && chmod +x $@.new && mv $@.new $@
 
 # Signs the population ledger once the promotion checks have passed (evolution/promote.bfc says how): make promote ARGS='score --receipts DIR --signing-key FILE'
 .PHONY: promote promote-check meta-promote-check
