@@ -1,27 +1,27 @@
-BAIFAI 2.3.1 includes the command, compiler and guide for Apple silicon Macs and x86-64 Linux, including WSL on x86-64. The download needs no Rust, Python or Make. Intel Macs and ARM64 Linux can use the [previous 2.2.0 release](https://github.com/tommac/baifai/releases/tag/v2.2.0) with its own guide. The [public practice kit](/challenge/) requires 2.2.0.
+BAIFAI 2.3.2 includes the command, compiler and guide for Apple silicon Macs and x86-64 Linux, including WSL on x86-64. The download needs no Rust, Python or Make. Intel Macs and ARM64 Linux can use the [previous 2.2.0 release](https://github.com/tommac/baifai/releases/tag/v2.2.0) with its own guide. The [public practice kit](/challenge/) requires 2.2.0.
 
-**Recheck 2.3.0 results.** Short-form assertions could pass with a wrong answer. Pinned edits could test callers of old code. Rerun both checks with 2.3.1. If an old policy returns `E_POLICY_MISMATCH`, enroll again from the independently approved base and its external digest. Keep the new policy outside the workspace. See the [migration instructions](https://github.com/tommac/baifai/releases/tag/v2.3.1#migrating-pinned-edits).
+**Recheck 2.3.0 results.** Short-form assertions could pass with a wrong answer. Pinned edits could test callers of old code. Rerun both checks with 2.3.2. If an old policy returns `E_POLICY_MISMATCH`, enroll again from the independently approved base and its external digest. Keep the new policy outside the workspace. See the [migration instructions](https://github.com/tommac/baifai/releases/tag/v2.3.1#migrating-pinned-edits).
 
 <h2 id="1-build-the-cli">1. Install BAIFAI or build the compiler</h2>
 
 Use Bash or Zsh with curl, tar and shasum. For Apple silicon Macs and x86-64 Linux, these commands verify the checksum list and the archive before extraction.
 
 ```sh
-mkdir baifai-2.3.1 && cd baifai-2.3.1 && \
-base=https://github.com/tommac/baifai/releases/download/v2.3.1 && \
+mkdir baifai-2.3.2 && cd baifai-2.3.2 && \
+base=https://github.com/tommac/baifai/releases/download/v2.3.2 && \
 pkg="baifai-$(uname -s)-$(uname -m).tar.gz" && \
 curl -fsSL "$base/SHA256SUMS" -o sums && \
-echo "bc3675b55220d1f0a03eed15f1ea152fc09b0c89ef15ce358b1d160496ed18dc  sums" | shasum -a 256 -c - && \
+echo "4d24c3440b14c2dc72e15dfcb64e9412d0d9caa0348cbf0150eea73e35083382  sums" | shasum -a 256 -c - && \
 curl -fsSL "$base/$pkg" -o "$pkg" && \
 grep -F "  $pkg" sums | shasum -a 256 -c - && \
 tar xzf "$pkg" && export PATH="$PWD/baifai/bin:$PATH" && baifai --version
 ```
 
-The shell is now in `baifai-2.3.1`. The unpacked program and guide are in `baifai/`. The PATH setting applies to this shell. To keep the command, move the folder where you want it and link `baifai/bin/baifai` from a folder on your PATH. Keep the folder intact.
+The shell is now in `baifai-2.3.2`. The unpacked program and guide are in `baifai/`. The PATH setting applies to this shell. To keep the command, move the folder where you want it and link `baifai/bin/baifai` from a folder on your PATH. Keep the folder intact.
 
-The macOS download is unsigned. The [2.3.1 release](https://github.com/tommac/baifai/releases/tag/v2.3.1) contains the checksums.
+The macOS download is unsigned. The [2.3.2 release](https://github.com/tommac/baifai/releases/tag/v2.3.2) contains the checksums.
 
-Use the [2.3.1 build instructions](https://github.com/tommac/baifai/tree/v2.3.1#build-from-source) for the released sources. The Mac archive also includes the native backend used for rebuilding.
+Use the [2.3.2 build instructions](https://github.com/tommac/baifai/tree/v2.3.2#build-from-source) for the released sources. The Mac archive also includes the native backend used for rebuilding.
 
 ## 2. Give your agent the guide
 

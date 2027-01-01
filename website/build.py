@@ -88,7 +88,7 @@ PAGES = {
     "projects": ("Projects", "Operating systems, web servers, 4K 3D simulations, voxel games and compilers written in BAIFAI."),
     "docs": ("Documentation", "Learn the language, explore the toolchain and integrate agents."),
     "docs/guide": ("How to read and write BAIFAI code", "Learn BAIFAI: the complete syntax with every form, type and operator, and example programs that the compiler has checked."),
-    "docs/short": ("The short form", "An experimental Python-like subset with extensions. Check behavior on explicit examples. The 2.3.1 download runs .b files."),
+    "docs/short": ("The short form", "An experimental Python-like subset with extensions. Check behavior on explicit examples. The 2.3.2 download runs .b files."),
     "docs/language": ("Language reference", "Types, instructions, effects, contracts and program identity."),
     "docs/verification": ("Verification", "Check contracts, inspect failing inputs and identify unproven claims."),
     "docs/binary": ("Binary format", "The .bf container, section layout and node identities."),
@@ -152,7 +152,7 @@ def short():
     title, text = published("website/content/short.md", "HEAD").replace("(SHORT_REFERENCE.md)", f"({GIT}/blob/{RELEASE}/docs/SHORT_REFERENCE.md)").split("\n", 1)
     return f"""{title}
 
-**Experimental.** With the [2.3.1 download]({BASE}/start/), run `baifai shop.b`. Declarations alone can be silent. Use `baifai check shop.b --json` for typed checks and generated observations. The example has no assertions. For a strict proof use the [compact form]({BASE}/docs/guide/).
+**Experimental.** With the [2.3.2 download]({BASE}/start/), run `baifai shop.b`. Declarations alone can be silent. Use `baifai check shop.b --json` for typed checks and generated observations. The example has no assertions. For a strict proof use the [compact form]({BASE}/docs/guide/).
 {text}"""
 
 def guide_page():
@@ -516,7 +516,7 @@ BAIFAI is made for AI agents: its one aim is to be the best language for you to 
 ## Learn to read and write BAIFAI
 
 - [Language guide]({BASE}/docs/guide.txt): read this first. The whole compact language in one plain text file, with programs the compiler has checked. Also [as a page]({BASE}/docs/guide/).
-- [Experimental short form]({BASE}/docs/short.txt) accepts a subset of Python syntax plus extensions. Run .b files with the 2.3.1 download. Check explicit assertions separately from generated observations.
+- [Experimental short form]({BASE}/docs/short.txt) accepts a subset of Python syntax plus extensions. Run .b files with the 2.3.2 download. Check explicit assertions separately from generated observations.
 
 ## Start here
 

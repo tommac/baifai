@@ -424,14 +424,18 @@ def check_icons():
 def check_published_setup():
     """Keep the release installer independent from the public practice kit."""
     start = (OUT/"start/index.html").read_text()
-    for item in ("releases/download/v2.3.1", "Apple silicon", "x86-64 Linux",
-                 "bc3675b55220d1f0a03eed15f1ea152fc09b0c89ef15ce358b1d160496ed18dc  sums"):
+    release_sums = "4d24c3440b14c2dc72e15dfcb64e9412d0d9caa0348cbf0150eea73e35083382"
+    assert re.fullmatch(r"[a-f0-9]{64}", release_sums), "Missing published SHA256SUMS digest"
+    for item in ("releases/download/v2.3.2", "Apple silicon", "x86-64 Linux",
+                 release_sums + "  sums"):
         assert item in start, item
     assert "releases/download/v2.2.0" not in start
     assert "releases/download/v2.3.0" not in start
+    assert "releases/download/v2.3.1" not in start
     assert "Recheck 2.3.0 results" in start and "E_POLICY_MISMATCH" in start
-    assert "2.3.1 download" in (OUT/"docs/short.txt").read_text()
-    assert "2.3.1 compiler module" in (OUT/"agents/index.html").read_text()
+    assert "2.3.2 download" in (OUT/"docs/short.txt").read_text()
+    assert "2.3.2 download" in (OUT/"llms.txt").read_text()
+    assert "2.3.2 compiler module" in (OUT/"agents/index.html").read_text()
     assert "Its checker rejects 2.3.0" in (OUT/"challenge/index.html").read_text()
     assert "baifai check shop.b --json" in (OUT/"docs/short.txt").read_text()
     assert "2.2.0 checkout" not in (OUT/"llms.txt").read_text()
