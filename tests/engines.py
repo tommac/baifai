@@ -1097,7 +1097,7 @@ def rows(tried, made):
 
 def acted(calls, here, seed, linux):
     r, made, count = random.Random(seed), {}, collections.Counter(programs=1, acting=1); tried = acting(calls, made); bytes_ = shower("Y", made); count["calls"] = len(tried); count["traps"] = sum(t[3] is not None for t in tried)
-    if not linux: count += mocked(tried, made, bytes_, here, seed); permitted(functions(calls), here, r)
+    if not linux: count += mocked(tried, made, bytes_, here, seed); count += permitted(functions(calls), here, r) or collections.Counter()
     # The same calls on real files, for what doesn't depend on the clock or on chance
     proc = r.random() < .5; calls = [(f, args) for f, args in calls if not f.eff & {"clock", "rand"}]; tried = acting(calls, made := {}, (ECHO, TOUCH) if proc else ()); needs = set().union(*(t[0].eff for t in tried)) if tried else set()
     if not needs: return count
@@ -1333,6 +1333,25 @@ def late_proof():
     finally: prove = kept
 
 
+def late_permission():
+    """When permissions are compared, only the frozen command may run out of time or memory. Ours has to answer, and every other reply is compared."""
+    global reply
+    kept, fns = reply, functions(Acts("485e6d47b2/66").calls); empty = {"code": "E_RESOURCE", "message": "memory exceeded 8192 MiB"}
+    def late(): raise Wrong("release build-total: no end after 20 seconds")
+    cases = ((RUST, {"success": False, "diagnostics": [empty]}, True), (RUST, late, True), (FREE, {"success": False, "diagnostics": [empty]}, False), (FREE, late, False),
+             (RUST, {"success": True, "diagnostics": []}, False), (RUST, {"success": True, "diagnostics": [empty]}, False),
+             (RUST, {"success": False, "diagnostics": [empty, {"code": "E_TOTAL_UNPROVEN", "message": ""}]}, False))
+    for command, answer, counted in cases:
+        def reply(c, *args, here, seconds=60):
+            if c != command or args[0] != "build-total": return kept(c, *args, here=here, seconds=seconds)
+            return answer() if callable(answer) else answer
+        with tempfile.TemporaryDirectory(prefix="late-permission-") as d:
+            try: found = (permitted(fns, pathlib.Path(d), random.Random(0)) or {}).get("proofs without an end") == 1
+            except Wrong: found = False
+            finally: reply = kept
+        if found != counted: raise RuntimeError(f"{command.parent.name} says {'nothing in time' if callable(answer) else answer}: that is {'counted' if found else 'not counted'}")
+
+
 def shared_step():
     """Both folds must be named even if they share a single generated helper."""
     fns = {f.name: declare(f) for f in functions(Edge("3eb40b30fb/244").calls)}
@@ -1366,13 +1385,18 @@ def permitted(fns, here, r):
     ids = {k: v.lstrip("#") for k, v in reply(FREE, "inspect", "g.bf", here=here)["aliases"].items()}; does = {(e, ids[f.name]) for f in fns for e in effects(f.body, f, False)}
     if not does: return
     guards = {g for g in [*sorted(does), *((r.choice(ALL), ids[r.choice(fns).name]) for _ in range(3))] if r.random() < .6}; limited = {e for e, _ in guards}; wanted = {(e, i) for e, i in does if e in limited} - guards
-    # Both commands prove the body before checking permissions. Share one bounded wait,
-    # and fail on expiry even if all the other permission cases succeeded.
+    # Both commands prove the body before checking permissions. Share one bounded wait. Ours has to answer in it, and
+    # rightly. The frozen one follows each way through a function to its end and runs out of time or memory on a few small
+    # programs (485e6d47b2/66 and /122): these are counted as proofs without an end. Whatever else it says is compared.
     deadline = time.monotonic() + 600
     for c in (FREE, RUST):
         left = int(deadline - time.monotonic())
         if left <= 0: raise Wrong("permission comparison did not finish within 600 seconds")
-        said = reply(c, "build-total", "g.bfc", "g2.bf", *(f"--guard={e}={i}" for e, i in sorted(guards)), here=here, seconds=left)
+        try: said = reply(c, "build-total", "g.bfc", "g2.bf", *(f"--guard={e}={i}" for e, i in sorted(guards)), here=here, seconds=left)
+        except Wrong as slow:
+            if c == RUST and re.search(r"build-total: no end after \d+ seconds$", str(slow)): return collections.Counter({"proofs without an end": 1})
+            raise
+        if c == RUST and said["success"] is False and [d["code"] for d in said["diagnostics"]] == ["E_RESOURCE"]: return collections.Counter({"proofs without an end": 1})
         got = {(re.search(r"performs ([a-z.]+),", d["message"])[1], d["node_id"]) for d in said["diagnostics"] if d["code"] == "E_EFFECT_UNGUARDED"}
         if got != wanted: raise Wrong(f"{c.parent.name}: under {sorted(guards)} refused are {sorted(got)} and not {sorted(wanted)}")
         if said["success"] and {(g["effect"], g["node_id"]) for g in said.get("guarded", [])} != does & guards: raise Wrong(f"{c.parent.name}: under {sorted(guards)} it names as permitted {said.get('guarded')} and not {sorted(does & guards)}")
@@ -1601,6 +1625,7 @@ def main():
         projected_inputs()
         inlined_guards()
         late_proof()
+        late_permission()
         # Keep the byte list hidden behind a local name and the inlined calls
         # whose literal remainders made the two safety checks disagree.
         for case in ("238608f343/243", "small-guard-check/11", "3eb40b30fb/244", "d1fa5b35db/145", "2a9ba3e1a2/386", "141130f531/159", "3d777068b2/236", "eac1b3fab1/265", "1c54b156b4/6", "e8a643e2e4/306"):
