@@ -140,6 +140,30 @@ The [OS iteration ledger](../evolution/OS_ITERATIONS.md) accompanies the [OS pro
 
 `make os` additionally initializes a separate stable session in `target/os/`, records the guest compilation there, and uses `evolve report` and `evolve cluster` to produce a local draft and backlog. The receipt uses the normal replay settings. `proof.json` records strict totality separately. The draft's projected instruction counts are estimates and confer no promotion authority.
 
+### The list of demands
+
+[DEMANDS.md](../evolution/DEMANDS.md) says what the language is asked for and what to build next. Every row of the ledger belongs to one demand, and every demand is a file in [evolution/demands](../evolution/demands): the small programs that have to pass once it is met, the wrong ones that have to stay refused, its rows, and measures that count what it would have touched. [demands.bfc](../evolution/demands.bfc) describes the format, runs the programs and works out every state, so nobody writes "implemented" by hand:
+
+| State | Meaning |
+|---|---|
+| `met` | All its programs pass. |
+| `partly` | Some do. |
+| `open` | None does. |
+| `broken` | A wrong program is no longer refused. This comes before everything else and fails the rebuild. |
+| `locked` | Its programs pass only with a gene. Open it to everybody, or remove it. |
+| `unused` | They pass, but no counted program uses the form. Say why it stays, or remove it. |
+| `rejected` | A release has decided against it, with a line `demand NAME rejected COST REASON` in `evolution/releases/VERSION.txt`. It comes back by itself when its cost has grown. |
+
+The list is sorted by cost in attempts.
+
+- **The language got in your way:** add a ledger entry with the line `Demand: NAME`, and run `make demands`. If several attempts failed for want of it, say how many: `Demand: NAME 13`.
+- **No demand asks for it:** add a file. Write its programs first: one that fails today only because the feature is missing, and one that must never pass.
+- **You build a demand:** run `make demand NAME=...` until it passes, then `make demands`. A program shows one way to write it. If you build another, change the program with it, and check that it fails with the command from before.
+- **A demand is `broken`:** find an input on which the accepted program goes wrong. Then it is a false proof or a lost guard, and its repair comes first. Never make the command weaker for a program without such an input: it was never wrong, so put a wrong one in its place.
+- **You change a measure, or new trials have run:** `make demands-count` counts again in about ten minutes.
+
+`make rebuild` runs every program and refuses a list that doesn't say what they did.
+
 ## Mandatory promotion gate
 
 Use a clean checkout on a Mac with Apple silicon, with Make, Python 3.9+, Git, tar, zstd and Lean via elan. Prepare the [benchmark environment](../bench/README.md) under `target/bench-env`. Fetch the pinned [BAIFAIProver](https://github.com/tommac/BAIFAIProver) into its own checkout, or set `BAIFAI_PROVER` to a clean checkout at the same commit. This independent checker is written in Rust, so this gate needs Cargo. Nothing of it goes into BAIFAI.

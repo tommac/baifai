@@ -49,6 +49,7 @@ For paired model token measurements see the [benchmark protocol](../bench/README
 - `examples/selfhost.wire.json` & `examples/selfhost.bf`: archived 179-node compiler used for upgrade testing with `baifai bootstrap --seed examples/selfhost.bf`.
 - [The compact language showcase](../examples/ultra_total.bfc) exercises recursive variants, positional generics, pipelines, scans and arbitrary-precision integers.
 - `examples/total_showcase.bfc` & `examples/total_showcase.bf`: zero-crash proof-carrying `.bfc` module (`18 / 18` pure functions deductively `Proven`, `FLAG_TOTAL_PROVEN = 0x0004`) exercising monomorphized generics, named ADTs, saturating arithmetic, and `range`/`map`/`filter`/`fold` combinators.
+- [evolution/DEMANDS.md](../evolution/DEMANDS.md): what the language is asked for, each demand once, with its cost and a state that its own programs in `evolution/demands` show. Read it before proposing or building a change to the language.
 - `evolution/DOGFOODING_FEEDBACK_ARCHIVE.md` & `evolution/FORMAL_VERIFICATION_AUDIT.md`: complete archived feedback ledgers and incorporation matrices across Epoch #1, Epoch #2, and formal verification audits.
 
 ## Agent programming algorithm
