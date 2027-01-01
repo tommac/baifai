@@ -309,6 +309,29 @@ cli-check: meta-promote-check
 meta-promote-check: $(CLI)/baifai
 	$(PYTHON) -B tests/meta_promote.py $(CLI)/baifai $(OUT)/rebuilt.bf
 
+# May HEAD be released as VERSION? It may when the decisions in evolution/releases/VERSION.txt are complete and true (docs/EVOLUTION.md, "What gets
+# built"). LAST is the commit of the newest release on GitHub. A tag in this checkout can be stale, so there is no default.
+# `make release-numbers LAST=...` only shows the numbers, whenever you want to know where the work went.
+.PHONY: release-check release-numbers steer-check
+DEMANDS ?= $(OUT)/demands.txt
+release-check: $(CLI)/2/steer $(DEMANDS)
+	@test -n "$(VERSION)" -a -n "$(LAST)" || { echo "make release-check VERSION=2.4.0 LAST=the commit of the last release"; exit 1; }
+	@$< release $(VERSION) $(LAST) $(DEMANDS)
+release-numbers: $(CLI)/2/steer
+	@$< numbers $(LAST)
+# what the list of demands says now, with every program of it run again
+.PHONY: $(OUT)/demands.txt
+$(OUT)/demands.txt: $(CLI)/2/demands
+	@$< list > $@.new && mv $@.new $@
+$(CLI)/2/steer.bf: evolution/steer.bfc $(CLI)/2/baifai
+	$(call CLI_BUILD,$(CLI)/2/baifai)
+$(CLI)/2/steer: $(CLI)/2/steer.bf $(CLI_BACKEND) $(CLI_RUNTIME)
+	$(CLI_BACKEND) --allow fs.read,proc $< $(CLI_RUNTIME) $@.new && chmod +x $@.new && mv $@.new $@
+cli-check: steer-check
+steer-check: $(CLI)/2/steer $(CLI)/baifai
+	$(CLI)/baifai run $(CLI)/2/steer.bf --max-steps 3000000
+	$(PYTHON) -B tests/steer.py $<
+
 # The same command for Linux on x86-64, a static program, from the same module. toolchain/native_x86.bfc writes it; it takes all but the
 # instructions from toolchain/native.bfc (CLI_LOWERING, compiled). toolchain/native_linux.bfc is the runtime with the system calls of Linux.
 CLI_LOWERING ?= target/dripstone/native.bf

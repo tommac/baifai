@@ -62,5 +62,5 @@ BAIFAI `2.0.0` is a **breaking major release** (`FORMAT_VERSION = 2`, `IR_VERSIO
 ## Compatibility Rules
 
 - **Patch (`2.0.Z`):** Defect fixes, solver/prover coverage improvements, and performance optimizations preserving `.bf` v2 binary encoding and `NodeId` hashes.
-- **Minor (`2.Y.0`):** Backward-compatible CLI/daemon methods, optional JSON fields, and additional Tier-1/Tier-2 proof tactics without invalidating existing `.bf` v2 modules. An instruction or effect added under an unused tag, such as `fs.write`, belongs here: existing modules keep their bytes and `NodeId`s, and an older reader rejects a module that uses the new tag.
+- **Minor (`2.Y.0`):** Backward-compatible CLI/daemon methods, optional JSON fields, and additional Tier-1/Tier-2 proof tactics without invalidating existing `.bf` v2 modules. An instruction or effect added under an unused tag, such as `fs.write`, belongs here: existing modules keep their bytes and `NodeId`s, and an older reader rejects a module that uses the new tag. A word of the source language can go here too, once its removal is [decided](EVOLUTION.md#what-gets-built) in an earlier release: modules built from it stay valid.
 - **Major (`3.0.0`):** Changes to `.bf` container layout, opcode tag assignments, or `NodeId` hashing algorithms.

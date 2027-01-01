@@ -62,7 +62,8 @@ Read [AGENTS.md](AGENTS.md) first. These rules decide whether a change can be me
 
 - **BAIFAI only.** Programs, tools, generators and checkers are written in BAIFAI. Another language is allowed only as a test harness.
 - **Don't weaken the checker.** A new proof rule needs two controls in [proof_controls.json](evolution/proof_controls.json): a program it must accept and a similar one it must refuse.
-- **Language changes need a measured reason.** Add an entry to [the ledger](evolution/ITERATIONS.md), as a file of its own in [evolution/ledger](evolution/ledger), with what you saw, what you propose and a test that decides. New syntax must lower the total tokens of a paired trial or make something provable that wasn't.
+- **Language changes need a demand and a measured reason.** Name the demand in [the list](docs/EVOLUTION.md#what-gets-built) that your change meets. If none fits, add one, with what you saw and a small program that shows whether it is met. New syntax must lower the total tokens of a paired trial or make something provable that wasn't, and a program in this repository or in the library has to use it.
+- **Keep what a test guards.** If you delete a test file, say in the record of the next release, `evolution/releases/next.txt`, what became of its cases.
 - **Keep the guide true.** If you change syntax, an operator, a limit, an error code or a command, change [docs/GUIDE.md](docs/GUIDE.md) in the same commit and run `make guide`.
 - **Say what was shown.** A proof, a passing test, a bounded run and an emulator are different evidence. Include failed attempts.
 - **Leave signed files alone.** Maintainers sign `evolution/population.json`. Branch names that start with `gene/`, `receipt/`, `epoch/`, `strain/` or `recombine/` are reserved: the checks allow only certain files on them.
