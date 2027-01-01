@@ -219,7 +219,7 @@ $(CLI)/2/driver.bf: $(CLI)/2/driver.bfc $(CLI_PARTS:%=$(CLI)/2/%.bf)
 $(CLI)/1/baifai $(CLI)/2/baifai: %/baifai: %/driver.bf $(CLI_BACKEND) $(CLI_RUNTIME)
 	$(CLI_BACKEND) $(CLI_MAY) $< $(CLI_RUNTIME) $@.new && chmod +x $@.new && mv $@.new $@
 
-.PHONY: guarantees guarantees-replay guarantees-faults guarantees-coverage guarantees-model guarantees-trial
+.PHONY: guarantees guarantees-replay guarantees-faults guarantees-coverage guarantees-model guarantees-trial wrong-provers
 silent-check: guarantees guarantees-faults
 guarantees guarantees-replay: $(CLI)/baifai $(OUT)/rebuilt.bf
 	@$(PYTHON) -B tests/guarantees.py $(CLI)/baifai $(OUT)/rebuilt.bf $(if $(filter guarantees-replay,$@),--replay)
@@ -229,6 +229,9 @@ guarantees guarantees-replay: $(CLI)/baifai $(OUT)/rebuilt.bf
 	@$(PYTHON) -B tests/guarantee_literal_branches.py $(CLI)/baifai $(OUT)/rebuilt.bf
 guarantees-faults: $(CLI)/baifai $(OUT)/rebuilt.bf
 	@$(PYTHON) -B tests/guarantee_faults.py $(CLI)/baifai $(OUT)/rebuilt.bf
+# 20 provers with one rule broken, each built and shown the stored controls
+wrong-provers: $(CLI)/baifai $(OUT)/rebuilt.bf $(NATIVE)
+	@$(PYTHON) -B tests/wrong_provers.py $(CLI)/baifai $(OUT)/rebuilt.bf $(DRIP)/native $(DRIP)/native_rt.bf
 guarantees-coverage: $(CLI)/baifai $(OUT)/rebuilt.bf
 	@$(PYTHON) -B tests/guarantee_coverage.py $(CLI)/baifai $(OUT)/rebuilt.bf
 guarantees-trial: $(CLI)/baifai $(OUT)/rebuilt.bf
