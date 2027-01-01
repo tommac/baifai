@@ -65,7 +65,7 @@ On Apple silicon, `make start && make rebuild` builds `target/cli/baifai` from s
 - `run` defaults to 100,000 steps and depth 1,000 per test (`--max-steps N`, `--max-depth N`). `build-total` fixes these at 10,000,000 and 1,000.
 - `baifai faults FILE.bf --json` plants faults one by one and lists those that your tests miss.
 - `baifai part FILE.bfc NAME` shows a function, its dependencies and callers. `baifai put FILE.bfc` takes it back from stdin.
-- `baifai guide FILE.bfc [NAME ...]` selects guidance for a file or functions. `baifai guide WORD` looks up an operator.
+- `baifai guide FILE.bfc [NAME ...]` selects guidance for a file or functions. `baifai guide WORD` looks up an operator. `baifai guide short` gives a runnable `.b` example offline.
 
 ## Declarations: functions, types and tests
 
@@ -665,6 +665,7 @@ test large:(do
 | `E_CHANGED_GOAL` | A strict guest commit changed a protected definition. Restore the base requirement and its dependencies for the named `alias`, then change the implementation. |
 | `E_BASE_MISMATCH`, `E_POLICY_MISMATCH` | The base bytes or requirements differ from the operator's pin. Retrieve the approved input or policy from outside the edit. |
 | `E_CHANGED_TESTS` | Restore the approved tests, names and helpers. Only direct test calls to the chosen entry follow its new implementation. |
+| `E_CHANGED_NAMES`, `E_POLICY_CALLERS` | The approved tests would go on with the old code of `alias` while the name means something else. Let every caller follow the change, without `preserve_old_callers`, or keep the code and the name. |
 | `E_POLICY_ENTRY`, `E_POLICY_EFFECT` | The selected entry must have a postcondition. This policy version accepts only pure modules. |
 | `E_TEST_ASSERT` | a test failed; `witness.operands` has both sides |
 | `E_RESOURCE` | too many steps or nested calls, a text over 256 MiB, or half of the computer's memory or 8,192 MiB: `BAIFAI_MAX_MEMORY=N` |
@@ -672,7 +673,7 @@ test large:(do
 | `E_MODULE_SIZE` | a type over 16,384 parts, as by `(tup v v)` 14 times: use a list |
 | `E_PRECONDITION` in a test | the test calls a function with a value that its `?` forbids |
 
-For a direct guard or result check, the verifier can reuse `==` and `!=` between an integer parameter and a literal or another parameter, in either order. A compound precondition may still need a separate proof. A join keeps only shared facts. At 256 boolean facts, new comparison keys are skipped. If a proof stays open, keep the original contract.
+For a direct guard or result check, the verifier can reuse `==` and `!=` between an integer parameter and a literal or another parameter, in either order. A direct guard can establish a callee precondition. A compound precondition may still need a separate proof. A join keeps only shared facts. At 256 boolean facts, new comparison keys are skipped. If a proof stays open, keep the original contract.
 
 ```bfc
 !bf2 sentinel
@@ -740,7 +741,7 @@ baifai commit BASE.bf PATCH.json NEXT.bf --require-proven --edit-entry safe --re
 baifai commit NEXT.bf SECOND.json OUT.bf --require-proven --edit-entry safe --require-policy "$POLICY_SHA256" --json
 ```
 
-Match `proof_scope.artifact_sha256` to the bytes used. Both pins freeze tests and helpers and run all tests without I/O. Adding protected aliases or contracts needs separate approval (E_POLICY_MISMATCH). Keep hidden tests external. Rebuilding alone cannot show preservation.
+Match `proof_scope.artifact_sha256` to the bytes used. Both pins freeze tests and helpers, run all tests without I/O and keep every name on the code that the tests reach under it. Select as the entry the function that the test itself calls. Adding protected aliases or contracts needs separate approval (E_POLICY_MISMATCH). Keep hidden tests external. Rebuilding alone cannot show preservation.
 
 Guest `build-total` and `assemble --strict-total` successes include [proof_scope](https://github.com/tommac/baifai/blob/v2.3.0/docs/AGENT_PROTOCOL.md#evidence-for-a-strict-build-or-edit). `vm_refinement` and `native_refinement` stay `unproven`.
 
@@ -823,14 +824,36 @@ test summed:(assert (== (@sum_to 4) 10))
 
 [The agent protocol](https://baifai.dev/docs/protocol/) covers JSON source, patches and the server. Less common operators: `(copy x)`, `(proj 0 t)` for `(.0 t)`, `(ctor Name x)`, `(call @f x)`, `(@self x)` for a call to the function itself, and `fold_adt` for `cata`. Long names such as `add`, `eq`, `not`, `ushr` and `list_of` mean the same as `+`, `==`, `!`, `>>>` and `list`.
 
-**Short form (experimental).** `baifai FILE.b` or `baifai run FILE.b` interprets [short form](https://baifai.dev/docs/short/) or Python spelling with built-in modules, no Python or checkout.
+## Other forms: short form (.b, experimental)
 
+Save these lines as `square.b`. The standalone command includes the interpreter, typed checker and built-in modules. It needs no Python, checkout or network.
+
+```b
+square(x) = x * x
+show square(7)
+? square(7) == 49
+```
+
+`baifai square.b` prints `49` and `1 of 1 tests pass`. `show` can display a failure and still exit 0. Require each expected result with `?`. An explicit exception may display only its message. To check the class too, catch it in the interpreter and assert both `type(e).__name__` and `str(e)`.
+
+`baifai check square.b --json` infers types and runs the same assertion. Expect `"success":true`, `"written":{"status":"passed","assertions":1}` and `"exploration":{"status":"complete"}`. Generated calls give observations. Neither command proves the result for every input.
+
+- `baifai FILE.b` or `baifai run FILE.b` interprets [short form](https://baifai.dev/docs/short/) or Python spelling with shared mutable values, no typing, generation or retry. Failed checks exit 1, 30 million steps exit 3.
 - `baifai check FILE.b`, `baifai FILE.b --typed` and `baifai run FILE.b --typed` compile, run written checks and explore calls without expected answers. `baifai compile FILE.b NEW.bf` skips exploration and saves only on success to a new path. No interpreter fallback.
-- `--json` gives [typed diagnostics](https://github.com/tommac/baifai/blob/v2.3.0/docs/SHORT_REFERENCE.md#typed-command) (`line` from 1 or `null`, checked repairs). `baifai FILE.b --json` selects typed mode. Exits 0 success, 1 refusal or failed check, 2 usage or file error, 3 limit. Checks and exploration share 30 million VM steps, depth 1,000.
+- Typed initialization runs before written checks, even for an unused binding. A failed initializer blocks the artifact and cannot satisfy a later expected failure. Initialization adds zero assertions. A fresh numeric or text literal may feed later helpers when no earlier read can reach it. A class body, a read of a later binding, interpolation of a shared value or initialization after a test or display can give `E_SHORT_LOWER`. Keep the original effects, observations and order.
+- `--json` gives [typed diagnostics](https://github.com/tommac/baifai/blob/v2.3.0/docs/SHORT_REFERENCE.md#typed-command) (`line` from 1 or `null`, checked repairs). `baifai FILE.b --json` selects typed mode. Omit `--full` for `.b`. Exits 0 success, 1 refusal or failed check, 2 usage or file error, 3 limit. Checks and exploration share 30 million VM steps, depth 1,000.
 - Schema 1 separates `lowering.status`, `written.status`, `written.assertions` and `exploration.status`. Zero assertions give `absent` after completion. Exploration limit after passing assertions still exits 3 without artifact digest or proof. `next_action` is advisory.
-- `show f(2)` displays, `? f(2) == 4` checks. Interpreter uses shared mutable values, no typing, generation or retry. Failed checks exit 1, 30 million steps exit 3. For proof use strict `build-total`.
+- For a proof, state the required result in a compact source contract and use strict `build-total`.
+- In typed code, a top-level write can affect earlier aliases and later reads. Prefer a separate mutation statement. An assigned mutation result or an unsupported shared update can fail during lowering. A slice copies the outer list but may share its elements. A helper reading a top-level binding in a shared initializer can also cause a refusal.
+- In `? actual == expected`, the equality decides the test even when `actual` is true. An explicit default argument is evaluated on a successful lookup too. This applies to short `get`, `pop`, `setdefault` and `next`. The compact operator `get_or` retains its own behavior.
+- With a direct generator, `next`, `any` and `all` stop evaluating expressions after the decisive element. The typed loop can still spend steps traversing the source. A list comprehension evaluates every selected element. A key for a supported `min` or `max` generator runs before the following element. Equal keys keep the first result.
+- A value stored in a collection and read back can still be the same mutable value. This includes values moved by a list insertion, removal or reversal, and values copied from one key to another. Typed lowering refuses a possible second name when it cannot preserve an observable change. Tracing a binding or store can report `too many possible sources` when the search stops before it finishes. A popped element can still refer to a live value. A deeply nested collection can hide a mutable value. Either can cause a refusal before evaluation. A search for related places that does not finish is reported separately from a known change through two names. A generator that escapes a recognized consumer can also receive `E_SHORT_LOWER`. No written checks ran in either refusal. Preserve the source, including the order of failures.
+- A typed `next` through a helper can report `with types next() gives the first value each time if the iterator restarts` and ask for a direct generator. The parameter of a `min` or `max` key is local to the key. An outside name that could be captured by the loop can cause a lowering refusal.
+- In the short form `"none"` is text. A missing list element read as `xs[i]` can report `no place 2 (list index)`. Written tests can match the list, text or tuple suffix. The typed `show` display shortens a message in the form `line 3: no place 2 (list index)` to `line 3: no place 2`, including when an explicit failure uses that exact diagnostic format. The portable assertion is `fails "no place 2"`.
+- A missing item in `xs.index(x)` for a list raises `ValueError` without formatting `x` in the untyped interpreter. A handler sees `list.index(x): x not in list`, as on CPython 3.14. A scalar missing from a list can still appear in an uncaught `show` diagnostic such as `7 is not in list`. CPython 3.13 uses that older wording even in a handler.
 - Assigned `None` is a value. Unassigned reads fail, including after zero loop iterations.
 - `match` can name a local (`match = re.fullmatch(r"([a-z]+)" s)`). For patterns use `match x` with indented cases.
+- In the interpreter, `m.lastindex` identifies the last capture to close, even after a repeat.
 - Typed maps need one value type. Conflicts may name both literal keys. Before switching to records, preserve lookup, mutation and missing-key behavior.
 - Use distinct parameters. Both modes refuse duplicate arguments, including `f(1 x=3)` for `f(x y=2)`.
 - Untyped `f(x=1, **{"x": 2})` raises `TypeError` before calling `f`. Dictionary unpack keeps the last value.
