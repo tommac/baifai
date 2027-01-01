@@ -72,6 +72,7 @@ Each demand stands here once. Its state is what its small programs did when this
 | order-of-effects | A declared rule says what has to happen before or after an effect, and no path may leave it out | language | 3 |  |  | 3 | open |
 | recursion-in-a-circle | Functions that call each other are proven, and a number that is at least 0 and not 0 is at least 1 | proof | 3 |  |  | 3 | open |
 | steps-with-effects | The step of a fold or map may read files, call the net or belong to a recursion, and the loop shows it | language | 3 |  |  | 3 | open |
+| tail-transfer-evidence | A build can require a tail transfer and report its bound on live frames independently of call depth | machine | 3 |  |  | 3 | open |
 | text-with-holes | A text has named holes, and every value goes through the escaping that the text names | language | 3 |  |  | 3 | open |
 | difference-of-types | A type that doesn't fit is shown as the difference, and a wrong call with the operator's signature | reply | 2 |  |  | 2 | open |
 | file-in-program | A program takes the bytes of a file beside it into itself when it is built | language | 2 |  |  | 2 | open |

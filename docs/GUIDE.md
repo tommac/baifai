@@ -282,7 +282,9 @@ fn count_down(I)->I:(if (<= $0 0) 0 (@count_down (- $0 1)))
 fn length([I])->I ~ (list_len $0):(if (== (list_len $0) 0) 0 (sadd 1 (@length $0)))
 ```
 
-End a recursion with `<` or `<=`: the prover doesn't see that a number that is `>= 0` and `!= 0` is at least 1. A `fold` that carries the result along needs no measure, and no nested calls, of which a test may have 1,000:
+The guest VM runs [tail calls](https://github.com/tommac/baifai/blob/main/docs/LANGUAGE.md#tail-calls) like those in `lower_in` in a loop. Each still counts toward `--max-depth`.
+
+End a recursion with `<` or `<=`: the prover doesn't see that a number that is `>= 0` and `!= 0` is at least 1. A `fold` that carries the result along needs no measure or deep nesting:
 
 ```bfc
 !bf2 powers

@@ -6245,8 +6245,66 @@ fn query_bf_json(Bytes S B)->(+ S S):
 
 ; RegEnv: (region_name, params_handles, ret_handle_or_neg2, block_params_handles, regs_handles, cur_block)
 type RegEnv = (* S [I] I [I] [I] I)
-; VmCtx: (module, cfg, mocks, prims, body_doms, parent_frames)
-type VmCtx = (* Module VmCfg Mocks PrimTys {Bytes [[B]]} [Frame])
+; Unrecorded tail callers count against the same logical depth as saved frames.
+type VmCtx = (* Module VmCfg Mocks PrimTys {Bytes [[B]]} [Frame] I B)
+type VmCall = (* VmSt VmCtx Node [I] O<I> B)
+type VmSite = (* I I)
+type VmExit = (+ (* I VmSt) (* VmSt RegEnv I I O<I>))
+type VmRegion = (+ (* Diag VmSt) VmExit)
+type VmStart = (* I [I] [I] I)
+; A checked return needs its original arguments. A trace or failure also needs
+; the registers and block parameters at the call, even in a forwarding block.
+type VmPending = (* VmCtx Node RegEnv I I)
+type VmNext = (* VmCall [VmPending] I)
+type VmTurn = (+ EvalRes VmNext)
+fn vm_depth(VmCtx)->I:(w+ (list_len (.5 $0)) (.6 $0))
+fn vm_call_args(VmSt VmCtx Node Inst RegEnv O<I> B)->(+ (* Diag VmSt) VmCall):
+  (let ((mod (.0 $1)) (cfg (.1 $1)) (dst (.0 $3)) (imm (.2 $3)) (ops (.7 $3))
+        (args (@vm_read_opds_loop $0 $4 ops (list_len ops) (.3 $1)))
+        (st (.0 args)))
+    (if (>= (w+ (@vm_depth $1) 1) (.5 cfg))
+      (let ((fp (@vm_fail st $1 $2 "E_RESOURCE" (str_concat "call depth exceeded " (i64_to_str (.5 cfg))) (@mk_coord_inst (.0 $4) (.5 $4) dst (@inst_name 96 imm)) ops $4))
+            (d (@diag_with_detail (@diag_with_detail (.0 fp) "resource" "\"call_depth\"") "limit" (i64_to_str (.5 cfg)))))
+        (err (tup d (.1 fp))))
+      (let ((id (@inst_callee_id $3 $2))
+            (callee (if (== imm 1) $2 (@get_map_node (.3 mod) id)))
+            (same (if (!= imm 0) true (| (== id (.0 $2)) (@bytes_list_contains (.5 $2) (list_len (.5 $2)) id))))
+            (dec (if same $5 (none O<I>)))
+            (proven (== (.0 (@get_cert (.5 mod) (.0 $2))) 1))
+            (fs (if $6 (list_push (.5 $1) (tup (.0 $2) (.1 $4) (.0 $4) (.5 $4) dst)) (.5 $1)))
+            (cx (tup mod cfg (.2 $1) (.3 $1) (.4 $1) fs (if $6 (.6 $1) (w+ (.6 $1) 1)) (.7 $1))))
+        (ok (tup st cx callee (.1 args) dec proven)))))
+; Only copy and unconditional jumps can be delayed. A block parameter belongs
+; to its incoming edge, whereas a register keeps its identity across blocks.
+fn vm_tail_ref(Opd {I B} [B])->B:
+  (case (.0 $0) (6 (get_or $1 (.1 $0) false)) (5 (get_or $2 (.1 $0) false)) (_ false))
+fn vm_tail_index([Inst] I)->I ~ (clamp $1 0 9223372036854775807):
+  (if (<= $1 0) -1
+    (let ((i (w- $1 1)))
+      (case (.1 (@get_inst $0 i)) (96 i) (3 (@vm_tail_index $0 i)) (_ -1))))
+fn vm_tail_copies([Inst] I {I B} [B])->(+ U {I B}) ~ (ssub (list_len $0) $1):
+  (if (>= $1 (list_len $0)) (some $2)
+    (let ((i (@get_inst $0 $1)))
+      (if (!= (.1 i) 3) none
+        (@vm_tail_copies $0 (w+ $1 1) (map_put $2 (.0 i) (@vm_tail_ref (@get_opd (.7 i) 0) $2 $3)) $3))))
+fn vm_tail_cost([Block] I I {I B} [B] I I)->I ~ (clamp $6 0 9223372036854775807):
+  (if (<= $6 0) 0
+    (let ((b (@get_block $0 $1)) (t (.5 b)) (ins (.4 b)) (next (w+ $5 (w+ 1 (w- (list_len ins) $2)))))
+      (if (| (.1 b) (!= (.2 b) (none O<Opd>)) (!= (.3 b) (none O<Opd>))) 0
+        (match (@vm_tail_copies ins $2 $3 $4)
+          ((_) 0)
+          ((aliases)
+            (case (.0 t)
+              (0 (if (@vm_tail_ref (.1 t) aliases $4) next 0))
+              (1 (let ((edge (@get_brt (.2 t) 0)))
+                   (@vm_tail_cost $0 (.0 edge) 0 aliases (map (.1 edge) @vm_tail_ref aliases $4) next (w- $6 1))))
+              (_ 0)))))))
+fn vm_tail_site([Block] I)->VmSite:
+  (let ((ins (.4 (@get_block $0 $1))) (idx (@vm_tail_index ins (list_len ins))))
+    (if (< idx 0) (tup -1 0)
+      (let ((dst (.0 (@get_inst ins idx)))
+            (ticks (@vm_tail_cost $0 $1 (w+ idx 1) (map_put (map_new I B) dst true) (list B) 0 (list_len $0))))
+        (tup idx ticks))))
 
 fn default_val_slot()->ValSlot:(tup 0 0 0 0 "" b"" (list I) (list (* I I)))
 fn default_frame()->Frame:(tup b"" (list I) "body" 0 -1)
@@ -8028,29 +8086,8 @@ fn vm_exec_inst(I VmSt VmCtx Node [Block] Inst RegEnv (+ U I))->EvalRes ~ (clamp
                 (rv (@vm_mk_list st1 kty -1 ks)))
             (ok (tup (.1 rv) (.0 rv)))))
         (96
-          (let ((mod (.0 $2))
-                (nodes (.3 mod))
-                (callee (if (== imm 1)
-                          $3
-                          (if (== imm 2)
-                            (@get_map_node nodes (@get_bytes (.5 $3) ty1))
-                            (@get_map_node nodes bv))))
-                (same_scc (if (| (== imm 1) (== imm 2))
-                            true
-                            (| (== bv (.0 $3)) (@bytes_list_contains (.5 $3) (list_len (.5 $3)) bv))))
-                (cdec (if same_scc $7 (none (+ U I))))
-                (rargs (@vm_read_opds_loop $1 $6 ops (list_len ops) prims))
-                (st2 (.0 rargs))
-                (arg_hs (.1 rargs))
-                (pframes (.5 $2)))
-            (if (>= (w+ (list_len pframes) 1) (.5 cfg))
-              (let ((fp (@vm_fail st2 $2 $3 "E_RESOURCE" (str_concat "call depth exceeded " (i64_to_str (.5 cfg))) (@mk_coord_inst (.0 $6) (.5 $6) dst (@inst_name op imm)) ops $6))
-                    (d1 (@diag_with_detail (@diag_with_detail (.0 fp) "resource" "\"call_depth\"") "limit" (i64_to_str (.5 cfg)))))
-                (err (tup d1 (.1 fp))))
-              (let ((caller_prov (== (.0 (@get_cert (.5 mod) (.0 $3))) 1))
-                    (child_frames (list_push pframes (tup (.0 $3) (.1 $6) (.0 $6) (.5 $6) dst)))
-                    (child_vctx (tup mod cfg mocks prims (.4 $2) child_frames)))
-                (@vm_invoke_fn (w- $0 1) st2 child_vctx callee arg_hs cdec caller_prov)))))
+          (let ((c (@vm_call_args $1 $2 $3 $5 $6 $7 true)?))
+            (@vm_invoke_fn (w- $0 1) (.0 c) (.1 c) (.2 c) (.3 c) (.4 c) (.5 c))))
         (112
           (if (== (.0 cfg) false)
             (let ((fp (@vm_fail $1 $2 $3 "E_CAPABILITY" "runtime capability 'io.out' was not granted (pass --allow-io)" (@mk_coord_inst (.0 $6) (.5 $6) dst "emit") (list Opd o0) $6))
@@ -8242,7 +8279,7 @@ fn vm_try_fast_inst([ValSlot] [I] [I] I [I] Inst)->I:
 fn vm_eval_insts_loop(I VmSt VmCtx Node [Block] [Inst] I RegEnv (+ U I))->(+ (* Diag VmSt) (* RegEnv VmSt)):
   (if (<= $0 16)
     (err (@vm_fail $1 $2 $3 "E_RESOURCE" "VM internal call fuel exhausted" (@mk_coord_block (.0 $7) (.5 $7)) (list Opd) $7))
-    (@vm_eval_insts_cfg (w- $0 1) $1 $2 $3 $4 $5 $6 $7 $8))
+    (@vm_eval_insts_cfg (w- $0 1) $1 $2 $3 $4 $5 $6 $7 $8 0))
 
 fn vm_eval_inst_one(I VmSt VmCtx Node [Block] Inst RegEnv (+ U I))->(+ (* Diag VmSt) (* RegEnv VmSt)) ~ (clamp $0 0 100000000):
   (let ((dst (.0 $5))
@@ -8255,14 +8292,14 @@ fn vm_eval_inst_one(I VmSt VmCtx Node [Block] Inst RegEnv (+ U I))->(+ (* Diag V
             (env1 (tup (.0 $6) (.1 $6) (.2 $6) (.3 $6) regs1 (.5 $6))))
         (ok (tup env1 (.1 rv))))))
 
-fn vm_eval_insts_cfg(I VmSt VmCtx Node [Block] [Inst] I RegEnv (+ U I))->(+ (* Diag VmSt) (* RegEnv VmSt)) ~ (clamp $0 0 100000000):
+fn vm_eval_insts_cfg(I VmSt VmCtx Node [Block] [Inst] I RegEnv (+ U I) I)->(+ (* Diag VmSt) (* RegEnv VmSt)) ~ (clamp $0 0 100000000):
   (cfg
     (b0 ()
       (%0 @pos_or0 $6)
       (%1 proj 4 $7)
       (%2 proj 1 $2)
       (%3 @vm_fast_budget %2 $1)
-      (jmp (b1 0 %1 $1 0 %3 %0)))
+      (jmp (b1 $9 %1 $1 0 %3 %0)))
     (b1 (I [I] VmSt I I I) loop dec=^5
       (%100 copy ^0)
       (%101 copy ^1)
@@ -8436,19 +8473,19 @@ fn precompute_module_doms(Module)->{Bytes [[B]]}:
     (@precompute_module_doms_loop nodes nids (list_len nids)))
 
 fn mk_vm_ctx(Module VmCfg Mocks PrimTys)->VmCtx:
-  (tup $0 $1 $2 $3 (@precompute_module_doms $0) (list Frame))
+  (tup $0 $1 $2 $3 (@precompute_module_doms $0) (list Frame) 0 false)
 
-fn vm_eval_one_block(I VmSt VmCtx Node [Block] [[B]] S [I] I I I [I] [I] {I I} (+ U I))->(+ (* Diag VmSt) BlockCont) ~ (clamp $0 0 100000000):
+fn vm_eval_one_block(I VmSt VmCtx Node [Block] [[B]] S [I] I I I [I] [I] {I I} (+ U I) I)->(+ (* Diag VmSt) BlockCont) ~ (clamp $0 0 100000000):
   (if (<= $0 16)
     (let ((env0 (tup $6 $7 $8 $11 $12 $9)))
       (err (@vm_fail $1 $2 $3 "E_RESOURCE" "VM internal call fuel exhausted" (@mk_coord_block $6 $9) (list Opd) env0)))
     (let ((cfg (.1 $2))
           (prims (.3 $2))
           (blk (@get_block $4 $9))
-          (st0 (if (.3 cfg) (@vm_record_block_trace $1 cfg $3 $6 $9 $11) $1))
+          (st0 (if (& (.3 cfg) (== $15 0)) (@vm_record_block_trace $1 cfg $3 $6 $9 $11) $1))
           (env0 (tup $6 $7 $8 $11 $12 $9))
           (ins (.4 blk))
-          (ri (@vm_eval_insts_cfg (w- $0 1) st0 $2 $3 $4 ins (list_len ins) env0 $14)?)
+          (ri (@vm_eval_insts_cfg (w- $0 1) st0 $2 $3 $4 ins (list_len ins) env0 $14 $15)?)
           (env1 (.0 ri))
           (st1 (.1 ri))
           (st2 (match (.2 blk)
@@ -8568,18 +8605,20 @@ fn vm_eval_region(I VmSt VmCtx Node [Block] S [I] I (+ U I))->EvalRes ~ (clamp $
                  (if (@blocks_have_loop_dec $4 (list_len $4))
                    (.1 (@compute_dominators $4))
                    (list [B])))))
-      (@vm_eval_region_loop (w- $0 1) $1 $2 $3 $4 dom $5 $6 $7 $8)))
+      (@vm_plain_region (@vm_eval_region_loop (w- $0 1) $1 $2 $3 $4 dom $5 $6 $7 $8 (@vm_start) false))))
 
-fn vm_eval_region_loop(I VmSt VmCtx Node [Block] [[B]] S [I] I (+ U I))->EvalRes ~ (clamp $0 0 100000000):
+fn vm_eval_region_loop(I VmSt VmCtx Node [Block] [[B]] S [I] I (+ U I) VmStart B)->VmRegion ~ (clamp $0 0 100000000):
   (cfg
     (b0 ()
-      (%0 list_new I)
-      (%1 list_new I)
+      (%0 proj 1 $10)
+      (%1 proj 2 $10)
       (%2 map_new I I)
       (%3 proj 1 $2)
       (%4 @vm_rem_ticks %3 $1)
-      (jmp (b1 0 -1 %0 %1 %2 $1 %4)))
-    (b1 (I I [I] [I] {I I} VmSt I) loop dec=^6
+      (%20 proj 0 $10)
+      (%21 proj 3 $10)
+      (jmp (b1 %20 -1 %0 %1 %2 $1 %4 %21)))
+    (b1 (I I [I] [I] {I I} VmSt I I) loop dec=^6
       (%100 copy ^0)
       (%101 copy ^1)
       (%102 copy ^2)
@@ -8587,11 +8626,11 @@ fn vm_eval_region_loop(I VmSt VmCtx Node [Block] [[B]] S [I] I (+ U I))->EvalRes
       (%104 copy ^4)
       (%105 copy ^5)
       (%106 copy ^6)
+      (%107 copy ^7)
       (%900 w- $0 1)
-      (%5 @vm_eval_one_block %900 %105 $2 $3 $4 $5 $6 $7 $8 %100 %101 %102 %103 %104 $9)
-      (match %5 b2 b3))
+      (br $11 b6 b7))
     (b2 ((* Diag VmSt))
-      (%6 inj 0 EvalRes ^0)
+      (%6 inj 0 VmRegion ^0)
       (ret %6))
     (b3 (BlockCont)
       (%7 proj 0 ^0)
@@ -8604,12 +8643,38 @@ fn vm_eval_region_loop(I VmSt VmCtx Node [Block] [[B]] S [I] I (+ U I))->EvalRes
       (br %7 b4 b5))
     (b4 ()
       (%14 tup %8 %13)
-      (%15 inj 1 EvalRes %14)
+      (%22 inj 0 VmExit %14)
+      (%15 inj 1 VmRegion %22)
       (ret %15))
     (b5 ()
       (%16 proj 1 $2)
       (%17 @vm_rem_ticks %16 %13)
-      (jmp (b1 %8 %9 %10 %11 %12 %13 %17))))
+      (jmp (b1 %8 %9 %10 %11 %12 %13 %17 0)))
+    (b6 ()
+      (%23 @vm_tail_site $4 %100)
+      (%24 proj 1 %23)
+      (%25 > %24 0)
+      (br %25 b8 b7))
+    (b7 ()
+      (%5 @vm_eval_one_block %900 %105 $2 $3 $4 $5 $6 $7 $8 %100 %101 %102 %103 %104 $9 %107)
+      (match %5 b2 b3))
+    (b8 ()
+      (%26 tup $6 $7 $8 %102 %103 %100)
+      (%27 @vm_tail_prefix %900 %105 $2 $3 $4 %26 $9 %23)
+      (ret %27)))
+fn vm_tail_prefix(I VmSt VmCtx Node [Block] RegEnv O<I> VmSite)->VmRegion ~ (clamp $0 0 100000000):
+  (let ((cfg (.1 $2)) (idx (.0 $7)) (b (.5 $5)) (ins (.4 (@get_block $4 b)))
+        (st (if (.3 cfg) (@vm_record_block_trace $1 cfg $3 "body" b (.3 $5)) $1))
+        (r (@vm_eval_insts_cfg (w- $0 1) st $2 $3 $4 ins idx $5 $6 0)?)
+        (env (.0 r)) (i (@get_inst ins idx)) (coord (@mk_coord_inst "body" b (.0 i) (@inst_name 96 (.2 i))))
+        (charged (@vm_tick (.1 r) $2 $3 coord env)?))
+    (ok (inj 1 VmExit (tup charged env idx (.1 $7) $6))))
+fn vm_start()->VmStart:(tup 0 (list I) (list I) 0)
+fn vm_plain_region(VmRegion)->EvalRes:
+  (let ((r $0?))
+    (match r
+      ((value) (ok value))
+      ((jump) (err (tup (@mk_diag "E_INTERNAL" "unexpected transfer outside a function body") (.0 jump))))))
 
 fn vm_record_call_trace(VmSt VmCtx Node [I] I)->VmSt:
   (let ((cfg (.1 $1)))
@@ -8636,7 +8701,7 @@ fn vm_record_return_trace(VmSt VmCfg Node I I)->VmSt:
           (ev (@cat5 "{\"depth\":" (i64_to_str $3) ",\"event\":\"return\",\"node_id\":" nid_j (@cat3 ",\"value\":" val_j "}"))))
       (@vm_record_event $0 true ev)))
 
-fn vm_invoke_body(I VmSt VmCtx Node [I] (+ U I) B B)->EvalRes ~ (clamp $0 0 100000000):
+fn vm_invoke_body(I VmSt VmCtx Node [I] (+ U I) B)->VmRegion ~ (clamp $0 0 100000000):
   (if (<= $0 16)
     (let ((env0 (tup "entry" $4 -2 (list I) (list I) 0)))
       (err (@vm_fail $1 $2 $3 "E_RESOURCE" "VM internal call fuel exhausted" (@mk_coord_region "entry") (list Opd) env0)))
@@ -8693,10 +8758,13 @@ fn vm_invoke_body(I VmSt VmCtx Node [I] (+ U I) B B)->EvalRes ~ (clamp $0 0 1000
           (my_dec (.0 dec_pair))
           (st_after_dec (.1 dec_pair))
           (bblks (match (.3 regs) ((_) (list Block)) ((bs) bs)))
-          (body_res (@vm_eval_region (w- $0 1) st_after_dec $2 $3 bblks "body" $4 -2 my_dec)?)
-          (ret_h (.0 body_res))
-          (st_after_body (.1 body_res)))
-      (if $7
+          (dom (get_or (.4 $2) (.0 $3) (list [B]))))
+      (@vm_eval_region_loop (w- $0 2) st_after_dec $2 $3 bblks dom "body" $4 -2 my_dec (@vm_start) true)))
+fn vm_elide_post(VmCtx Node)->B:
+  (if (.2 (.1 $0)) (== (.0 (@get_cert (.5 (.0 $0)) (.0 $1))) 1) false)
+fn vm_post(I VmSt VmCtx Node [I] I)->EvalRes ~ (clamp $0 0 100000000):
+  (let ((st_after_body $1) (regs (.6 $3)) (ret_h $5))
+      (if (@vm_elide_post $2 $3)
         (ok (tup ret_h st_after_body))
         (match (.2 regs)
           ((_) (ok (tup ret_h st_after_body)))
@@ -8714,26 +8782,121 @@ fn vm_invoke_body(I VmSt VmCtx Node [I] (+ U I) B B)->EvalRes ~ (clamp $0 0 1000
                             (res_j (@val_to_json 4096 (.0 stq1) ret_h))
                             (fp (@vm_fail stq1 $2 $3 "E_POSTCONDITION" "function postcondition evaluated to false" (@mk_coord_region "post") (list Opd) envq))
                             (d1 (@diag_with_detail (.0 fp) "result" res_j)))
-                        (err (tup d1 (.1 fp))))))))))))))
+                        (err (tup d1 (.1 fp)))))))))))))
 
-fn vm_invoke_fn(I VmSt VmCtx Node [I] (+ U I) B)->EvalRes ~ (clamp $0 0 100000000):
-  (let ((cfg (.1 $2))
-        (mod (.0 $2))
-        (depth (list_len (.5 $2))))
+fn vm_invoke_fn(I VmSt VmCtx Node [I] O<I> B)->EvalRes ~ (clamp $0 0 100000000):
+  (let ((cfg (.1 $2)) (depth (@vm_depth $2)))
     (if (| (<= $0 16) (>= depth (.5 cfg)))
       (let ((d0 (@diag_with_detail (@diag_with_detail (@mk_diag "E_RESOURCE" (str_concat "call depth exceeded " (i64_to_str (.5 cfg)))) "resource" "\"call_depth\"") "limit" (i64_to_str (.5 cfg)))))
         (err (tup d0 $1)))
-      (let ((st1 (if (.3 cfg) (@vm_record_call_trace $1 $2 $3 $4 depth) $1))
-            (callee_prov (== (.0 (@get_cert (.5 mod) (.0 $3))) 1))
-            (trust (.2 cfg))
-            (elide_pre (& trust (& callee_prov $6)))
-            (elide_post (& trust callee_prov))
-            (res (@vm_invoke_body (w- $0 1) st1 $2 $3 $4 $5 elide_pre elide_post)))
-        (match res
-          ((fe) (err fe))
-          ((okr)
-            (let ((st4 (if (.3 cfg) (@vm_record_return_trace (.1 okr) cfg $3 depth (.0 okr)) (.1 okr))))
-              (ok (tup (.0 okr) st4))))))))
+      (let ((first (tup (tup $1 $2 $3 $4 $5 $6) (list VmPending) 0)))
+        (match (@vm_chain (w- $0 1) first (| (.3 cfg) (.7 $2)))
+          ((r) r)
+          ((_) (@vm_detailed (@vm_chain (w- $0 1) (@vm_detailed_start first) true) $1))))))
+fn vm_detailed_start(VmNext)->VmNext:
+  (let ((c (.0 $0)) (x (.1 c))
+        (cx (tup (.0 x) (.1 x) (.2 x) (.3 x) (.4 x) (.5 x) (.6 x) true)))
+    (tup (tup (.0 c) cx (.2 c) (.3 c) (.4 c) (.5 c)) (.1 $0) 0))
+; All VM effects are data in VmSt. Only a failed compressed run needs its
+; logical frames reconstructed. Restart from the identical state and limits,
+; including mock cursors and buffered output. Never commit either run twice.
+fn vm_detailed((+ EvalRes U) VmSt)->EvalRes:
+  (match $0 ((r) r) ((_) (err (tup (@mk_diag "E_INTERNAL" "tail return could not be reconstructed") $1))))
+fn vm_chain(I VmNext B)->(+ EvalRes U) ~ (clamp $0 0 100000000):
+  (cfg
+    (b0 ()
+      (%0 @vm_left $1)
+      (jmp (b1 $1 %0)))
+    (b1 (VmNext I) loop dec=^1
+      (%1 copy ^0)
+      (%2 w- $0 1)
+      (%3 @vm_turn %2 %1 $2)
+      (match %3 b2 b3))
+    (b2 (EvalRes)
+      (%4 @vm_complete %2 %1 ^0 $1)
+      (ret %4))
+    (b3 (VmNext)
+      (%5 @vm_left ^0)
+      (jmp (b1 ^0 %5))))
+fn vm_left(VmNext)->I:
+  (let ((c (.0 $0))) (@vm_rem_ticks (.1 (.1 c)) (.0 c)))
+fn vm_blocks(Node)->[Block]:(match (.3 (.6 $0)) ((_) (list Block)) ((bs) bs))
+fn vm_turn(I VmNext B)->VmTurn ~ (clamp $0 0 100000000):
+  (let ((c (.0 $1)) (cx (.1 c)) (f (.2 c)) (args (.3 c))
+        (st (if (.3 (.1 cx)) (@vm_record_call_trace (.0 c) cx f args (@vm_depth cx)) (.0 c)))
+        (skip (@vm_elide_post cx f))
+        (body (@vm_invoke_body (w- $0 1) st cx f args (.4 c) (& skip (.5 c)))))
+    (match body
+      ((e) (inj 0 VmTurn (err EvalRes e)))
+      ((out)
+        (match out
+          ((r) (inj 0 VmTurn (@vm_finish (w- $0 1) cx f args r)))
+          ((jump)
+            (let ((env (.1 jump)) (idx (.2 jump))
+                  (i (@get_inst (.4 (@get_block (@vm_blocks f) (.5 env))) idx))
+                  (save (| $2 (& (! skip) (!= (.2 (.6 f)) (none OptRegn)))))
+                  (next (@vm_call_args (.0 jump) cx f i env (.4 jump) save)))
+              (match next
+                ((e) (inj 0 VmTurn (err EvalRes e)))
+                ((child)
+                  (if save
+                    (inj 1 VmTurn (tup child (list_push (.1 $1) (tup cx f env idx (.2 $1))) 0))
+                    (inj 1 VmTurn (tup child (.1 $1) (sadd (.2 $1) (.3 jump)))))))))))))
+fn vm_finish(I VmCtx Node [I] (* I VmSt))->EvalRes ~ (clamp $0 0 100000000):
+  (let ((r (@vm_post (w- $0 1) (.1 $4) $1 $2 $3 (.0 $4))?) (cfg (.1 $1)))
+    (if (.3 cfg) (ok (tup (.0 r) (@vm_record_return_trace (.1 r) cfg $2 (@vm_depth $1) (.0 r)))) (ok r)))
+fn vm_resume(I VmPending (* I VmSt))->EvalRes ~ (clamp $0 0 100000000):
+  (let ((cx (.0 $1)) (f (.1 $1)) (env (.2 $1)) (idx (.3 $1)) (bs (@vm_blocks f))
+        (block (.5 env)) (ins (.4 (@get_block bs block))) (dst (.0 (@get_inst ins idx)))
+        (start (tup block (.3 env) (@regs_write (.4 env) dst (.0 $2)) (w+ idx 1)))
+        (dom (get_or (.4 cx) (.0 f) (list [B])))
+        (r (@vm_plain_region (@vm_eval_region_loop (w- $0 1) (.1 $2) cx f bs dom "body" (.1 env) -2 (none O<I>) start false))?))
+    (@vm_charge (.1 cx) (.4 $1) (@vm_finish (w- $0 1) cx f (.1 env) r)))
+fn vm_unwind(I [VmPending] EvalRes)->EvalRes ~ (clamp $0 0 100000000):
+  (cfg
+    (b0 ()
+      (%0 list_len $1)
+      (jmp (b1 %0 $2)))
+    (b1 (I EvalRes) loop dec=^0
+      (%1 copy ^0)
+      (%2 copy ^1)
+      (%3 <= %1 0)
+      (br %3 b2 b3))
+    (b2 () (ret %2))
+    (b3 () (match %2 b4 b5))
+    (b4 ((* Diag VmSt)) (ret %2))
+    (b5 ((* I VmSt))
+      (%4 w- %1 1)
+      (%5 list_get $1 %4)
+      (%6 copy ^0)
+      (match %5 b6 b7))
+    (b6 (U)
+      (%7 @vm_missing_return %6)
+      (ret %7))
+    (b7 (VmPending)
+      (%8 w- $0 1)
+      (%9 @vm_resume %8 ^0 %6)
+      (jmp (b1 %4 %9))))
+fn vm_missing_return((* I VmSt))->EvalRes:
+  (err (tup (@mk_diag "E_INTERNAL" "missing tail return") (.1 $0)))
+; Charge the skipped copies and terminators only after the callee succeeds.
+; On exhaustion, execute the suffixes in order to name the exact failed step.
+fn vm_complete(I VmNext EvalRes VmNext)->(+ EvalRes U) ~ (clamp $0 0 100000000):
+  (let ((cx (.1 (.0 $1))) (prior (.6 (.1 (.0 $3)))) (pending (.1 $1))
+        (r (@vm_charge (.1 cx) (.2 $1) $2))
+        (res (if (== (list_len pending) 0) r (@vm_unwind (w- $0 1) pending r))))
+    (match res
+      ((_) (if (& (== prior 0) (> (.6 cx) 0)) (inj 1 (+ EvalRes U) ()) (inj 0 (+ EvalRes U) res)))
+      ((_) (inj 0 (+ EvalRes U) res))))
+; An unrecorded caller always belongs to an enclosing vm_chain. Only the
+; outermost such chain retries, with detailed mode inherited by nested calls.
+; Its ordinary vm_tick supplies the witness and exact point of exhaustion.
+fn vm_charge(VmCfg I EvalRes)->EvalRes:
+  (if (== $1 0) $2
+    (let ((r $2?))
+      (if (> $1 (@vm_fast_budget $0 (.1 r)))
+        (err (tup (@mk_diag "E_RESOURCE" "return exceeds remaining steps") (.1 r)))
+        (ok (tup (.0 r) (@vm_add_steps (.1 r) $1))))))
 
 ; --- Trace & TestResult JSON Serialization + Test Selection & Execution ---
 
@@ -8798,7 +8961,7 @@ fn vm_exec_one_test_doms(Module VmCfg TypePool PrimTys {Bytes [[B]]} Node)->Test
             (tj (@test_result_to_json tname nid_hex false 0 0 "" (some (+ U Diag) dg) false tr0)))
         (tup false tname 0 0 "" (some (+ U Diag) dg) tj))
       (let ((st0 (@vm_state_new $2 $3))
-            (vctx (tup $0 $1 (.7 $5) $3 $4 (list Frame)))
+            (vctx (tup $0 $1 (.7 $5) $3 $4 (list Frame) 0 false))
             (bblks (match (.3 (.6 $5)) ((_) (list Block)) ((bs) bs)))
             (fuel (@vm_call_fuel $1))
             (res (@vm_eval_region fuel st0 vctx $5 bblks "body" (list I) -2 (none (+ U I)))))
@@ -9014,7 +9177,7 @@ fn search_open(Bytes)->(+ Diag Search):
 fn search_eval(Search VmSt Bytes [I] I B I)->(* I Diag):
   (let ((nd (@get_map_node (.3 (.0 $0)) $2))
         (cfg (tup false false false false $4 128 $5 $6))
-        (cx (tup (.0 $0) cfg (.7 nd) (.1 $0) (.2 $0) (list Frame)))
+        (cx (tup (.0 $0) cfg (.7 nd) (.1 $0) (.2 $0) (list Frame) 0 false))
         (fuel (@vm_call_fuel cfg))
         (none_yet (@mk_diag "" "")))
     (match (match (.1 (.6 nd))
