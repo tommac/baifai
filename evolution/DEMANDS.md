@@ -14,7 +14,7 @@ Each demand stands here once. Its state is what its small programs did when this
 |---|---|---|---|---|---|---|---|
 | closing-brackets | A closing bracket that closes nothing is taken out when only one deletion compiles | language | 329 | 297 (343) |  | 14 | open |
 | loops | A loop is said where it is used, can stop early and needs no written measure | language | 93 | 0 (7) | 8287 in 671 | 11 | open |
-| arithmetic-in-proofs | Safe arithmetic is one step for the prover, and ways that meet again are followed once | proof | 65 | 52 (134) | 175 in 113 | 12 | open |
+| arithmetic-in-proofs | Safe arithmetic is one step for the prover, and ways that meet again are followed once | proof | 66 | 52 (134) | 175 in 113 | 13 | open |
 | type-from-place | none, (some x), (ok x) and (err e) take their type from the place they stand in | language | 58 | 20 (12) | 3541 in 251 | 3 | open |
 | free-names | A word is refused as a name only where it could be read in two ways | language | 47 | 46 (0) |  | 1 | open |
 | default-for-missing | (get_or X d) takes the value out of every option and result, and reads a byte | language | 45 | 34 (0) | 1006 in 371 | 1 | open |
@@ -24,7 +24,7 @@ Each demand stands here once. Its state is what its small programs did when this
 | short-form-replies | The short form says where a check failed and with what, tries calls that nobody wrote, and ends calls that don't | short | 23 |  |  | 23 | partly, 1 of 2 |
 | everyday-operations | Sort, compare, split, find, slice, take, drop and repeat come with the language, for every type | language | 22 |  | 647 in 187 | 16 | open |
 | proof-within-a-budget | Each function is proven once within a budget in steps, and the reply names the one that used it up | proof | 22 | 11 (44) |  | 11 | open |
-| what-a-verdict-rests-on | A verdict is never given over nothing or by mistake, and it says what it took as given and who made it | proof | 19 |  |  | 19 | open |
+| what-a-verdict-rests-on | A verdict is never given over nothing or by mistake, and it says what it took as given and who made it | proof | 21 |  |  | 21 | open |
 | and-or-that-stop | "And" and "or" stop at the first argument that decides, and the prover knows it behind them | language | 18 |  | 1511 in 74 | 3 | open |
 | nothing-left-out-silently | A reply is short, says what it left out, and names a file that it can't read | reply | 17 |  |  | 17 | partly, 1 of 4 |
 | word-without-at | A word at the head that nothing defines is answered with what was meant: the call of a function, or the operator | reply | 16 | 14 (229) |  | 2 | open |
@@ -53,12 +53,12 @@ Each demand stands here once. Its state is what its small programs did when this
 | every-fault-at-once | One reply names every fault, each once, and none that only follows from another | reply | 5 |  |  | 5 | open |
 | layout-by-type | A declared layout gives its offsets and names to every other language that reads the same bytes | language | 5 |  |  | 5 | open |
 | nothing-unread | What a program makes and nobody reads is named: parameters, parts of a result, constants passed on, functions out of reach | reply | 5 |  |  | 5 | partly, 1 of 3 |
+| planted-faults | The command plants faults in a program and its checks and names those that no test notices | tool | 5 |  |  | 5 | open |
 | range-with-end | A range is given by its two ends, and by a step | language | 5 |  | 202 in 75 | 3 | open |
 | small-options | An option of a small value takes one machine word in lists, maps and tuples, so that nobody writes -1 for "none" | machine | 5 |  | 312 in 111 | 2 | open |
 | exact-command | A reply names the exact command and compiler, and a build can ask for one of them | tool | 4 |  |  | 4 | open |
 | foreign-callers | A caller in another language gets types for variants, and an input that breaks a precondition is refused the same way everywhere | tool | 4 |  |  | 4 | open |
 | lengths | The length of a list, text or map is at least 0 for the prover, at no extra cost | proof | 4 | 1 (22) |  | 3 | open |
-| planted-faults | The command plants faults in a program and its checks and names those that no test notices | tool | 4 |  |  | 4 | open |
 | remainders-and-shifts | A remainder and a shift to the right have a range that the prover knows | proof | 4 |  |  | 4 | open |
 | vectors-and-scenes | Games ask for vectors in fixed point, tables in columns, scenes and replicated state as declarations | language | 4 |  |  | 4 | open |
 | append-wait-swap | A program appends to a file, waits for a change, and replaces a file only if it still is what was read | language | 3 |  |  | 3 | open |

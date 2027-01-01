@@ -144,6 +144,20 @@ Prioritize missing operations by the number of complete entry points they unlock
 5. **Move to real compiler entry points.** Connect the existing Lean models of `bin.u8` and `bin.uleb128` to their loaded functions for every 64-bit argument. Then cover calls, tuples, tagged values, bytes and terminating loops, followed by the codec, linker, static checks and parser. Prove each pass for arbitrary accepted inputs before claiming universal compiler correctness. Include frontend lowering when the claim begins at compact source.
 6. **Cover effects and other targets.** Relate observable traces and budgets over arbitrary sequences of calls to the operator policy. Check exhaustion, denied effects and target-specific behavior. Establish separate results for native code, runtime interfaces and hardware assumptions.
 
+### Reproduce the first three experiments
+
+Use the rebuilt guest command on Apple silicon, Lean 4.37.1, the development model sources pinned by the [decoder test](../tests/guarantee_model.py), the companion checkout in `evolution/prover.lock` and a library checkout containing the frozen commit. The two companion paths can differ.
+
+```sh
+make proof-pilots BAIFAI_MODEL=../BAIFAIProver BAIFAI_PROVER=target/BAIFAIProver BAIFAI_LIBRARY_REPO=../baifai-library
+```
+
+- The [BAIFAI checker](../verification/loaded/README.md) decides one equality-branch rule. Lean checks the decoded checker, loaded example, integer handles and scalar branch semantics under an explicit arena bound. Mapping the inspected instructions to the model is still trusted. The test runs the unchanged program on the original and a deliberately altered interpreter. Shared defects can make a wrong answer satisfy a contract on the same interpreter.
+- The [three proposed library results](LIBRARY_RESULTS.md) add explicit postconditions to frozen copies. Independent review and promotion remain separate. Keep the original inventory unchanged.
+- The [compiler arithmetic test](../tests/guest_division_results.py) checks the pinned v3 image and the complete inspected graphs of `vm.checked_div` and `vm.checked_mod`. Lean proves the projected guards, exact error responses for zero and signed minimum divided by −1, and the quotient and remainder for every other signed pair. Remainders reconstruct the dividend with the quotient rounded toward zero and have magnitude below the divisor's. Both operations must reject a swapped implementation. Another 450 calls check the real guest VM on a boundary grid.
+
+The compiler proof trusts the inspector, graph projection, operation meanings and kernel. These three experiments provide no general VM, native, source lowering or checker theorem. They do not remove any strict compiler obligations or authorize deployment. Replay each experiment on changed bytes before making a claim.
+
 ## Release decision
 
 For each required property record the entry, reachable code, contract, semantic edition, assumptions, artifact, compiler, checker, loader, VM or native target, limits, proof statements, dependency versions and replay command. Identify unproved links. A required claim with missing, incompatible or stale evidence blocks that deployment. A confirmed false proof stops the release. Never infer whole-VM correctness from the count of passing tests or certified translations.
