@@ -73,7 +73,7 @@ CASES = [
     ("default under a method's name", "def append(m, x):\n    return len(m)\ndef f(x, acc=[]):\n    acc.append(x)\n    return append(acc, x)\na = f(1)", "f(1)", "== 2", "== 1", "default value"),
     # Who only reads a list or map can't tell whether it is shared.
     ("default that is read", "def f(x, ok=[1, 2], m={}, t=()):\n    n = len(t)\n    for a in ok:\n        n += a\n    return m.get(x, n) if x in ok else -n", "(f(1), f(3))", "== (3, -3)", "== (3, 3)", ""),
-    ("default handed to readers", "def f(n, seen=[1]):\n    if n == 0:\n        return g(seen)\n    return f(n - 1, seen)\ndef g(s):\n    return len(s)", "f(3)", "== 1", "== 0", ""),
+    ("default handed to readers", "def f(n, seen=[1]):\n    if n < 1 or n > 9:\n        return g(seen)\n    return f(n - 1, seen)\ndef g(s):\n    return len(s)", "f(3)", "== 1", "== 0", ""),
     ("default of then", "N = 1\ndef f(x=N):\n    return x\nN = 2", "f()", "== 1", "== 2", "default value"),
     ("default of a name inside", "def f(n):\n    def g(x=n):\n        return x\n    n = n + 1\n    return g()", "f(1)", "== 1", "== 2", "default value"),
     ("lambda with a default", "def f(n):\n    g = lambda x=n: x\n    n = n + 1\n    return g()", "f(1)", "== 1", "== 2", "unexpected ':'"),
