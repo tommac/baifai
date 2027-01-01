@@ -17,3 +17,7 @@ counts the rest, so `refused` is then a lower bound.
 ## Open
 
 - Name the functions that nobody examined, so that the next call can ask for exactly those.
+- The limit covers the tactic for sums, but not the scalarizer for variants. `os/aws/kernel.bfc` runs out of 2 GiB there, as it did before. With the sums tried first
+  it is proven in 0.1 seconds. That order isn't used, because it takes 40% longer over 1,453 sources and puts another tactic into certificates whose bytes are pinned.
+  Give every tactic a limit in steps, and go on with the next one. Test: this kernel is proven within 2 GiB, and the four certified digests in
+  `evolution/meta_manifest.json` stay as they are.
