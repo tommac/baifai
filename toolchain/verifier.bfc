@@ -64,7 +64,17 @@ type KnownCall = (* Bytes [I] I)
 ;  results of pure calls, text and byte constants by type and contents)
 ; and, without induction too, the function whose postcondition every return outside a call has to meet, or no bytes,
 ; and where the code comes from that is written next (`adt_at`), or "" if nobody asked
-type Contracts = (* B [Opd] (* B Bytes Opd) [KnownCall] [(* I Bytes I)] Bytes S)
+; and the laws of values
+type Contracts = (* B [Opd] (* B Bytes Opd) [KnownCall] [(* I Bytes I)] Bytes S Laws)
+; What the flat code knows about values beyond their lengths (`adt_lawful`): 0 if nothing, -1 if a reason is looked for, 1, or 2 inside the proof of such a law;
+; the first register for each operation on the same operands; the operand that stands for a register with the same value;
+; how a list, string, byte string or map was made: an operation and its arguments; the value for each operation on the same arguments;
+; the value that stands for an equal one; by how much a step function makes its accumulator longer, or -1 if that isn't known
+; the operation and operands of each register, and for each block what is known there because of the branches before it
+type Event = (* B Opd B I)
+type Laws = (* I {[I] Opd} {I Opd} {I (* I [I])} {[I] I} {I I} [(* Bytes I)] {I (* I [Opd] I)} {I {Opd Opd}} {I [Event]})
+; whether laws are used, and what is known about step functions
+type Known = (* I [(* Bytes I)])
 ; AdtCfgBuilder state:
 ; (types, tmap, aarena, blocks, next_reg, extra_params, base_param_count, extra_tag_bounds, allow_effect_ops, prefer_modular_proven, allow_opaque_eq, blocks that may still be unrolled, contracts)
 type AdtBuilder = (* [TypeEnt] {TypeEnt I} [AdtNode] [Blk] I [I] I [(* Opd I)] B B B I Contracts)
@@ -1836,11 +1846,15 @@ fn targets_can_reach([Blk] [I] I I)->B ? (>= $2 0) ~ (ssub (list_len $1) $2):
     (if (@cfg_can_reach $0 (get_or $1 $2 0) $3) true
       (@targets_can_reach $0 $1 (+ $2 1) $3)))
 
-fn blks_have_back_edge([Blk] I)->B ? (>= $1 0) ~ (ssub (list_len $0) $1):
+; Whether every edge leads to a block with a larger number, as a front end writes them without loops. Then there is no way back.
+fn is_later(B I I)->B:(& $0 (> $1 $2))
+fn blks_have_back_edge([Blk] I)->B:(if (foldi $0 true @edge_forward_at) false (@blks_reach_back $0 $1))
+fn edge_forward_at(B I Blk)->B:(& $0 (fold (@term_targets (.5 $2)) true @is_later $1))
+fn blks_reach_back([Blk] I)->B ? (>= $1 0) ~ (ssub (list_len $0) $1):
   (if (>= $1 (list_len $0)) false
     (let ((ts (@term_targets (.5 (get_or $0 $1 (@default_blk))))))
       (if (@targets_can_reach $0 ts 0 $1) true
-        (@blks_have_back_edge $0 (+ $1 1)))))
+        (@blks_reach_back $0 (+ $1 1)))))
 
 fn opt_regn_has_back_edge(OptRegn)->B:
   (if (.0 $0) (@blks_have_back_edge (.1 $0) 0) false)
@@ -2110,10 +2124,15 @@ fn dbm_with_work(Dbm I)->Dbm:
   (if (== (.6 $0) $1) $0
     (tup (.0 $0) (.1 $0) (.2 $0) (.3 $0) (.4 $0) (.5 $0) $1 (.7 $0) (.8 $0)))
 
-; What is left of $0 after one pass over the matrix of $1 variables. Nothing is left at 0.
+; What is left of $0 after one pass over the matrix of $1 variables. Nothing is left at 0. Without exact sums, a limited attempt has -2 minus what is left,
+; so that nothing is left at -2, and -1 is no limit.
 fn work_left(I I)->I:
-  (if (< $0 0) $0
-    (let ((cost (* $1 $1))) (if (> $0 cost) (- $0 cost) 0)))
+  (if (== $0 -1) $0
+    (let ((cost (* $1 $1)))
+      (if (< $0 0) (if (< $0 (- -2 cost)) (+ $0 cost) -2)
+        (if (> $0 cost) (- $0 cost) 0))))
+fn no_work(I)->B:(| (== $0 0) (== $0 -2))
+fn less_work(I I)->I:(if (== (< $0 $1) (& (>= $0 0) (>= $1 0))) $0 $1)
 
 ; A row of the matrix may end early: a cell that is not there is 0 on the diagonal and has no bound elsewhere. Row 0 is always complete.
 ; So a new variable costs two cells, not a whole row and column, and the collector has little to walk through.
@@ -2557,7 +2576,7 @@ fn dbm_join(Dbm Dbm)->Dbm:
             (m1 (@dbm_via_zero_rows m0 r0 0 n (list [I128])))
             (bfs (@dbm_intersect_bools (map_keys (.3 $0)) 0 (.3 $0) (.3 $1) (map_new SymVar B)))
             (nzs (@dbm_intersect_nz vars 1 m1 r0 (.4 $0) (.4 $1) (map_new SymVar B))))
-        (tup vars imap m1 bfs nzs false (if (< (.6 $0) (.6 $1)) (.6 $0) (.6 $1)) (list ExactSum) (& (.8 $0) (.8 $1))))))
+        (tup vars imap m1 bfs nzs false (@less_work (.6 $0) (.6 $1)) (list ExactSum) (& (.8 $0) (.8 $1))))))
 
 ; Region register definition lookup map `{reg_id -> (block_idx, Inst)}`
 fn build_reg_defs_insts([Inst] I I {I (* I Inst)})->{I (* I Inst)} ? (>= $1 0) ~ (ssub (list_len $0) $1):
@@ -2755,10 +2774,10 @@ fn apply_cond_rec(Dbm Opd B {I (* I Inst)} I I)->Dbm ~ (* 2 (clamp (- 4096 $5) 0
                                               (let ((other (if is_a0 b a))
                                                     (oo (@dbm_operand_var ne other db))
                                                     (s2 (.3 oo)))
-                                                (if (& (.0 oo) (@i128_eq (.2 oo) (@i128_zero)))
+                                                (@dbm_not_at (if (& (.0 oo) (@i128_eq (.2 oo) (@i128_zero)))
                                                   (@dbm_set_nonzero s2 (get_or (.0 s2) (.1 oo) (tup 0 0 0)))
-                                                  s2))
-                                              ne))
+                                                  s2) other 0 db))
+                                              (if (== (.0 b) 2) (@dbm_not_at ne a (.1 b) db) (if (== (.0 a) 2) (@dbm_not_at ne b (.1 a) db) ne))))
                                           st1)))))))))))))))))))))
 
 fn apply_cond(Dbm Opd B {I (* I Inst)} I)->Dbm:
@@ -2784,10 +2803,21 @@ fn dbm_atomic_eq(Dbm Opd B {I (* I Inst)})->Dbm:
             (@dbm_record_eq $0 (get_or ops 0 (tup 0 0)) (get_or ops 1 (tup 0 0)) (if (== op 32) $2 (! $2)))
             $0)))))
 
+; $0 where $1 isn't the number $2: At an end of its range that makes the range smaller.
+fn dbm_not_at(Dbm Opd I I)->Dbm:
+  (let ((r (@dbm_bounds $0 $1 $3)) (k (@i128_from_i64 $2)))
+    (if (! (.0 r)) $0
+      (let ((low (@i128_eq (.1 r) k)) (x (if (| low (@i128_eq (.2 r) k)) (@dbm_operand_var $0 $1 $3) (tup false 0 (@i128_zero) $0))))
+        (if (! (.0 x)) (.3 x)
+          (if low (@dbm_constrain_diff (.3 x) 0 k (.1 x) (.2 x) (tup -1 -1)) (@dbm_constrain_diff (.3 x) (.1 x) (.2 x) 0 k (tup -1 -1)))))))
 fn proves_bool_true_rec(Dbm Opd {I (* I Inst)} I I)->(* B Dbm) ~ (+ (* 2 (clamp (- 4096 $4) 0 4096)) 1):
   (if (.5 $0) (tup true $0)
-    (let ((kb (@eval_known_bool $0 $1 $3)))
+    (let ((kb (@eval_known_bool $0 $1 $3)) (df (get_or $2 (if (== (.0 $1) 6) (.1 $1) -1) (tup 0 (@default_inst)))) (ins (.1 df)))
       (if (& (.0 kb) (.1 kb)) (tup true $0)
+        ; Both parts of a conjunction. To refute it as a whole first would take as long again for each part of a long one.
+        (if (& (== (.1 ins) 39) (< $4 4095))
+          (let ((l (@proves_bool_true_rec $0 (get_or (.6 ins) 0 (tup 0 0)) $2 (.0 df) (+ $4 1))))
+            (if (.0 l) (@proves_bool_true_rec (.1 l) (get_or (.6 ins) 1 (tup 0 0)) $2 (.0 df) (+ $4 1)) l))
         (let ((neg (@apply_cond_rec $0 $1 false $2 $3 $4))
               (st (@dbm_with_work $0 (.6 neg))))
           (if (.5 neg) (tup true st)
@@ -2802,9 +2832,6 @@ fn proves_bool_true_rec(Dbm Opd {I (* I Inst)} I I)->(* B Dbm) ~ (+ (* 2 (clamp 
                         (a (get_or ops 0 (tup 0 0)))
                         (b (get_or ops 1 (tup 0 0))))
                     (case op
-                      (39 (let ((r1 (@proves_bool_true_rec st a $2 db (+ $4 1))))
-                            (if (== (.0 r1) false) r1
-                              (@proves_bool_true_rec (.1 r1) b $2 db (+ $4 1)))))
                       (40 (let ((r1 (@proves_bool_true_rec st a $2 db (+ $4 1))))
                             (if (.0 r1) r1
                               (@proves_bool_true_rec (.1 r1) b $2 db (+ $4 1)))))
@@ -2817,7 +2844,7 @@ fn proves_bool_true_rec(Dbm Opd {I (* I Inst)} I I)->(* B Dbm) ~ (+ (* 2 (clamp 
                       (32 (let ((r1 (@dbm_proves_le_diff st a b (@i128_zero) db)))
                             (if (== (.0 r1) false) r1
                               (@dbm_proves_le_diff (.1 r1) b a (@i128_zero) db))))
-                      (_ (tup false st))))))))))))
+                      (_ (tup false st)))))))))))))
 
 fn proves_bool_true(Dbm Opd {I (* I Inst)} I)->(* B Dbm):
   (if (.5 (@dbm_direct_eq $0 $1 false $2)) (tup true $0)
@@ -2931,6 +2958,10 @@ fn dbm_step_inst(Dbm Inst {I (* I Inst)} I B B)->(* B [Dbm]):
                          (& (@i128_le (.1 bb) (tup -1 -1)) (@i128_le (tup -1 -1) (.2 bb))))
                     (tup false (list Dbm))
                     (tup true (list Dbm (if (== op 19) (@dbm_relate_quotient s1 dv a b $3) s1)))))))))
+        ; a is never negative, and never above b if that is given (`adt_state`)
+        (121
+          (let ((x (@dbm_operand_var st a $3)) (low (if (.0 x) (@dbm_constrain_diff (.3 x) 0 (@i128_zero) (.1 x) (.2 x) (@i128_zero)) (.3 x))))
+            (tup true (list Dbm (if (& (.0 x) (== (.0 b) 2)) (@dbm_constrain_diff low (.1 x) (.2 x) 0 (@i128_zero) (@i128_from_i64 (.1 b))) low)))))
         ((32 33 34 35 36 37 38 39 40)
           (let ((pt (@proves_bool_true_rec st dst_op $2 $3 0))
                 (s1 (.1 pt)))
@@ -3060,7 +3091,7 @@ fn dbm_step_states_one([Dbm] I Inst {I (* I Inst)} I B B I [Dbm])->(* B [Dbm] I)
     ((_) (tup true $8 $7))
     ((st0)
       (let ((w1 (@work_left $7 (list_len (.0 st0)))))
-        (if (== w1 0) (tup false (list Dbm st0) -1)
+        (if (@no_work w1) (tup false (list Dbm st0) -1)
           (let ((st (@dbm_with_work st0 w1))
                 (sr (@dbm_step_inst st $2 $3 $4 $5 $6))
                 (out (if (& (.0 sr) (& (>= (.1 $2) 16) (<= (.1 $2) 20))) (map (.1 sr) @dbm_input_op $2) (.1 sr)))
@@ -3309,6 +3340,8 @@ fn dbm_copy_param_rel(Dbm I Dbm I I)->Dbm:
     ((sj) (@dbm_copy_bound $0 $3 (.0 (@dbm_var $0 (tup 1 $1 0))) (@dbm_cell (.2 $2) $4 sj))))
 fn dbm_copy_bound(Dbm I I I128)->Dbm:
   (if (@i128_lt $3 (@dbm_inf)) (@dbm_constrain_diff $0 $1 (@i128_zero) $2 (@i128_zero) $3) $0)
+; No list, string, byte string or map has more elements: each of them takes memory or at least a step of the program. Every proof rests on this.
+fn LONGEST()->I:4611686018427387903
 ; Keep the bounds between the result and each parameter (1) or pure input expression (64..83).
 ; Drop every region-local variable, even when the postcondition reuses its number.
 fn dbm_copy_ret_rel(Dbm SymVar Dbm I I)->Dbm:
@@ -4177,9 +4210,12 @@ fn try_prove_with_tuple_scalarize(ModRec NodeRec)->I:
                           (@try_prove_with_zones synth false -1 (.0 (.8 $1)))))))))))))))
 
 ; 7D. `tactic.adt_scalarize` + `tactic.opaque_equality` (`AdtCfgBuilder` in `src/verify.rs:3703-5145`)
-fn adt_new([TypeEnt] {TypeEnt I} [AdtNode] I B B B B I S)->AdtBuilder:
+; $10: the laws that are used
+fn adt_new([TypeEnt] {TypeEnt I} [AdtNode] I B B B B I S Known)->AdtBuilder:
   (tup $0 $1 $2 (list Blk) 0 (list I) $3 (list (* Opd I)) $4 $5 $6 $8
-    (tup $7 (list Opd) (tup false (@empty_bytes) (tup 0 0)) (list KnownCall) (list (* I Bytes I)) (@empty_bytes) $9))
+    (tup $7 (list Opd) (tup false (@empty_bytes) (tup 0 0)) (list KnownCall) (list (* I Bytes I)) (@empty_bytes) $9 (@no_laws $10)))
+fn no_laws(Known)->Laws:(tup (.0 $0) (map_new [I] Opd) (map_new I Opd) (map_new I (* I [I])) (map_new [I] I) (map_new I I) (.1 $0) (map_new I (* I [Opd] I)) (map_new I {Opd Opd}) (map_new I [Event]))
+fn no_lemmas(I)->Known:(tup $0 (list (* Bytes I)))
 
 fn adt_with_contracts(AdtBuilder Contracts)->AdtBuilder:
   (tup (.0 $0) (.1 $0) (.2 $0) (.3 $0) (.4 $0) (.5 $0) (.6 $0) (.7 $0) (.8 $0) (.9 $0) (.10 $0) (.11 $0) $1)
@@ -4237,24 +4273,33 @@ fn adt_at(AdtBuilder Term I I I)->AdtBuilder:
 fn adt_from(AdtBuilder S)->AdtBuilder:
   (let ((c (.12 $0)))
     (if (== (.6 c) $1) $0
-      (@adt_with_contracts $0 (tup (.0 c) (.1 c) (.2 c) (.3 c) (.4 c) (.5 c) $1))))
+      (@adt_with_contracts $0 (tup (.0 c) (.1 c) (.2 c) (.3 c) (.4 c) (.5 c) $1 (.7 c)))))
 
 ; what follows is written for the path that ends in block $1
 fn adt_from_exit(AdtBuilder I)->AdtBuilder:
   (@adt_from $0 (.3 (.5 (get_or (.3 $0) $1 (@default_blk)))))
 
-fn adt_emit_in(AdtBuilder I I [Opd])->(* Opd AdtBuilder):
+fn adt_emit_in(AdtBuilder I I [Opd])->(* Opd AdtBuilder):(let ((k (@adt_known $0 $1 $2 $3))) (if (.0 k) (tup (.1 k) $0) (let ((w (@adt_write $0 $1 $2 $3))) (if (== $2 120) w (tup (.0 w) (@adt_seen (.1 w) $1 (.0 w)))))))
+fn adt_write(AdtBuilder I I [Opd])->(* Opd AdtBuilder):
   (let ((dst (.4 $0))
         (b (get_or (.3 $0) $1 (@default_blk)))
         (ins (tup dst $2 0 0 (.6 (.12 $0)) (@empty_bytes) $3))
         (nb (tup (.0 b) (.1 b) (.2 b) (.3 b) (list_push (.4 b) ins) (.5 b)))
         (nbs (match (list_set (.3 $0) $1 nb) ((_) (.3 $0)) ((xs) xs))))
     (tup (tup 6 dst)
-         (tup (.0 $0) (.1 $0) (.2 $0) nbs (+ dst 1) (.5 $0) (.6 $0) (.7 $0) (.8 $0) (.9 $0) (.10 $0) (.11 $0) (.12 $0))))
+         (@adt_note_op (tup (.0 $0) (.1 $0) (.2 $0) nbs (+ dst 1) (.5 $0) (.6 $0) (.7 $0) (.8 $0) (.9 $0) (.10 $0) (.11 $0) (.12 $0)) dst $2 $3)))
 
+; How many regions may still be written, and in the upper bits how many may be tried. An inlined call that doesn't fit is given up for what its proof
+; promises, and the regions count as not written. Calls inside calls could try that again and again without an end, so what was tried stays counted.
+fn adt_steps(I)->I:(+ (* (* 1048576 64) (clamp $0 0 1048575)) (clamp $0 0 1048575))
+; builder $0, from before the attempt that ended with $1
+fn adt_gave_up(AdtBuilder AdtBuilder)->AdtBuilder:
+  (tup (.0 $0) (.1 $0) (.2 $0) (.3 $0) (.4 $0) (.5 $0) (.6 $0) (.7 $0) (.8 $0) (.9 $0) (.10 $0)
+    (bor (band (.11 $1) -1048576) (band (.11 $0) 1048575)) (.12 $0))
+fn adt_spent(AdtBuilder)->B:(| (< (.11 $0) 1048576) (== (band (.11 $0) 1048575) 0))
 fn adt_tick_budget(AdtBuilder)->(* B AdtBuilder):
-  (let ((ns (- (.11 $0) 1)))
-    (if (< ns 0) (tup false $0)
+  (let ((ns (wsub (.11 $0) 1048577)))
+    (if (@adt_spent $0) (tup false $0)
       (tup true (tup (.0 $0) (.1 $0) (.2 $0) (.3 $0) (.4 $0) (.5 $0) (.6 $0) (.7 $0) (.8 $0) (.9 $0) (.10 $0) ns (.12 $0)))))
 
 fn flatten_adt_type_list(I [TypeEnt] [I] I [I])->(* B [I]) ~ (clamp $0 0 4096):
@@ -4372,7 +4417,8 @@ fn default_adt_val(I I AdtBuilder)->(* B I AdtBuilder) ~ (clamp $0 0 4096):
                     (let ((al (@adt_alloc_node (.2 rl) (tup 2 (tup 2 0) 0 (.1 rl)))))
                       (tup true (.0 al) (.1 al)))))
                 (if (| (== tag 3) (| (== tag 4) (| (== tag 18) (== tag 19))))
-                  (let ((al (@adt_alloc_opaque $2 $1))) (tup true (.0 al) (.1 al)))
+                  ; stands for a value that isn't there, so any one will do
+                  (let ((al (if (@adt_lawful $2) (@adt_alloc_node $2 (tup 3 (tup 2 0) $1 (list I))) (@adt_alloc_opaque $2 $1)))) (tup true (.0 al) (.1 al)))
                   (tup false 0 $2)))))))))
 
 fn rebuild_adt_list_bps(I [I] I AdtBuilder I I [I])->(* B [I] AdtBuilder I) ~ (clamp $0 0 4096):
@@ -4438,7 +4484,7 @@ fn adt_name_lengths(I AdtBuilder I I)->(* I AdtBuilder I) ~ (clamp $0 0 4096):
               (al (@adt_alloc_node $1 (tup 3 len (.2 nd) (list I))))
               (c (.12 (.1 al))))
           (tup (.0 al)
-               (@adt_with_contracts (.1 al) (tup (.0 c) (list_push (.1 c) len) (.2 c) (.3 c) (.4 c) (.5 c) (.6 c)))
+               (@adt_with_contracts (.1 al) (tup (.0 c) (list_push (.1 c) len) (.2 c) (.3 c) (.4 c) (.5 c) (.6 c) (.7 c)))
                (+ $3 1)))
         (let ((r (@adt_name_list (- $0 1) $1 (.3 nd) 0 $3 (list I)))
               (al (@adt_alloc_node (.1 r) (tup (.0 nd) (.1 nd) (.2 nd) (.0 r)))))
@@ -4472,11 +4518,11 @@ fn adt_find_constant([(* I Bytes I)] I I Bytes)->(* B I) ? (>= $1 0) ~ (ssub (li
 fn adt_constant(AdtBuilder I Bytes)->(* B I AdtBuilder):
   (let ((known (@adt_find_constant (.4 (.12 $0)) 0 $1 $2)))
     (if (.0 known) (tup true (.1 known) $0)
-      (let ((v (@adt_fresh $0 $1))
+      (let ((v (if (@adt_lawful $0) (@adt_alloc_node $0 (tup 3 (tup 2 (bytes_len $2)) $1 (list I))) (@adt_fresh $0 $1)))
             (ab (.1 v))
             (c (.12 ab)))
         (tup true (.0 v)
-          (if (.0 c) (@adt_with_contracts ab (tup true (.1 c) (.2 c) (.3 c) (list_push (.4 c) (tup $1 $2 (.0 v))) (.5 c) (.6 c))) ab)))))
+          (if (.0 c) (@adt_with_contracts ab (tup true (.1 c) (.2 c) (.3 c) (list_push (.4 c) (tup $1 $2 (.0 v))) (.5 c) (.6 c) (.7 c))) ab)))))
 
 ; The option that `list_get` and `byte_at` return: element $4 exactly when `0 <= i < len`.
 fn adt_element_at(AdtBuilder I Opd Opd I)->(* B I AdtBuilder):
@@ -4499,7 +4545,7 @@ fn adt_branch(AdtBuilder I Opd I I)->AdtBuilder:
 fn adt_assume(AdtBuilder I Opd)->(* I AdtBuilder):
   (let ((holds (@adt_new_blk $0))
         (never (@adt_new_blk (.1 holds))))
-    (tup (.0 holds) (@adt_branch (.1 never) $1 $2 (.0 holds) (.0 never))))
+    (tup (.0 holds) (@adt_told (@adt_branch (.1 never) $1 $2 (.0 holds) (.0 never)) (.0 holds) $1 $2 true false)))
 
 fn adt_assume_all(AdtBuilder I [Opd] I)->(* I AdtBuilder) ? (>= $3 0) ~ (ssub (list_len $2) $3):
   (match (list_get $2 $3)
@@ -4519,7 +4565,7 @@ fn adt_identified(I AdtBuilder I)->B ~ (clamp $0 0 4096):
   (let ((nd (@adt_get_node $1 $2)))
     (if (<= $0 0) false
       (if (== (.0 nd) 0) true
-        (if (== (.0 nd) 3) (== (.0 (.1 nd)) 3)
+        (if (== (.0 nd) 3) (| (@adt_lawful $1) (== (.0 (.1 nd)) 3))
           (@adt_identified_list (- $0 1) $1 (.3 nd) 0)))))
 
 fn adt_same_list(I AdtBuilder [I] [I] I)->B ~ (clamp $0 0 4096):
@@ -4533,8 +4579,9 @@ fn adt_same(I AdtBuilder I I)->B ~ (clamp $0 0 4096):
   (let ((a (@adt_get_node $1 $2))
         (b (@adt_get_node $1 $3)))
     (if (== $2 $3) true
+      (if (@adt_lawful $1) (== (@adt_key $0 $1 $2 (list I)) (@adt_key $0 $1 $3 (list I)))
       (if (| (<= $0 0) (| (!= (.0 a) (.0 b)) (| (!= (.1 a) (.1 b)) (!= (.2 a) (.2 b))))) false
-        (@adt_same_list (- $0 1) $1 (.3 a) (.3 b) 0))))
+        (@adt_same_list (- $0 1) $1 (.3 a) (.3 b) 0)))))
 
 fn adt_find_result(AdtBuilder [KnownCall] I Bytes [I])->(* B I) ? (>= $2 0) ~ (ssub (list_len $1) $2):
   (match (list_get $1 $2)
@@ -4550,7 +4597,7 @@ fn adt_result_of(AdtBuilder NodeRec [I])->(* I AdtBuilder):
       (let ((v (@adt_fresh $0 (.3 $1)))
             (c (.12 (.1 v))))
         (if again
-          (tup (.0 v) (@adt_with_contracts (.1 v) (tup (.0 c) (.1 c) (.2 c) (list_push (.3 c) (tup (.0 $1) $2 (.0 v))) (.4 c) (.5 c) (.6 c))))
+          (tup (.0 v) (@adt_with_contracts (.1 v) (tup (.0 c) (.1 c) (.2 c) (list_push (.3 c) (tup (.0 $1) $2 (.0 v))) (.4 c) (.5 c) (.6 c) (.7 c))))
           v))))
 
 ; Conditions that follow from `a == b`. Leaving one out only weakens what is known.
@@ -4586,6 +4633,8 @@ fn adt_mux(I AdtBuilder I Opd I I)->(* B I AdtBuilder) ~ (clamp $0 0 4096):
           (nf (@adt_get_node $1 $5))
           (kt (.0 nt))
           (kf (.0 nf)))
+      (if (if (@adt_lawful $1) (@adt_same $0 $1 $4 $5) false) (tup true $4 $1)
+      (if (if (@adt_lawful $1) (== (.0 (@adt_here $1 $2 $3)) 1) false) (tup true (if (== (.1 (@adt_here $1 $2 $3)) 1) $4 $5) $1)
       (if (& (== kt 0) (== kf 0))
         (let ((em (@adt_emit_in $1 $2 41 (list Opd $3 (.1 nt) (.1 nf))))
               (al (@adt_alloc_scalar (.1 em) (.0 em))))
@@ -4606,9 +4655,10 @@ fn adt_mux(I AdtBuilder I Opd I I)->(* B I AdtBuilder) ~ (clamp $0 0 4096):
                 (let ((al (@adt_alloc_opaque $1 (.2 nt))))
                   (tup true (.0 al) (.1 al)))
                 (let ((em (@adt_emit_in $1 $2 41 (list Opd $3 (.1 nt) (.1 nf))))
-                      (al (@adt_alloc_node (.1 em) (tup 3 (.0 em) (.2 nt) (list I)))))
+                      (al (if (@adt_lawful $1) (let ((c (@adt_alloc_scalar (.1 em) $3))) (@adt_made (.1 c) (.2 nt) (.0 em) 41 (list I (.0 c) $4 $5)))
+                            (@adt_alloc_node (.1 em) (tup 3 (.0 em) (.2 nt) (list I))))))
                   (tup true (.0 al) (.1 al))))
-              (tup false 0 $1)))))))
+              (tup false 0 $1)))))))))
 
 fn adt_eq_tup_list(I AdtBuilder I [I] [I] I Opd)->(* B Opd AdtBuilder) ~ (clamp $0 0 4096):
   (if (<= $0 0) (tup false $6 $1)
@@ -4635,6 +4685,8 @@ fn adt_eq(I AdtBuilder I I I)->(* B Opd AdtBuilder) ~ (clamp $0 0 4096):
           (nb (@adt_get_node $1 $4))
           (ka (.0 na))
           (kb (.0 nb)))
+      (if (if (@adt_lawful $1) (@adt_same $0 $1 $3 $4) false) (tup true (tup 1 1) $1)
+      (if (& (& (== ka 3) (== kb 3)) (& (@adt_lawful $1) (== (.2 na) (.2 nb)))) (@adt_law_eq (- $0 1) $1 $2 $3 $4)
       (if (& (== ka 3) (& (== kb 3) (& (.10 $1) (& (== (.2 na) (.2 nb)) (| (== (.2 na) 3) (== (.2 na) 4))))))
         (let ((ur (@adt_alloc_unconstrained_ret $1 1))
               (un (@adt_get_node (.1 ur) (.0 ur))))
@@ -4654,7 +4706,7 @@ fn adt_eq(I AdtBuilder I I I)->(* B Opd AdtBuilder) ~ (clamp $0 0 4096):
                 (if (== (.0 rs) false) rs
                   (let ((em_f (@adt_emit_in (.2 rs) $2 39 (list Opd (.0 em_t) (.1 rs)))))
                     (tup true (.0 em_f) (.1 em_f)))))
-              (tup false (tup 1 0) $1)))))))
+              (tup false (tup 1 0) $1)))))))))
 
 fn adt_lookup_op(AdtBuilder Opd [I] (* B I) [I] {I I})->(* B I AdtBuilder):
   (let ((k (.0 $1)) (v (.1 $1)))
@@ -4785,6 +4837,477 @@ fn adt_any_step_args(AdtBuilder NodeRec (* B I) [I] NodeRec (* B Opd))->(* [I] A
 fn adt_any_position(AdtBuilder)->(* Opd AdtBuilder):
   (let ((i (@adt_fresh $0 2))) (tup (.1 (@adt_get_node (.1 i) (.0 i))) (.1 i)))
 
+; ----------------------------------------------------------------------------------------------------------------------------
+; Laws of values (`tactic.linear`). Every value of the flat code is fixed in one run, and a pure operation on equal arguments gives equal results. So
+; what an operation gives on arguments that nothing is known about is one unknown number for each operation and arguments, and whoever asks again gets
+; the same one. A list, string, byte string or map keeps how it was made, and reading from it gives back what was written.
+; ----------------------------------------------------------------------------------------------------------------------------
+fn adt_lawful(AdtBuilder)->B:(> (.0 (.7 (.12 $0))) 0)
+fn laws_of(AdtBuilder)->Laws:(.7 (.12 $0))
+fn adt_with_laws(AdtBuilder Laws)->AdtBuilder:
+  (let ((c (.12 $0))) (@adt_with_contracts $0 (tup (.0 c) (.1 c) (.2 c) (.3 c) (.4 c) (.5 c) (.6 c) $1)))
+
+; the operand that stands for the number $1
+fn adt_canon(AdtBuilder Opd)->Opd:(if (== (.0 $1) 6) (get_or (.2 (@laws_of $0)) (.1 $1) $1) $1)
+fn opd_of_block(B Opd)->B:(| $0 (== (.0 $1) 5))
+fn push_opd([I] Opd AdtBuilder)->[I]:(let ((c (@adt_canon $2 $1))) (list_push (list_push $0 (.0 c)) (.1 c)))
+fn opd_after(Opd Opd)->B:(if (== (.0 $0) (.0 $1)) (> (.1 $0) (.1 $1)) (> (.0 $0) (.0 $1)))
+; the key of operation $1 on $2, which is the same for `a == b` and `b == a`
+fn op_key(AdtBuilder I [Opd])->[I]:
+  (let ((a (@adt_canon $0 (get_or $2 0 (tup 0 0)))) (b (@adt_canon $0 (get_or $2 1 (tup 0 0)))) (os (if (& (& (== (list_len $2) 2) (@opd_after a b)) (case $1 ((22 24 25 26 27 32 33 39 40) true) (_ false))) (list Opd b a) $2)))
+    (fold os (list I $1) @push_opd $0))
+; Register $1 has the result of operation $2 on $3. A parameter of a block is another number in each block, so nothing stands for it.
+fn adt_note_op(AdtBuilder I I [Opd])->AdtBuilder:
+  (if (| (! (@adt_lawful $0)) (| (== $2 120) (fold $3 false @opd_of_block))) $0
+    (let ((l (@laws_of $0)) (key (@op_key $0 $2 $3)) (known (if (== $2 3) (some O<Opd> (@adt_canon $0 (get_or $3 0 (tup 0 0)))) (map_get (.1 l) key))) (defs (map_put (.7 l) $1 (tup $2 $3 (list_len (.2 $0))))))
+      (@adt_with_laws $0
+        (match known
+          ((_) (tup (.0 l) (map_put (.1 l) key (tup 6 $1)) (.2 l) (.3 l) (.4 l) (.5 l) (.6 l) defs (.8 l) (.9 l)))
+          ((o) (tup (.0 l) (.1 l) (map_put (.2 l) $1 o) (.3 l) (.4 l) (.5 l) (.6 l) defs (.8 l) (.9 l)))))))
+
+; What is known in a block because of the branches before it: for a condition whether it holds, for a number the constant that it is
+type Facts = {Opd Opd}
+fn facts_at(AdtBuilder I)->Facts:(get_or (.8 (@laws_of $0)) $1 (map_new Opd Opd))
+; the operand that stands for $2 in block $1, a constant where that is known
+fn adt_here(AdtBuilder I Opd)->Opd:(let ((c (@adt_canon $0 $2))) (get_or (@facts_at $0 $1) c c))
+; the operation and operands that gave register $1, and how many values there were at that time
+fn adt_def(AdtBuilder Opd)->(* I [Opd] I):(if (== (.0 $1) 6) (get_or (.7 (@laws_of $0)) (.1 $1) (tup -1 (list Opd) 0)) (tup -1 (list Opd) 0))
+fn is_literal(Opd)->B:(| (== (.0 $0) 1) (== (.0 $0) 2))
+fn add_fact(I Facts AdtBuilder Opd B)->Facts ~ (clamp $0 0 16):
+  (let ((c (@adt_canon $2 $3)) (d (@adt_def $2 $3)) (x (get_or (.1 d) 0 (tup 0 0))) (y (get_or (.1 d) 1 (tup 0 0))) (z (get_or (.1 d) 2 (tup 0 0))) (n (- $0 1)))
+    (if (| (<= $0 0) (!= (.0 c) 6)) (if (& (!= (.0 c) 1) (!= (.0 c) 5)) (map_put $1 c (tup 1 (if $4 1 0))) $1)
+      (let ((m (map_put $1 c (tup 1 (if $4 1 0)))) (op (.0 d)))
+        (if (== op 38) (@add_fact n m $2 x (! $4))
+          (if (| (& (== op 39) $4) (& (== op 40) (! $4))) (@add_fact n (@add_fact n m $2 x $4) $2 y $4)
+            (if (| (& (== op 32) $4) (& (== op 33) (! $4)))
+              (let ((a (@adt_canon $2 x)) (b (@adt_canon $2 y)))
+                (if (@is_literal b) (if (@is_literal a) m (@choice_fact n (map_put m a b) $2 x b true)) (if (@is_literal a) (@choice_fact n (map_put m b a) $2 y a true) m)))
+              (if (| (== op 32) (== op 33)) (if (@is_literal (@adt_canon $2 y)) (@choice_fact n m $2 x (@adt_canon $2 y) false) m)
+              (if (== op 41)
+                (if (== z (tup 1 (if $4 0 1))) (@add_fact n (@add_fact n m $2 x true) $2 y $4) (if (== y (tup 1 (if $4 0 1))) (@add_fact n (@add_fact n m $2 x false) $2 z $4) m))
+                m))))))))
+; the same for a choice $3 of two constants, which is $4 or ($5: false) isn't
+fn choice_fact(I Facts AdtBuilder Opd Opd B)->Facts ~ (clamp $0 0 16):
+  (let ((d (@adt_def $2 $3)) (p (get_or (.1 d) 1 (tup 0 0))) (q (get_or (.1 d) 2 (tup 0 0))))
+    (if (| (<= $0 0) (| (!= (.0 d) 41) (| (! (@is_literal p)) (| (! (@is_literal q)) (== (== p $4) (== q $4)))))) $1
+      (@add_fact (- $0 1) $1 $2 (get_or (.1 d) 0 (tup 0 0)) (== (== p $4) $5))))
+fn with_facts(AdtBuilder I Facts)->AdtBuilder:
+  (let ((l (@laws_of $0))) (@adt_with_laws $0 (tup (.0 l) (.1 l) (.2 l) (.3 l) (.4 l) (.5 l) (.6 l) (.7 l) (map_put (.8 l) $1 $2) (.9 l))))
+; Block $1 is only reached through block $2
+fn join_fact(Facts Opd Facts)->Facts:(map_put $0 $1 (get_or $2 $1 $1))
+fn adt_follows(AdtBuilder I I)->AdtBuilder:
+  (if (@adt_lawful $0)
+    (let ((old (@facts_at $0 $2)) (own (@facts_at $0 $1))) (@with_events (@with_facts $0 $1 (if (== (map_len own) 0) old (fold (map_keys old) own @join_fact old))) $1 (fold (@events_at $0 $2) (@events_at $0 $1) @push_event)))
+    $0)
+; and only where $3 is $4. $5: because a branch of the program tests that
+fn adt_told(AdtBuilder I I Opd B B)->AdtBuilder:
+  (if (@adt_lawful $0)
+    (@with_events (@with_facts $0 $1 (@add_fact 16 (@facts_at $0 $2) $0 $3 $4)) $1
+      (if (>= (@adt_level $0) 3) (list_push (@events_at $0 $2) (tup (& $5 (== (@adt_level $0) 3)) $3 $4 (list_len (.2 $0)))) (list Event)))
+    $0)
+; From level 3 on, each block knows one by one what was established before it: whether by a branch of the program, the condition, whether it holds, and how
+; many values there were. On level 4 no branch is one of the program, as in the contract of a function that it calls.
+; Whether a branch to $2 among the blocks $1 is where a loop finds out if there is another round. This isn't a test of a result.
+fn ends_loop(AdtBuilder [Blk] [Edge])->B:(if (< (@adt_level $0) 3) false (fold $1 false @heads_loop $2))
+fn heads_loop(B Blk [Edge])->B:(| $0 (& (.1 $1) (== (.2 (.5 $1)) $2)))
+fn adt_level(AdtBuilder)->I:(.0 (@laws_of $0))
+fn adt_at_level(AdtBuilder I)->AdtBuilder:
+  (let ((l (@laws_of $0))) (if (== (.0 l) $1) $0 (@adt_with_laws $0 (tup $1 (.1 l) (.2 l) (.3 l) (.4 l) (.5 l) (.6 l) (.7 l) (.8 l) (.9 l)))))
+fn adt_quiet(AdtBuilder)->AdtBuilder:(if (== (@adt_level $0) 3) (@adt_at_level $0 4) $0)
+fn events_at(AdtBuilder I)->[Event]:(get_or (.9 (@laws_of $0)) $1 (list Event))
+fn push_event([Event] Event)->[Event]:(list_push $0 $1)
+fn with_events(AdtBuilder I [Event])->AdtBuilder:
+  (let ((l (@laws_of $0)))
+    (if (< (.0 l) 3) $0 (@adt_with_laws $0 (tup (.0 l) (.1 l) (.2 l) (.3 l) (.4 l) (.5 l) (.6 l) (.7 l) (.8 l) (map_put (.9 l) $1 $2)))))
+
+fn truth(B)->(* B Opd):(tup true (tup 1 (if $0 1 0)))
+; What operation $2 on $3 gives in block $1, if it is a constant or one of the operands
+fn adt_known(AdtBuilder I I [Opd])->(* B Opd):
+  (let ((no (tup false (tup 0 0))) (x (get_or $3 0 (tup 0 0))) (y (get_or $3 1 (tup 0 0))) (z (get_or $3 2 (tup 0 0))))
+    (if (| (! (@adt_lawful $0)) (| (== $2 120) (fold $3 false @opd_of_block))) no
+      (let ((a (@adt_here $0 $1 x)) (b (@adt_here $0 $1 y)) (f (tup 1 0)) (t (tup 1 1)) (two (& (@is_literal a) (@is_literal b))) (eq (== $2 32))
+            (r (case $2
+              (38 (if (== (.0 a) 1) (@truth (== a f)) no))
+              (39 (if (| (== a f) (== b f)) (@truth false) (if (== a t) (tup true y) (if (| (== b t) (== a b)) (tup true x) no))))
+              (40 (if (| (== a t) (== b t)) (@truth true) (if (== a f) (tup true y) (if (| (== b f) (== a b)) (tup true x) no))))
+              (41 (if (== a t) (tup true y) (if (== a f) (tup true z) (if (== b (@adt_here $0 $1 z)) (tup true y) (if (& (== y t) (== z f)) (tup true x) no)))))
+              ((32 33)
+                (if (| (== a b) two) (@truth (== (== a b) eq))
+                  ; a choice of two constants
+                  (let ((d (@adt_def $0 x)) (k1 (get_or (.1 d) 1 (tup 0 0))) (k2 (get_or (.1 d) 2 (tup 0 0))))
+                    (if (& (== (.0 d) 41) (& (@is_literal b) (& (@is_literal k1) (@is_literal k2))))
+                      (if (& (!= k1 b) (!= k2 b)) (@truth (! eq)) (if (& (== k1 b) (== k2 b)) (@truth eq) (if (== (== k1 b) eq) (tup true (get_or (.1 d) 0 (tup 0 0))) no))) no))))
+              ((34 35 36 37)
+                (if (== a b) (@truth (| (== $2 35) (== $2 37)))
+                  (if (& (== (.0 a) 2) (== (.0 b) 2)) (@truth (case $2 (34 (< (.1 a) (.1 b))) (35 (<= (.1 a) (.1 b))) (36 (> (.1 a) (.1 b))) (_ (>= (.1 a) (.1 b))))) no)))
+              (_ no))))
+        (if (.0 r) r (if (| (< $2 32) (> $2 41)) (@adt_again $0 $1 $2 $3)
+          ; the same comparison with its sides exchanged, and the two that are true where it is false
+          (let ((back (list Opd y x)) (v1 (@adt_found $0 $1 $2 $3)))
+            (if (| (== (.0 v1) 1) (> $2 37)) (if (== (.0 v1) 1) (@truth (== v1 t)) (@adt_again $0 $1 $2 $3))
+              (let ((v2 (if (< $2 34) (tup 0 0) (@adt_found $0 $1 (case $2 (34 36) (36 34) (35 37) (_ 35)) back)))
+                    (v3 (@adt_found $0 $1 (case $2 (32 33) (33 32) (34 37) (37 34) (35 36) (_ 35)) $3))
+                    (v4 (if (< $2 34) (tup 0 0) (@adt_found $0 $1 (case $2 (34 35) (35 34) (36 37) (_ 36)) back))))
+                (if (== (.0 v2) 1) (@truth (== v2 t)) (if (== (.0 v3) 1) (@truth (== v3 f)) (if (== (.0 v4) 1) (@truth (== v4 f)) (@adt_again $0 $1 $2 $3))))))))))))
+; The register on this path that has the result of operation $2 on $3 already. Blocks know theirs under a number of its own kind (`SEEN`).
+fn SEEN()->I:7
+fn adt_again(AdtBuilder I I [Opd])->(* B Opd):
+  (match (map_get (.1 (@laws_of $0)) (@op_key $0 $2 $3)) ((_) (tup false (tup 0 0)))
+    ((o) (match (map_get (@facts_at $0 $1) (tup (@SEEN) (.1 o))) ((_) (tup false (tup 0 0))) ((r) (tup (== (.0 o) 6) r)))))
+; register $2 is there from block $1 on
+fn adt_seen(AdtBuilder I Opd)->AdtBuilder:
+  (let ((c (@adt_canon $0 $2))) (if (! (& (@adt_lawful $0) (== (.0 c) 6))) $0 (@with_facts $0 $1 (map_put (@facts_at $0 $1) (tup (@SEEN) (.1 c)) $2))))
+; what is known in block $1 about the result of operation $2 on $3, if it was written before
+fn adt_found(AdtBuilder I I [Opd])->Opd:(match (map_get (.1 (@laws_of $0)) (@op_key $0 $2 $3)) ((_) (tup 0 0)) ((o) (@adt_here $0 $1 o)))
+
+; Whether a part of the postcondition $6 of the function under proof holds at a return in block $3 because a branch of the function has tested it for the
+; value $5 that it had computed. The parameters are $4. Laws of level 3 look for that. $7: how many choices of a value are looked into
+fn adt_tested_itself(I ModRec AdtBuilder I [I] I [Blk] I)->B ~ (clamp $0 0 1000000):
+  (let ((nd (@adt_get_node $2 $5)) (d (if (== (.0 nd) 0) (@adt_def $2 (.1 nd)) (tup -1 (list Opd) 0))) (c (get_or (.1 d) 0 (tup 0 0))) (n (- $0 1)))
+    (if (<= $0 0) false
+      (if (& (== (.0 d) 41) (> $7 0))
+        (let ((x (@adt_alloc_scalar (@adt_told $2 $3 $3 c true true) (get_or (.1 d) 1 (tup 0 0)))) (y (@adt_alloc_scalar (@adt_told $2 $3 $3 c false true) (get_or (.1 d) 2 (tup 0 0)))))
+          (if (@adt_tested_itself n $1 (.1 x) $3 $4 (.0 x) $6 (- $7 1)) true (@adt_tested_itself n $1 (.1 y) $3 $4 (.0 y) $6 (- $7 1))))
+        (let ((given (@adt_given 64 $2 $4 0 (list Opd))) (base (fold (@events_at $2 $3) (map_new Opd Opd) @base_fact $2 $5 (fold $4 0 @later) given)) (full (@facts_at $2 $3)) (ab (@adt_at_level $2 1)))
+          (if (== (map_len base) (map_len full)) false (< (@adt_open_parts n $1 ab $3 $4 $5 $6) (@adt_open_parts n $1 (@with_facts ab $3 base) $3 $4 $5 $6)))))))
+fn later(I I)->I:(if (> $1 $0) $1 $0)
+; the numbers in the parameters $2 from number $3 on
+fn adt_given(I AdtBuilder [I] I [Opd])->[Opd] ~ (clamp $0 0 64):
+  (if (| (<= $0 0) (>= $3 (list_len $2))) $4
+    (let ((nd (@adt_get_node $1 (get_or $2 $3 0)))) (@adt_given (- $0 1) $1 $2 (+ $3 1) (@adt_given (- $0 1) $1 (.3 nd) 0 (list_push $4 (.1 nd))))))
+; what is known without the tests of value $3, if it is more than a part of the parameters, whose nodes go up to $4, with the numbers $5
+fn base_fact(Facts Event AdtBuilder I I [Opd])->Facts:(if (if (.0 $1) (@adt_was_there 64 $2 $3 $4 $5 $1) false) $0 (@add_fact 16 $0 $2 (.1 $1) (.2 $1)))
+fn is_opd(B Opd Opd)->B:(| $0 (== $1 $2))
+; whether a part of value $2 that is computed was there when $5 was tested
+fn adt_was_there(I AdtBuilder I I [Opd] Event)->B ~ (clamp $0 0 64):
+  (let ((nd (@adt_get_node $1 $2)) (o (.1 nd)) (c (@tested_opd 16 $1 (.1 $5))) (n (if (>= (.0 (@adt_def $1 c)) 0) (.2 (@adt_def $1 c)) (.3 $5))))
+    (if (<= $0 0) false
+      (case (.0 nd)
+        (0 (if (== (.0 o) 6) (| (!= (.0 c) 6) (< (.1 o) (.1 c))) (& (== (.0 o) 3) (| (& (> $2 $3) (< $2 n)) (! (fold $4 false @is_opd o))))))
+        (3 (& (& (> $2 $3) (< $2 n)) (! (@adt_is_constant $1 $2))))
+        (_ (@adt_some_there (- $0 1) $1 (.3 nd) 0 $3 $4 $5)))))
+; What condition $2 is about: `not` and the tag of an option only repeat what was found out before.
+fn tested_opd(I AdtBuilder Opd)->Opd ~ (clamp $0 0 16):
+  (let ((d (@adt_def $1 $2)) (x (get_or (.1 d) 0 (tup 0 0))) (op (.0 d)))
+    (if (<= $0 0) $2
+      (if (| (== op 38) (| (& (== op 41) (& (@is_literal (get_or (.1 d) 1 (tup 0 0))) (@is_literal (get_or (.1 d) 2 (tup 0 0))))) (& (== op 32) (== (.0 (@adt_def $1 x)) 41))))
+        (@tested_opd (- $0 1) $1 x) $2)))
+fn adt_some_there(I AdtBuilder [I] I I [Opd] Event)->B ~ (clamp $0 0 64):
+  (if (| (<= $0 0) (>= $3 (list_len $2))) false (if (@adt_was_there (- $0 1) $1 (get_or $2 $3 0) $4 $5 $6) true (@adt_some_there (- $0 1) $1 $2 (+ $3 1) $4 $5 $6)))
+; how much of the postcondition $6 isn't decided on the paths from block $3, with what is known there
+fn adt_open_parts(I ModRec AdtBuilder I [I] I [Blk])->I ~ (clamp $0 0 1000000):
+  (if (<= $0 0) 0
+    (let ((r (@adt_lower_region_from (- $0 1) $1 $2 $6 0 0 $3 $4 (tup true $5) (list I) (map_new I I) 1))) (if (.0 r) (fold (.1 r) 0 @exit_parts (.2 r)) 0)))
+fn exit_parts(I (* I I) AdtBuilder)->I:(w+ $0 (w+ 1 (@cond_parts 24 $2 (.0 $1) (@adt_opd $2 (.1 $1)))))
+fn cond_parts(I AdtBuilder I Opd)->I ~ (clamp $0 0 24):
+  (let ((o (@adt_here $1 $2 $3)) (d (@adt_def $1 $3)))
+    (if (== o (tup 1 1)) 0 (if (& (> $0 0) (== (.0 d) 39)) (w+ (@cond_parts (- $0 1) $1 $2 (get_or (.1 d) 0 (tup 1 1))) (@cond_parts (- $0 1) $1 $2 (get_or (.1 d) 1 (tup 1 1)))) 1)))
+; The numbers in value $3, which function $1 returned for the arguments $2. It has no effects, so they stand for the same call everywhere.
+fn adt_name_call(AdtBuilder Bytes [I] I)->AdtBuilder:
+  (if (! (@adt_lawful $0)) $0
+    (foldi (@adt_given 64 $0 (list I $3) 0 (list Opd)) $0 @name_result (@adt_keys 512 $0 $2 0 (fold (range 0 (bytes_len $1)) (list I 96) @push_byte $1))))
+fn push_byte([I] I Bytes)->[I]:(list_push $0 (@byte_or_0 $2 $1))
+fn name_result(AdtBuilder I Opd [I])->AdtBuilder:
+  (if (!= (.0 $2) 6) $0
+    (let ((l (@laws_of $0)) (key (list_push $3 $1)))
+      (@adt_with_laws $0
+        (match (map_get (.1 l) key)
+          ((_) (tup (.0 l) (map_put (.1 l) key (@adt_canon $0 $2)) (.2 l) (.3 l) (.4 l) (.5 l) (.6 l) (.7 l) (.8 l) (.9 l)))
+          ((o) (tup (.0 l) (.1 l) (map_put (.2 l) (.1 $2) o) (.3 l) (.4 l) (.5 l) (.6 l) (.7 l) (.8 l) (.9 l)))))))
+; On level 3, what a call returned is a value of its own, even if it is one of the arguments.
+fn adt_returned(AdtBuilder I)->(* I AdtBuilder):(if (< (@adt_level $0) 3) (tup $1 $0) (@adt_copy 64 $0 $1))
+fn adt_copy(I AdtBuilder I)->(* I AdtBuilder) ~ (clamp $0 0 64):
+  (let ((nd (@adt_get_node $1 $2)))
+    (if (<= $0 0) (tup $2 $1)
+      (if (== (.0 nd) 3)
+        (let ((c (@adt_alloc_node $1 nd)) (l (@laws_of $1)) (same (map_put (.5 l) (.0 c) (get_or (.5 l) $2 $2))))
+          (if (@adt_is_constant $1 $2) (tup $2 $1)
+            (tup (.0 c) (@adt_with_laws (.1 c) (tup (.0 l) (.1 l) (.2 l) (map_put (.3 l) (.0 c) (@adt_how $1 $2)) (.4 l) same (.6 l) (.7 l) (.8 l) (.9 l))))))
+        (let ((r (@adt_copy_all (- $0 1) $1 (.3 nd) 0 (list I)))) (@adt_alloc_node (.1 r) (tup (.0 nd) (.1 nd) (.2 nd) (.0 r)))))))
+fn adt_copy_all(I AdtBuilder [I] I [I])->(* [I] AdtBuilder) ~ (clamp $0 0 64):
+  (if (| (<= $0 0) (>= $3 (list_len $2))) (tup (fold (range (clamp $3 0 1000000) (clamp (ssub (list_len $2) $3) 0 1000000)) $4 @push_id $2) $1)
+    (let ((c (@adt_copy (- $0 1) $1 (get_or $2 $3 0)))) (@adt_copy_all (- $0 1) (.1 c) $2 (+ $3 1) (list_push $4 (.0 c)))))
+fn push_id([I] I [I])->[I]:(list_push $0 (get_or $2 $1 0))
+fn ITSELF()->[I]:(list I -7)
+
+; Equal keys are equal values
+fn adt_key(I AdtBuilder I [I])->[I] ~ (clamp $0 0 4096):
+  (let ((nd (@adt_get_node $1 $2)) (k (.0 nd)))
+    (if (<= $0 0) (list_push (list_push $3 9) $2)
+      (if (== k 3) (list_push (list_push $3 3) (get_or (.5 (@laws_of $1)) $2 $2))
+        (let ((own (@push_opd (list_push $3 k) (.1 nd) $1))) (if (== k 0) own (@adt_keys (- $0 1) $1 (.3 nd) 0 (list_push own (list_len (.3 nd)))))))))
+fn adt_keys(I AdtBuilder [I] I [I])->[I] ~ (clamp $0 0 4096):
+  (if (| (<= $0 0) (>= $3 (list_len $2))) $4 (@adt_keys (- $0 1) $1 $2 (+ $3 1) (@adt_key (- $0 1) $1 (get_or $2 $3 0) $4)))
+fn adt_call_key(AdtBuilder I [I])->[I]:(@adt_keys 512 $0 $2 0 (list I $1))
+fn adt_remember(AdtBuilder [I] I)->AdtBuilder:
+  (let ((l (@laws_of $0))) (@adt_with_laws $0 (tup (.0 l) (.1 l) (.2 l) (.3 l) (map_put (.4 l) $1 $2) (.5 l) (.6 l) (.7 l) (.8 l) (.9 l))))
+; the unknown value of type $2 that key $1 stands for
+fn adt_named(AdtBuilder [I] I)->(* I AdtBuilder):
+  (match (map_get (.4 (@laws_of $0)) $1) ((_) (let ((v (@adt_fresh $0 $2))) (tup (.0 v) (@adt_remember (.1 v) $1 (.0 v))))) ((v) (tup v $0)))
+; A value of type $1 and length $2 that operation $3 makes from $4. The same operation on the same arguments makes an equal one, whose length may be
+; in a register that isn't there on this path, so it isn't used itself.
+fn adt_made(AdtBuilder I Opd I [I])->(* I AdtBuilder):
+  (let ((al (@adt_alloc_node $0 (tup 3 $2 $1 (list I)))) (id (.0 al)) (l (@laws_of $0)) (key (list_push (@adt_call_key $0 $3 $4) $1)) (made (map_put (.3 l) id (tup $3 $4))))
+    (tup id (@adt_with_laws (.1 al)
+      (match (map_get (.4 l) key)
+        ((_) (tup (.0 l) (.1 l) (.2 l) made (map_put (.4 l) key id) (.5 l) (.6 l) (.7 l) (.8 l) (.9 l)))
+        ((o) (tup (.0 l) (.1 l) (.2 l) made (.4 l) (map_put (.5 l) id o) (.6 l) (.7 l) (.8 l) (.9 l)))))))
+fn adt_how(AdtBuilder I)->(* I [I]):(get_or (.3 (@laws_of $0)) $1 (tup -1 (list I)))
+fn adt_arg((* I [I]) I)->I:(get_or (.1 $0) $1 -1)
+fn has_id(B (* I Bytes I) I)->B:(| $0 (== (.2 $1) $2))
+fn pick_id(Bytes (* I Bytes I) I)->Bytes:(if (== (.2 $1) $2) (.1 $1) $0)
+fn adt_is_constant(AdtBuilder I)->B:(fold (.4 (.12 $0)) false @has_id $1)
+fn adt_contents(AdtBuilder I)->Bytes:(fold (.4 (.12 $0)) b"" @pick_id $1)
+fn adt_opd(AdtBuilder I)->Opd:(.1 (@adt_get_node $0 $1))
+
+; 1 if two numbers are the same, 0 if they aren't, 2 if that isn't known
+fn same_number(AdtBuilder I Opd Opd)->I:
+  (let ((k (@adt_known $0 $1 32 (list Opd $2 $3)))) (if (& (.0 k) (== (.0 (.1 k)) 1)) (.1 (.1 k)) 2))
+fn is_number(Opd I)->B:(== $0 (tup 2 $1))
+fn adt_plus(AdtBuilder I Opd Opd)->(* Opd AdtBuilder):
+  (if (@is_number $2 0) (tup $3 $0) (if (@is_number $3 0) (tup $2 $0)
+    (if (& (& (== (.0 $2) 2) (== (.0 $3) 2)) (& (< (.1 $2) 1000000000000) (& (>= (.1 $2) 0) (& (>= (.1 $3) 0) (< (.1 $3) 1000000000000))))) (tup (tup 2 (sadd (.1 $2) (.1 $3))) $0)
+      (@adt_emit_in $0 $1 22 (list Opd $2 $3)))))
+fn adt_minus(AdtBuilder I Opd Opd)->(* Opd AdtBuilder):
+  (if (@is_number $3 0) (tup $2 $0)
+    (if (& (& (== (.0 $2) 2) (== (.0 $3) 2)) (& (>= (.1 $2) 0) (>= (.1 $3) 0))) (tup (tup 2 (ssub (.1 $2) (.1 $3))) $0) (@adt_emit_in $0 $1 23 (list Opd $2 $3))))
+fn adt_both(AdtBuilder I Opd Opd)->(* Opd AdtBuilder):
+  (if (| (== $2 (tup 1 1)) (== $3 (tup 1 0))) (tup $3 $0) (if (| (== $3 (tup 1 1)) (== $2 (tup 1 0))) (tup $2 $0) (@adt_emit_in $0 $1 39 (list Opd $2 $3))))
+; $3 where $2 holds and else $4, of type $5
+fn adt_either(AdtBuilder I Opd I I I)->(* I AdtBuilder):(let ((m (@adt_mux 512 $0 $1 $2 $3 $4))) (if (.0 m) (tup (.1 m) (.2 m)) (@adt_fresh (.2 m) $5)))
+
+fn byte_or_0(Bytes I)->I:(match (byte_at $0 $1) ((_) 0) ((v) v))
+fn counts_up(B I I Bytes)->B:(& $0 (== $2 $1))
+fn is_ladder(Bytes)->B:(& (> (bytes_len $0) 1) (foldi $0 true @counts_up $0))
+; the type of the elements of value $1
+fn item_type(AdtBuilder I)->I:(let ((t (@type_ent_get (.0 $0) (.2 (@adt_get_node $0 $1))))) (if (== (.0 t) 18) (get_or (.1 t) 0 0) 2))
+; The element of $3 at position $4. Only where the position is inside does this mean anything.
+fn adt_item(I AdtBuilder I I Opd)->(* I AdtBuilder) ~ (clamp $0 0 32):
+  (let ((how (@adt_how $1 $3)) (a (@adt_arg how 0)) (b (@adt_arg how 1)) (c (@adt_arg how 2)) (ty (@item_type $1 $3)) (n (- $0 1)))
+    (if (<= $0 0) (@adt_any_item $1 $3 $4 ty)
+      (case (.0 how)
+        (83 (@adt_item_put n $1 $2 a (@adt_opd $1 a) b $4 ty))
+        (85 (@adt_item_put n $1 $2 a (@adt_opd $1 b) c $4 ty))
+        (81 (@adt_item_of $1 $2 (.1 how) $3 $4 ty))
+        ((66 67) (@adt_item_joined n $1 $2 a b $4))
+        ((71 72) (@adt_item n $1 $2 a $4))
+        ((68 69) (let ((at (@adt_plus $1 $2 (@adt_opd $1 b) $4))) (@adt_item n (.1 at) $2 a (.0 at))))
+        (41 (let ((x (@adt_item n $1 $2 b $4)) (y (@adt_item n (.1 x) $2 c $4))) (@adt_either (.1 y) $2 (@adt_opd $1 a) (.0 x) (.0 y) ty)))
+        (_ (if (@adt_is_constant $1 $3)
+             (let ((bs (@adt_contents $1 $3)))
+               (if (& (== (.0 $4) 2) (& (>= (.1 $4) 0) (< (.1 $4) (bytes_len bs)))) (@adt_alloc_scalar $1 (tup 2 (@byte_or_0 bs (.1 $4))))
+                 (if (@is_ladder bs) (@adt_alloc_scalar $1 $4) (@adt_any_item $1 $3 $4 ty))))
+             (@adt_any_item $1 $3 $4 ty))))))
+fn adt_any_item(AdtBuilder I Opd I)->(* I AdtBuilder):
+  (let ((key (@push_opd (@adt_key 1 $0 $1 (list I 84)) $2 $0)) (new (== (get_or (.4 (@laws_of $0)) key -1) -1)) (v (@adt_named $0 key $3)))
+    (if (& new (!= (.0 (@type_ent_get (.0 $0) (.2 (@adt_get_node $0 $1)))) 18)) (tup (.0 v) (@adt_is_byte (.1 v) (@adt_opd (.1 v) (.0 v)))) v))
+; an element of list $3 with $5 at position $4
+fn adt_item_put(I AdtBuilder I I Opd I Opd I)->(* I AdtBuilder) ~ (clamp $0 0 32):
+  (case (@same_number $1 $2 $6 $4)
+    (1 (tup $5 $1))
+    (0 (if (<= $0 0) (@adt_any_item $1 $3 $6 $7) (@adt_item (- $0 1) $1 $2 $3 $6)))
+    (_ (let ((e (@adt_emit_in $1 $2 32 (list Opd $6 $4))) (x (if (<= $0 0) (@adt_any_item (.1 e) $3 $6 $7) (@adt_item (- $0 1) (.1 e) $2 $3 $6)))) (@adt_either (.1 x) $2 (.0 e) $5 (.0 x) $7))))
+fn adt_item_of(AdtBuilder I [I] I Opd I)->(* I AdtBuilder):
+  (let ((n (list_len $2)))
+    (if (== (.0 $4) 2) (match (list_get $2 (.1 $4)) ((_) (@adt_any_item $0 $3 $4 $5)) ((v) (tup v $0)))
+      (if (| (== n 0) (> n 8)) (@adt_any_item $0 $3 $4 $5) (fold (range 1 (- n 1)) (tup (get_or $2 0 0) $0) @adt_item_or $1 $2 $4 $5))))
+fn adt_item_or((* I AdtBuilder) I I [I] Opd I)->(* I AdtBuilder):
+  (let ((e (@adt_emit_in (.1 $0) $2 32 (list Opd $4 (tup 2 $1))))) (@adt_either (.1 e) $2 (.0 e) (get_or $3 $1 0) (.0 $0) $5))
+fn adt_item_joined(I AdtBuilder I I I Opd)->(* I AdtBuilder) ~ (clamp $0 0 32):
+  (let ((cut (@adt_opd $1 $3)) (ty (@item_type $1 $3)) (n (- $0 1)))
+    (if (<= $0 0) (@adt_fresh $1 ty)
+      (if (& (== (.0 cut) 2) (& (== (.0 $5) 2) (< (.1 $5) (.1 cut)))) (@adt_item n $1 $2 $3 $5)
+        (let ((at (if (== (@same_number $1 $2 $5 cut) 1) (tup (tup 2 0) $1) (@adt_minus $1 $2 $5 cut))))
+          (if (| (== (@same_number $1 $2 $5 cut) 1) (& (== (.0 cut) 2) (== (.0 $5) 2))) (@adt_item n (.1 at) $2 $4 (.0 at))
+            (let ((c (@adt_emit_in (.1 at) $2 34 (list Opd $5 cut))) (x (@adt_item n (.1 c) $2 $3 $5)) (y (@adt_item n (.1 x) $2 $4 (.0 at)))) (@adt_either (.1 y) $2 (.0 c) (.0 x) (.0 y) ty)))))))
+
+fn adt_option(AdtBuilder I)->(* I AdtBuilder):(@adt_intern_type $0 17 (list I 0 $1))
+fn adt_some(AdtBuilder I)->(* I AdtBuilder):(let ((u (@adt_alloc_scalar $0 (tup 0 0)))) (@adt_alloc_node (.1 u) (tup 2 (tup 2 1) 0 (list I (.0 u) $1))))
+fn adt_none(AdtBuilder I)->(* I AdtBuilder):(let ((d (@default_adt_val 512 $1 $0))) (tup (.1 d) (.2 d)))
+; some $3 exactly where $2 holds
+fn adt_if(AdtBuilder I Opd I)->(* B I AdtBuilder):
+  (let ((t (if (== $2 (tup 1 1)) (tup (tup 2 1) $0) (@adt_emit_in $0 $1 41 (list Opd $2 (tup 2 1) (tup 2 0))))) (u (@adt_alloc_scalar (.1 t) (tup 0 0))) (v (@adt_alloc_node (.1 u) (tup 2 (.0 t) 0 (list I (.0 u) $3)))))
+    (tup true (.0 v) (.1 v)))
+; what map $3 has under key $4, an option
+fn adt_look(I AdtBuilder I I I)->(* I AdtBuilder) ~ (clamp $0 0 32):
+  (let ((how (@adt_how $1 $3)) (a (@adt_arg how 0)) (b (@adt_arg how 1)) (c (@adt_arg how 2)) (n (- $0 1)) (o (@adt_option $1 (get_or (.1 (@type_ent_get (.0 $1) (.2 (@adt_get_node $1 $3)))) 1 0))))
+    (if (<= $0 0) (@adt_any_look (.1 o) $3 $4 (.0 o))
+      (case (.0 how)
+        ((89 90)
+          (let ((e (@adt_eq 512 (.1 o) $2 $4 b)) (q (.1 e)))
+            (if (! (.0 e)) (@adt_any_look (.2 e) $3 $4 (.0 o))
+              (if (== q (tup 1 0)) (@adt_look n (.2 e) $2 a $4)
+                (let ((hit (if (== (.0 how) 89) (@adt_some (.2 e) c) (@adt_none (.2 e) (.0 o)))))
+                  (if (== q (tup 1 1)) hit (let ((r (@adt_look n (.1 hit) $2 a $4))) (@adt_either (.1 r) $2 q (.0 hit) (.0 r) (.0 o)))))))))
+        (86 (@adt_none (.1 o) (.0 o)))
+        (41 (let ((x (@adt_look n (.1 o) $2 b $4)) (y (@adt_look n (.1 x) $2 c $4))) (@adt_either (.1 y) $2 (@adt_opd $1 a) (.0 x) (.0 y) (.0 o))))
+        (_ (@adt_any_look (.1 o) $3 $4 (.0 o))))))
+fn adt_any_look(AdtBuilder I I I)->(* I AdtBuilder):(@adt_named $0 (@adt_call_key $0 88 (list I $1 $2)) $3)
+; whether map $2 has key $3
+fn adt_has(AdtBuilder I I I)->(* Opd AdtBuilder):
+  (let ((r (@adt_look 32 $0 $1 $2 $3)) (t (@adt_opd (.1 r) (.0 r)))) (if (== (.0 t) 2) (tup (tup 1 (.1 t)) (.1 r)) (@adt_emit_in (.1 r) $1 32 (list Opd t (tup 2 1)))))
+
+; Whether two lists, strings, byte strings or maps of one type are equal
+fn adt_law_eq(I AdtBuilder I I I)->(* B Opd AdtBuilder) ~ (clamp $0 0 4096):
+  (let ((x (@adt_how $1 $3)) (y (@adt_how $1 $4)) (la (@adt_opd $1 $3)) (lb (@adt_opd $1 $4)) (n (- $0 1)))
+    (if (@adt_same 1 $1 $3 $4) (tup true (tup 1 1) $1)
+      (if (& (@adt_is_constant $1 $3) (@adt_is_constant $1 $4)) (tup true (tup 1 (if (== (@adt_contents $1 $3) (@adt_contents $1 $4)) 1 0)) $1)
+        (if (== (@same_number $1 $2 la lb) 0) (tup true (tup 1 0) $1)
+          (if (| (@is_number la 0) (@is_number lb 0)) (let ((e (@adt_emit_in $1 $2 32 (list Opd la lb)))) (tup true (.0 e) (.1 e)))
+            (if (<= $0 0) (@adt_any_eq $1 $2 $3 $4)
+              (if (== (.0 x) 41) (@adt_eq_either n $1 $2 x $4)
+                (if (== (.0 y) 41) (@adt_eq_either n $1 $2 y $3)
+                  (if (!= (.0 x) (.0 y)) (@adt_any_eq $1 $2 $3 $4)
+                    (case (.0 x)
+                      (71 (@adt_eq n $1 $2 (@adt_arg x 0) (@adt_arg y 0)))
+                      (83 (@adt_eq_tup_list n $1 $2 (.1 x) (.1 y) 0 (tup 1 1)))
+                      (81 (if (== (list_len (.1 x)) (list_len (.1 y))) (@adt_eq_tup_list n $1 $2 (.1 x) (.1 y) 0 (tup 1 1)) (tup true (tup 1 0) $1)))
+                      ((66 67)
+                        (if (@adt_same 1 $1 (@adt_arg x 0) (@adt_arg y 0)) (@adt_eq n $1 $2 (@adt_arg x 1) (@adt_arg y 1))
+                          (if (@adt_same 1 $1 (@adt_arg x 1) (@adt_arg y 1)) (@adt_eq n $1 $2 (@adt_arg x 0) (@adt_arg y 0)) (@adt_any_eq $1 $2 $3 $4))))
+                      (_ (@adt_any_eq $1 $2 $3 $4))))))))))))
+fn adt_eq_either(I AdtBuilder I (* I [I]) I)->(* B Opd AdtBuilder) ~ (clamp $0 0 4096):
+  (if (<= $0 0) (tup false (tup 1 0) $1)
+    (let ((p (@adt_eq (- $0 1) $1 $2 (@adt_arg $3 1) $4)) (q (@adt_eq (- $0 1) (.2 p) $2 (@adt_arg $3 2) $4)) (s (@adt_emit_in (.2 q) $2 41 (list Opd (@adt_opd $1 (@adt_arg $3 0)) (.1 p) (.1 q)))))
+      (tup (& (.0 p) (.0 q)) (.0 s) (.1 s))))
+; One unknown truth value for each pair. Equal values have equal lengths.
+fn adt_any_eq(AdtBuilder I I I)->(* B Opd AdtBuilder):
+  (let ((a (get_or (@adt_key 1 $0 $2 (list I)) 1 0)) (b (get_or (@adt_key 1 $0 $3 (list I)) 1 0)) (v (@adt_named $0 (if (< a b) (list I 32 a b) (list I 32 b a)) 1))
+        (e (@adt_emit_in (.1 v) $1 32 (list Opd (@adt_opd $0 $2) (@adt_opd $0 $3)))) (r (@adt_emit_in (.1 e) $1 39 (list Opd (.0 e) (@adt_opd (.1 v) (.0 v))))))
+    (tup true (.0 r) (.1 r)))
+
+; whether position $3 of string $1 with length $2 is at the start of a character, which every end of a string is
+fn is_cut(AdtBuilder I Opd Opd I)->B:
+  (let ((how (@adt_how $0 $1)))
+    (| (== (@same_number $0 $4 $3 (tup 2 0)) 1) (| (== (@same_number $0 $4 $3 $2) 1) (if (== (.0 how) 66) (== (@same_number $0 $4 $3 (@adt_opd $0 (@adt_arg how 0))) 1) false))))
+; Part $3 to $4 of text or bytes $2 ($1: 68 or 69), written into block $5
+fn adt_part(AdtBuilder I I I I I)->(* B I AdtBuilder):
+  (let ((nd (@adt_get_node $0 $2)) (len (.1 nd)) (lo (@adt_opd $0 $3)) (hi (@adt_opd $0 $4)) (text (== $1 68)) (how (@adt_how $0 $2))
+        (cut (if (== (- $1 2) (.0 how)) (@adt_opd $0 (@adt_arg how 0)) (tup 0 0))) (first (== (@same_number $0 $5 lo (tup 2 0)) 1)) (last (== (@same_number $0 $5 hi len) 1)))
+    (if (& (@adt_is_constant $0 $2) (& (== (.0 lo) 2) (== (.0 hi) 2))) (@adt_part_of_constant $0 (.2 nd) (@adt_contents $0 $2) (.1 lo) (.1 hi))
+      (let ((a (@adt_emit_in $0 $5 37 (list Opd lo (tup 2 0)))) (b (@adt_emit_in (.1 a) $5 35 (list Opd lo hi))) (c (@adt_emit_in (.1 b) $5 35 (list Opd hi len)))
+            (ab (@adt_both (.1 c) $5 (.0 a) (.0 b))) (in (@adt_both (.1 ab) $5 (.0 ab) (.0 c)))
+            (whole (if text (& (@is_cut $0 $2 len lo $5) (@is_cut $0 $2 len hi $5)) true))
+            (at (if whole (tup 0 (.1 in)) (@adt_named (.1 in) (@adt_call_key $0 68 (list I $2 $3 $4)) 1)))
+            (ok (if whole in (@adt_both (.1 at) $5 (.0 in) (@adt_opd (.1 at) (.0 at)))))
+            (part (if (& first last) (tup $2 (.1 ok))
+                    (if (if first (== (@same_number $0 $5 hi cut) 1) false) (tup (@adt_arg how 0) (.1 ok))
+                      (if (if last (== (@same_number $0 $5 lo cut) 1) false) (tup (@adt_arg how 1) (.1 ok))
+                        (let ((n (@adt_minus (.1 ok) $5 hi lo))) (@adt_made (.1 n) (.2 nd) (.0 n) $1 (list I $2 $3 $4))))))))
+        (@adt_if (.1 part) $5 (.0 ok) (.0 part)))))
+fn adt_part_of_constant(AdtBuilder I Bytes I I)->(* B I AdtBuilder):
+  (let ((r (match (bytes_slice $2 $3 $4) ((_) (none O<Bytes>)) ((b) (if (== $1 4) (match (bytes_to_str b) ((_) (none O<Bytes>)) ((_s) (some O<Bytes> b))) (some O<Bytes> b))))))
+    (match r
+      ((_) (let ((o (@adt_option $0 $1)) (n (@adt_none (.1 o) (.0 o)))) (tup true (.0 n) (.1 n))))
+      ((b) (let ((c (@adt_constant $0 $1 b)) (v (@adt_some (.2 c) (.1 c)))) (tup true (.0 v) (.1 v))))))
+
+; Operation $1 on the values $2, written into block $3
+fn adt_law_step(AdtBuilder Inst [I] I)->(* B I AdtBuilder):
+  (let ((op (.1 $1)) (a (get_or $2 0 -1)) (b (get_or $2 1 -1)) (c (get_or $2 2 -1)) (nd (@adt_get_node $0 a)) (len (.1 nd)) (ty (.2 nd)) (how (@adt_how $0 a)))
+    (if (if (| (== op 80) (| (== op 86) (== op 81))) false (!= (.0 nd) 3)) (tup false 0 $0)
+      (case op
+        ((64 65 82 87) (@fine (@adt_alloc_scalar $0 len)))
+        (80 (let ((t (@adt_intern_type $0 18 (list I (.2 $1))))) (@fine (@adt_made (.1 t) (.0 t) (tup 2 0) 81 (list I)))))
+        (81 (let ((t (@adt_intern_type $0 18 (list I (.2 $1))))) (@fine (@adt_made (.1 t) (.0 t) (tup 2 (list_len $2)) 81 $2))))
+        (86 (let ((t (@adt_intern_type $0 19 (list I (.2 $1) (.3 $1))))) (@fine (@adt_made (.1 t) (.0 t) (tup 2 0) 86 (list I)))))
+        (83 (let ((n (@adt_plus $0 $3 len (tup 2 1)))) (@fine (@adt_made (.1 n) ty (.0 n) 83 (list I a b)))))
+        (85 (let ((v (@adt_made (@adt_inside $0 $3 (@adt_opd $0 b) len) ty len 85 (list I a b c)))) (@adt_element_at (.1 v) $3 (@adt_opd $0 b) len (.0 v))))
+        ((70 84) (let ((v (@adt_item 32 (@adt_inside $0 $3 (@adt_opd $0 b) len) $3 a (@adt_opd $0 b)))) (@adt_element_at (.1 v) $3 (@adt_opd $0 b) len (.0 v))))
+        (88 (@fine (@adt_look 32 $0 $3 a b)))
+        (89
+          (let ((h (@adt_has $0 $3 a b)) (more (@adt_plus (.1 h) $3 len (tup 2 1))) (n (if (== (.0 (.0 h)) 1) (tup (if (== (.1 (.0 h)) 1) len (.0 more)) (.1 more)) (@adt_emit_in (.1 more) $3 41 (list Opd (.0 h) len (.0 more))))))
+            (@fine (@adt_made (.1 n) ty (.0 n) 89 (list I a b c)))))
+        (90
+          ; a map with this key isn't empty
+          (let ((h (@adt_has $0 $3 a b)) (some (@adt_emit_in (.1 h) $3 37 (list Opd len (tup 2 1)))) (less (@adt_emit_in (.1 some) $3 23 (list Opd len (tup 2 1)))) (fewer (@adt_emit_in (.1 less) $3 41 (list Opd (.0 some) (.0 less) (tup 2 0))))
+                (n (@adt_emit_in (.1 fewer) $3 41 (list Opd (.0 h) (.0 fewer) len))))
+            (@fine (@adt_made (.1 n) ty (.0 n) 90 (list I a b)))))
+        (91 (let ((t (@adt_intern_type $0 18 (list I (get_or (.1 (@type_ent_get (.0 $0) ty)) 0 0))))) (@fine (@adt_made (.1 t) (.0 t) len 91 (list I a)))))
+        ((66 67)
+          (if (@is_number len 0) (tup true b $0) (if (@is_number (@adt_opd $0 b) 0) (tup true a $0)
+            (let ((n (@adt_plus $0 $3 len (@adt_opd $0 b)))) (@fine (@adt_made (.1 n) ty (.0 n) op (list I a b)))))))
+        ((68 69) (@adt_part $0 op a b c $3))
+        (71 (if (@adt_is_constant $0 a) (@adt_constant $0 3 (@adt_contents $0 a)) (if (== (.0 how) 72) (tup true (@adt_arg how 0) $0) (@fine (@adt_made $0 3 len 71 (list I a))))))
+        (72
+          (if (== (.0 how) 71) (@fine (@adt_some $0 (@adt_arg how 0)))
+            (let ((text (@adt_named $0 (@adt_call_key $0 72 (list I a)) 1)) (v (@adt_made (.1 text) 4 len 72 (list I a)))) (@adt_if (.1 v) $3 (@adt_opd (.1 text) (.0 text)) (.0 v)))))
+        (_ (tup false 0 $0)))))
+; Goes on from block $2 after operation $1 has made value $3. Two values together are one value, so their length isn't above the limit either.
+fn adt_after(AdtBuilder Inst I I)->(* I AdtBuilder):
+  (let ((op (.1 $1)) (nd (@adt_get_node $0 $3)) (len (.1 nd)))
+    (if (if (& (| (== op 66) (== op 67)) (& (== (.0 nd) 3) (!= (.0 len) 2))) (@adt_lawful $0) false)
+      (let ((e (@adt_emit_in $0 $2 35 (list Opd len (tup 2 (@LONGEST)))))) (@adt_assume (.1 e) $2 (.0 e)))
+      (tup $2 $0)))
+; $0 after looking whether position $2 is below length $3
+fn adt_inside(AdtBuilder I Opd Opd)->AdtBuilder:
+  (let ((a (@adt_emit_in $0 $1 37 (list Opd $2 (tup 2 0)))) (b (@adt_emit_in (.1 a) $1 34 (list Opd $2 $3))) (c (@adt_emit_in (.1 b) $1 39 (list Opd (.0 a) (.0 b))))) (.1 c))
+fn fine((* I AdtBuilder))->(* B I AdtBuilder):(tup true (.0 $0) (.1 $0))
+
+; What a generated loop does to the length: 0 not known, 1 as long as its first argument, 2 at most that, 3 as long as the number in its first argument says,
+; or 4 in its second, 5 a fold
+fn loop_kind(ModRec NodeRec)->I:
+  (let ((bs (.1 (.9 $1))) (n (list_len bs)))
+    (if (| (!= (.4 $1) 0) (| (.0 (.7 $1)) (! (.0 (.9 $1))))) 0
+      (if (== n 4) (if (@check_combinator_pattern_a $0 $1 bs) (if (== (.1 (get_or (.4 (get_or bs 2 (@default_blk))) 0 (@default_inst))) 22) 4 3) 0)
+        (if (!= n 6) 0
+          (if (.0 (@fold_step (.1 $0) $1)) 5
+            (let ((ls (@sequence_loop_step (.1 $0) $1)) (is (.4 (.1 ls))) (first (get_or (.2 (.5 (get_or bs 0 (@default_blk)))) 0 (tup -1 (list Opd)))) (from (get_or (.1 first) 1 (tup 0 0)))
+                  (empty (& (== (.0 from) 6) (fold (.4 (get_or bs 0 (@default_blk))) false @makes_empty (.1 from))))
+                  (i1 (get_or is 1 (@default_inst))) (i2 (get_or is 2 (@default_inst))) (i3 (get_or is 3 (@default_inst))) (back (get_or (.2 (.5 (.1 ls))) 0 (tup -1 (list Opd))))
+                  (next (list Opd (tup 5 1) (tup 2 1))) (own (tup 6 (.0 (get_or is 0 (@default_inst))))))
+              (if (! (& (.0 ls) (& empty (& (== (.0 (.5 (.1 ls))) 1) (== (.1 i1) 83))))) 0
+                (if (& (== (list_len is) 3) (& (== (.6 i1) (list Opd (tup 5 2) own)) (& (& (== (.1 i2) 16) (== (.6 i2) next)) (== back (tup 1 (list Opd (tup 6 (.0 i2)) (tup 6 (.0 i1)))))))) 1
+                  (if (& (== (list_len is) 4) (& (== (get_or (.6 i1) 0 (tup 0 0)) (tup 5 2)) (& (& (== (.1 i2) 41) (== (.6 i2) (list Opd own (tup 6 (.0 i1)) (tup 5 2))))
+                        (& (& (== (.1 i3) 16) (== (.6 i3) next)) (== back (tup 1 (list Opd (tup 6 (.0 i3)) (tup 6 (.0 i2))))))))) 2 0)))))))))
+fn makes_empty(B Inst I)->B:(| $0 (& (== (.0 $1) $2) (== (.1 $1) 80)))
+
+; Goes on from block $5 with what is known about the length of $4, the result of the generated loop $2 on $3. Returns the next block.
+fn adt_loop_law(ModRec AdtBuilder NodeRec [I] I I)->(* I AdtBuilder):
+  (let ((nd (@adt_get_node $1 $4)) (len (.1 nd)) (k (if (== (.0 nd) 3) (@loop_kind $0 $2) 0)) (a (@adt_opd $1 (get_or $3 0 -1))) (b (@adt_opd $1 (get_or $3 1 -1))))
+    (case k
+      (0 (tup $5 $1))
+      ((1 2) (let ((e (@adt_emit_in $1 $5 (if (== k 1) 32 35) (list Opd len a)))) (@adt_assume (.1 e) $5 (.0 e))))
+      ((3 4)
+        (let ((n (if (== k 3) a b)) (p (@adt_emit_in $1 $5 36 (list Opd n (tup 2 0)))) (m (@adt_emit_in (.1 p) $5 41 (list Opd (.0 p) n (tup 2 0)))) (e (@adt_emit_in (.1 m) $5 32 (list Opd len (.0 m))))) (@adt_assume (.1 e) $5 (.0 e))))
+      (_
+        (let ((g (@adt_growth $1 (.1 (@fold_step (.1 $0) $2)))) (ab $1))
+          (if (< g 0) (tup $5 ab)
+            (let ((n (if (== g 0) (tup b ab) (@adt_plus ab $5 b a))) (e (@adt_emit_in (.1 n) $5 32 (list Opd len (.0 n))))) (@adt_assume (.1 e) $5 (.0 e))))))))
+
+fn is_step((* B I) (* Bytes I) Bytes)->(* B I):(if (== (.0 $1) $2) (tup true (.1 $1)) $0)
+; By how much each call of the step function $1 makes its first argument longer: 1, 0, or -1 if neither was shown
+fn adt_growth(AdtBuilder Bytes)->I:(.1 (fold (.6 (@laws_of $0)) (tup false -1) @is_step $1))
+fn flat_inst(I I [Opd])->Inst:(tup $0 $1 0 0 "" b"" $2)
+; Whether a fold goes over a short list whose elements are all there, so that each step can be written down
+fn adt_unrolls(ModRec AdtBuilder NodeRec [I])->B:
+  (let ((how (@adt_how $1 (get_or $3 0 -1)))) (& (.0 (@fold_step (.1 $0) $2)) (& (== (.0 how) 81) (& (<= (list_len (.1 how)) 8) (< (list_len $3) 60)))))
+fn put_reg({I I} I I I)->{I I}:(map_put $0 (+ $3 (clamp $1 0 1000)) $2)
+fn rest_opd(I I)->Opd:(tup 6 (+ $1 $0))
+fn unrolled_step([Inst] I I Bytes B [Opd])->[Inst]:
+  (let ((acc (tup 6 (if (== $1 0) (+ $2 1) (+ $2 (+ 199 $1))))) (el (tup 6 (+ $2 (+ 100 $1)))) (head (if $4 (list Opd acc (tup 2 $1) el) (list Opd acc el))))
+    (list_push $0 (tup (+ $2 (+ 200 $1)) 96 0 0 "" $3 (fold $5 head @push_any_opd))))
+fn push_any_opd([Opd] Opd)->[Opd]:(list_push $0 $1)
+fn push_inst([Inst] I [Inst])->[Inst]:(list_push $0 (get_or $2 $1 (@default_inst)))
+; The instructions $3 with the steps of fold $5 on $6 in place of its call $2, which is number $4, and the registers $7 with its arguments. They have
+; numbers of their own, far above those of the function.
+fn adt_unrolled(ModRec AdtBuilder Inst [Inst] I NodeRec [I] {I I})->(* [Inst] {I I}):
+  (let ((fs (@fold_step (.1 $0) $5)) (items (.1 (@adt_how $1 (get_or $6 0 -1)))) (n (list_len items)) (base (+ 1099511627776 (* 1024 (clamp (.0 $2) 0 1000000000))))
+        (regs (foldi items (foldi $6 $7 @put_reg base) @put_reg (+ base 100))) (rest (map (range 2 (clamp (- (list_len $6) 2) 0 64)) @rest_opd base))
+        (steps (fold (range 0 n) (fold (range 0 (clamp $4 0 1000000)) (list Inst) @push_inst $3) @unrolled_step base (.1 fs) (.2 fs) rest))
+        (end (list_push steps (@flat_inst (.0 $2) 3 (list Opd (tup 6 (if (== n 0) (+ base 1) (+ base (+ 199 n)))))))))
+    (tup (fold (range (+ (clamp $4 0 1000000) 1) (clamp (ssub (ssub (list_len $3) $4) 1) 0 1000000)) end @push_inst $3) regs))
+
+; whether the code of a step function without a contract can stand for its result: it calls nothing and has no loop
+fn step_is_plain(NodeRec)->B:
+  (let ((bs (.1 (.9 $0)))) (& (.0 (.9 $0)) (& (== (.4 $0) 0) (& (<= (list_len bs) 12) (& (! (@blks_have_call bs 0)) (& (! (@blks_have_back_edge bs 0)) (! (@has_unmodeled_checks $0))))))))
+; Supposes from block $4 on that $6 is what the step function $3 returns for the arguments $5. Like `adt_contract`.
+fn adt_step_code(I ModRec AdtBuilder NodeRec I [I] I I)->(* B I AdtBuilder) ~ (clamp $0 0 1000000):
+  (if (<= $0 0) (tup false $4 $2)
+    (let ((meet (@adt_new_blk $2)) (r (@adt_lower_region_from (- $0 1) $1 (@adt_quiet (.1 meet)) (.1 (.9 $3)) 0 0 $4 $5 (tup false 0) (list I) (map_new I I) (+ $7 1))) (back (@adt_at_level (.2 r) (@adt_level $2))))
+      (if (! (.0 r)) (tup false $4 back) (tup true (.0 meet) (fold (.1 r) back @adt_step_exit $6 (.0 meet))))))
+fn adt_step_exit(AdtBuilder (* I I) I I)->AdtBuilder:
+  (let ((same (@adt_equal_parts 4096 $0 (.0 $1) $2 (.1 $1) (list Opd))) (end (@adt_assume_all (.1 same) (.0 $1) (.0 same) 0))) (@adt_jump (.1 end) (.0 end) $3))
+
 ; Mutually-recursive multi-block ADT CFG lowerer (`adt_lower_region_from` in `src/verify.rs:4032-4966`)
 fn adt_cont_callee_exits(I ModRec AdtBuilder [Blk] I I [(* I I)] I I [I] (* B I) [I] {I I} I [(* I I)])->(* B [(* I I)] AdtBuilder) ~ (clamp $0 0 1000000):
   (if (<= $0 0) (tup false $14 $2)
@@ -4809,17 +5332,20 @@ fn adt_lower_match_arms(I ModRec AdtBuilder [Blk] Opd [I] [Edge] I I [I] (* B I)
               (let ((r (@adt_lower_region_from (- $0 1) $1 ab1 $3 (.0 arm) 0 $8 $9 $10 arm_bps $12 $13)))
                 (if (== (.0 r) false) (tup false $14 (.2 r))
                   (tup true (@append_exit_list $14 (.1 r) 0) (.2 r))))
-              (let ((em (@adt_emit_in ab1 $8 32 (list Opd $4 (tup 2 $7))))
-                    (b_arm (@adt_new_blk (.1 em)))
+              (let ((em (@adt_emit_in ab1 $8 32 (list Opd $4 (tup 2 $7))))) (if (== (.0 em) (tup 1 0))
+                (@adt_lower_match_arms (- $0 1) $1 (.1 em) $3 $4 $5 $6 (+ $7 1) $8 $9 $10 $11 $12 $13 $14)
+              (let ((b_arm (@adt_new_blk (.1 em)))
                     (b_nxt (@adt_new_blk (.1 b_arm)))
                     (arm_sb (.0 b_arm))
                     (nxt_sb (.0 b_nxt))
-                    (ab2 (@adt_set_term (.1 b_nxt) $8
+                    (ab0 (@adt_set_term (.1 b_nxt) $8
                            (tup 2 (.0 em) (list Edge (tup arm_sb (list Opd)) (tup nxt_sb (list Opd))) "")))
+                    (asks (! (@ends_loop ab0 $3 $6)))
+                    (ab2 (@adt_told (@adt_told ab0 arm_sb $8 (.0 em) true asks) nxt_sb $8 (.0 em) false asks))
                     (r (@adt_lower_region_from (- $0 1) $1 ab2 $3 (.0 arm) 0 arm_sb $9 $10 arm_bps $12 $13)))
                 (if (== (.0 r) false) (tup false $14 (.2 r))
                   (@adt_lower_match_arms (- $0 1) $1 (.2 r) $3 $4 $5 $6 (+ $7 1) nxt_sb $9 $10 $11 $12 $13
-                    (@append_exit_list $14 (.1 r) 0))))))))))
+                    (@append_exit_list $14 (.1 r) 0))))))))))))
 
 ; A return of the function under proof from block $3 with parameters $4 and result $5. Its postcondition is checked here and not
 ; after the whole body, so that a check that costs too much still lets the callers go back from an inlined call to its contract.
@@ -4828,7 +5354,8 @@ fn adt_return(I ModRec AdtBuilder I [I] I)->(* B [(* I I)] AdtBuilder) ~ (clamp 
         (post (.8 (get_or (.3 $1) (.5 (.12 $2)) (@default_node)))))
     (if (== (.0 post) false) (tup true blank (@adt_set_term $2 $3 (tup 0 (tup 1 1) (list Edge) "")))
       (if (<= $0 0) (tup false blank $2)
-        (let ((qr (@adt_lower_region_from (- $0 1) $1 $2 (.1 post) 0 0 $3 $4 (tup true $5) (list I) (map_new I I) 1)))
+        (let ((itself (if (== (.0 (@laws_of $2)) 3) (@adt_tested_itself (- $0 1) $1 $2 $3 $4 $5 (.1 post) 4) false))
+              (qr (@adt_lower_region_from (- $0 1) $1 (if itself (@adt_remember $2 (@ITSELF) 1) $2) (.1 post) 0 0 $3 $4 (tup true $5) (list I) (map_new I I) 1)))
           (if (== (.0 qr) false) (tup false blank (.2 qr))
             (let ((fp (@adt_finish_post_exits (.1 qr) 0 (.2 qr))))
               (tup (.0 fp) blank (.1 fp))))))))
@@ -4852,10 +5379,12 @@ fn adt_lower_term(I ModRec AdtBuilder [Blk] Term I [I] (* B I) [I] {I I} I)->(* 
              (if (== (.0 rl) false) (tup false (list (* I I)) (.3 rl))
                (let ((nb (@adt_new_blk (.3 rl)))
                      (csb (.0 nb))
-                     (ab1 (@adt_set_term (.1 nb) $5 (tup 1 (tup 0 0) (list Edge (tup csb (list Opd))) ""))))
+                     (ab1 (@adt_follows (@adt_set_term (.1 nb) $5 (tup 1 (tup 0 0) (list Edge (tup csb (list Opd))) "")) csb $5)))
                  (@adt_lower_region_from (- $0 1) $1 ab1 $3 (.0 e0) 0 csb $6 $7 (.1 rl) $9 $10)))))
         (2 (let ((rc (@adt_lookup_sc $2 top $6 $7 $8 $9)))
              (if (== (.0 rc) false) (tup false (list (* I I)) (.2 rc))
+               (let ((at (if (@adt_lawful (.2 rc)) (@adt_here (.2 rc) $5 (.1 rc)) (tup 0 0)))) (if (== (.0 at) 1)
+                 (@adt_lower_term (- $0 1) $1 (.2 rc) $3 (tup 1 (tup 0 0) (list Edge (get_or es (if (== (.1 at) 1) 0 1) (tup 0 (list Opd)))) "") $5 $6 $7 $8 $9 $10)
                (let ((et (get_or es 0 (tup 0 (list Opd))))
                      (ef (get_or es 1 (tup 0 (list Opd))))
                      (rt (@adt_lookup_ops (.2 rc) (.1 et) 0 $6 $7 $8 $9 (list I) false)))
@@ -4866,13 +5395,15 @@ fn adt_lower_term(I ModRec AdtBuilder [Blk] Term I [I] (* B I) [I] {I I} I)->(* 
                              (b_e (@adt_new_blk (.1 b_t)))
                              (tsb (.0 b_t))
                              (esb (.0 b_e))
-                             (ab1 (@adt_set_term (.1 b_e) $5
+                             (ab0 (@adt_set_term (.1 b_e) $5
                                     (tup 2 (.1 rc) (list Edge (tup tsb (list Opd)) (tup esb (list Opd))) "")))
+                             (asks (! (@ends_loop ab0 $3 es)))
+                             (ab1 (@adt_told (@adt_told ab0 tsb $5 (.1 rc) true asks) esb $5 (.1 rc) false asks))
                              (r1 (@adt_lower_region_from (- $0 1) $1 ab1 $3 (.0 et) 0 tsb $6 $7 (.1 rt) $9 $10)))
                          (if (== (.0 r1) false) (tup false (list (* I I)) (.2 r1))
                            (let ((r2 (@adt_lower_region_from (- $0 1) $1 (.2 r1) $3 (.0 ef) 0 esb $6 $7 (.1 rf) $9 $10)))
                              (if (== (.0 r2) false) (tup false (list (* I I)) (.2 r2))
-                               (tup true (@append_exit_list (.1 r1) (.1 r2) 0) (.2 r2)))))))))))))
+                               (tup true (@append_exit_list (.1 r1) (.1 r2) 0) (.2 r2)))))))))))))))
         (3 (let ((rs (@adt_lookup_op $2 top $6 $7 $8 $9)))
              (if (== (.0 rs) false) (tup false (list (* I I)) (.2 rs))
                (let ((ab1 (.2 rs))
@@ -4881,8 +5412,8 @@ fn adt_lower_term(I ModRec AdtBuilder [Blk] Term I [I] (* B I) [I] {I I} I)->(* 
                    (tup false (list (* I I)) ab1)
                    (let ((tag_op (.1 snd))
                          (vars (.3 snd)))
-                     (if (== (.0 tag_op) 2)
-                       (let ((k (.1 tag_op)))
+                     (if (== (.0 (if (@adt_lawful ab1) (@adt_here ab1 $5 tag_op) tag_op)) 2)
+                       (let ((k (.1 (if (@adt_lawful ab1) (@adt_here ab1 $5 tag_op) tag_op))))
                          (if (| (< k 0) (>= k (list_len es)))
                            (tup false (list (* I I)) ab1)
                            (let ((arm (get_or es k (tup 0 (list Opd))))
@@ -4891,7 +5422,7 @@ fn adt_lower_term(I ModRec AdtBuilder [Blk] Term I [I] (* B I) [I] {I I} I)->(* 
                              (if (== (.0 rl) false) (tup false (list (* I I)) (.3 rl))
                                (let ((nb (@adt_new_blk (.3 rl)))
                                      (asb (.0 nb))
-                                     (ab2 (@adt_set_term (.1 nb) $5 (tup 1 (tup 0 0) (list Edge (tup asb (list Opd))) ""))))
+                                     (ab2 (@adt_follows (@adt_set_term (.1 nb) $5 (tup 1 (tup 0 0) (list Edge (tup asb (list Opd))) "")) asb $5)))
                                  (@adt_lower_region_from (- $0 1) $1 ab2 $3 (.0 arm) 0 asb $6 $7 (.1 rl) $9 $10))))))
                        (@adt_lower_match_arms (- $0 1) $1 ab1 $3 tag_op vars es 0 $5 $6 $7 $8 $9 $10 (list (* I I))))))))))
         (_ (tup false (list (* I I)) $2)))))
@@ -4909,6 +5440,8 @@ fn adt_lower_inst_step(AdtBuilder Inst [I] (* B I) [I] {I I} I)->(* B I AdtBuild
         (a (get_or ops 0 (tup 0 0)))
         (b (get_or ops 1 (tup 0 0)))
         (c (get_or ops 2 (tup 0 0))))
+    (if (if (@adt_lawful $0) (& (>= op 64) (<= op 91)) false)
+      (let ((rl (@adt_lookup_ops $0 ops 0 $2 $3 $4 $5 (list I) false))) (if (.0 rl) (@adt_law_step (.3 rl) $1 (.1 rl) $6) (tup false 0 (.3 rl))))
     (case op
       (3 (@adt_lookup_op $0 a $2 $3 $4 $5))
       (1 (@adt_constant $0 4 (str_to_bytes (.4 $1))))
@@ -5129,7 +5662,7 @@ fn adt_lower_inst_step(AdtBuilder Inst [I] (* B I) [I] {I I} I)->(* B I AdtBuild
                 (let ((em (@adt_emit_in (.2 rb) $6 op (list Opd (.1 ra) (.1 rb))))
                       (al (@adt_alloc_scalar (.1 em) (.0 em))))
                   (tup true (.0 al) (.1 al))))))))
-      (_ (tup false 0 $0))))
+      (_ (tup false 0 $0)))))
 
 ; Every region here is written into the scalar blocks of the builder, and each function returns whether that worked.
 ; Checks contract $3, if there is one, from block $4 with arguments $5 and result $6, and uses it at the end of every path:
@@ -5139,15 +5672,21 @@ fn adt_contract(I ModRec AdtBuilder OptRegn I [I] (* B I) I I Opd)->(* B I AdtBu
   (if (== (.0 $3) false) (tup true $4 $2)
     (if (| (<= $0 0) (== (@contract_is_modeled (.1 $3) 0) false)) (tup false $4 $2)
       (let ((meet (@adt_new_blk $2))
-            (r (@adt_lower_region_from (- $0 1) $1 (.1 meet) (.1 $3) 0 0 $4 $5 $6 (list I) (map_new I I) (+ $7 1))))
-        (if (== (.0 r) false) (tup false $4 (.2 r))
-          (let ((e (@adt_use_contract (.1 r) 0 (.0 meet) $8 $9 (.2 r))))
-            (tup (.0 e) (.0 meet) (.1 e)))))))
+            (r (@adt_lower_region_from (- $0 1) $1 (@adt_quiet (.1 meet)) (.1 $3) 0 0 $4 $5 $6 (list I) (map_new I I) (+ $7 1)))
+            (back (@adt_at_level (.2 r) (@adt_level $2))))
+        (if (== (.0 r) false) (tup false $4 back)
+          (let ((e (@adt_use_contract (.1 r) 0 (.0 meet) $8 $9 back)))
+            (tup (.0 e) (.0 meet) (@adt_follows (.1 e) (.0 meet) $4)))))))
 
 ; Replaces a call of $3 by its contract. For the function under proof this is the induction hypothesis, and it may be used only
 ; after showing `0 <= next < previous` for the measure, which is also what the VM checks on every recursive call.
 ; Returns (worked, next block, result, builder).
 fn adt_call_by_contract(I ModRec AdtBuilder NodeRec [I] I (* B Opd) I)->(* B I I AdtBuilder) ~ (clamp $0 0 1000000):
+  (let ((r (if (<= $0 0) (tup false $5 0 $2) (@adt_call_by_promise (- $0 1) $1 $2 $3 $4 $5 $6 $7))))
+    (if (if (.0 r) (@adt_lawful (.3 r)) false)
+      (let ((l (@adt_loop_law $1 (if (== (.1 r) $5) (.3 r) (@adt_follows (.3 r) (.1 r) $5)) $3 $4 (.2 r) (.1 r)))) (tup true (.0 l) (.2 r) (.1 l)))
+      r))
+fn adt_call_by_promise(I ModRec AdtBuilder NodeRec [I] I (* B Opd) I)->(* B I I AdtBuilder) ~ (clamp $0 0 1000000):
   (let ((blank (tup false 0))
         (rq (if (<= $0 0) (tup false $5 $2) (@adt_contract (- $0 1) $1 $2 (.7 $3) $5 $4 blank $7 0 (tup 0 0))))
         (ms (if (& (.0 rq) (.0 $6))
@@ -5168,7 +5707,7 @@ fn adt_call_by_contract(I ModRec AdtBuilder NodeRec [I] I (* B Opd) I)->(* B I I
 ; What the proven fold $8 with step $3 returns: its initial value, or a result of the step function. An indexed fold ($9) says which:
 ; the initial value for an empty list, else the result at the last position.
 fn adt_fold_result(I ModRec AdtBuilder NodeRec [I] I I I NodeRec B)->(* B I AdtBuilder) ~ (clamp $0 0 1000000):
-  (if (| (== (.0 (.8 $3)) false) (< (list_len $4) 2)) (tup true $6 $2)
+  (if (| (& (== (.0 (.8 $3)) false) (! (& (@adt_lawful $2) (@step_is_plain $3)))) (< (list_len $4) 2)) (tup true $6 $2)
     (if (<= $0 0) (tup false $6 $2)
       (let ((xs (@adt_get_node $2 (get_or $4 0 0)))
             (len (.1 xs))
@@ -5189,7 +5728,8 @@ fn adt_fold_result(I ModRec AdtBuilder NodeRec [I] I I I NodeRec B)->(* B I AdtB
             (blank (tup false 0))
             (sp (@adt_contract (- $0 1) $1 (.1 args) (.7 $3) (.0 b1) (.0 args) blank $7 1 (tup 0 0))))
         (if (== (.0 sp) false) sp
-          (let ((sq (@adt_contract (- $0 1) $1 (.2 sp) (.8 $3) (.1 sp) (.0 args) (tup true $5) $7 1 (tup 0 0))))
+          (let ((sq (if (.0 (.8 $3)) (@adt_contract (- $0 1) $1 (.2 sp) (.8 $3) (.1 sp) (.0 args) (tup true $5) $7 1 (tup 0 0))
+                      (@adt_step_code (- $0 1) $1 (.2 sp) $3 (.1 sp) (.0 args) $5 $7))))
             (if (== (.0 sq) false) sq
               (tup true meet (@adt_jump (.2 sq) (.1 sq) meet))))))))
 
@@ -5213,7 +5753,7 @@ fn adt_lower_insts_from(I ModRec AdtBuilder [Blk] I [Inst] I I [I] (* B I) [I] {
           (if (!= (.1 ins) 96)
             (let ((sr (@adt_lower_inst_step ab ins $8 $9 $10 $11 $7)))
               (if (== (.0 sr) false) (tup false (list (* I I)) (.2 sr))
-                (@adt_lower_insts_from (- $0 1) $1 (.2 sr) $3 $4 $5 (+ $6 1) $7 $8 $9 $10 (map_put $11 dst (.1 sr)) $12)))
+                (let ((on (@adt_after (.2 sr) ins $7 (.1 sr)))) (@adt_lower_insts_from (- $0 1) $1 (.1 on) $3 $4 $5 (+ $6 1) (.0 on) $8 $9 $10 (map_put $11 dst (.1 sr)) $12))))
             ; Contracts never call their own function here, and a recursive callee is never inlined, so a self call can only be
             ; one of the function under proof.
             (if (| (> (.2 ins) 1) (& (== (.2 ins) 1) (== (.0 own) false))) (tup false (list (* I I)) ab)
@@ -5239,21 +5779,25 @@ fn adt_lower_insts_from(I ModRec AdtBuilder [Blk] I [Inst] I I [I] (* B I) [I] {
                                 (opaque (& (.8 ab1) (& (! con) (== (list_len (.1 leaves)) 0))))
                                 (ret_sc (& (.0 leaves) (! opaque)))
                                 (known (@is_cert_proven (.5 $1) cid))
+                                (law (@adt_lawful ab1))
                                 (cal_prov (& (== (.0 (.7 cal)) false) known)))
                             ; Inlining doesn't show that the callee keeps its own postcondition.
                             (if (& (| con (.0 (.8 cal))) (== known false)) (tup false (list (* I I)) ab1)
                             (if (& (| con cal_prov)
                                    (| (.9 ab1)
-                                      (| has_op
+                                      (| (& has_op (! law))
                                          (| cal_loop
                                             (| (@node_is_recursive cal)
-                                               (| (! ret_sc) (!= (.4 cal) 0)))))))
+                                               (| (& (! ret_sc) (! law)) (!= (.4 cal) 0)))))))
+                              (if (if (& law cal_loop) (@adt_unrolls $1 ab1 cal f_args) false)
+                                (let ((u (@adt_unrolled $1 ab1 ins $5 $6 cal f_args $11)) (bs (match (list_set $3 $4 (tup (.0 blk) (.1 blk) (.2 blk) (.3 blk) (.0 u) (.5 blk))) ((_) $3) ((bs) bs))))
+                                  (@adt_lower_insts_from (- $0 1) $1 ab1 bs $4 (.0 u) $6 $7 $8 $9 $10 (.1 u) $12))
                               (if con
                                 (@adt_after_contract (- $0 1) $1 ab1 $3 $4 $5 $6 $7 $8 $9 $10 $11 $12 cal f_args (tup false (tup 0 0)))
                               (let ((ur (@adt_alloc_unconstrained_ret ab1 (.3 cal))))
-                                (@adt_lower_insts_from (- $0 1) $1 (.1 ur) $3 $4 $5 (+ $6 1) $7 $8 $9 $10 (map_put $11 dst (.0 ur)) $12)))
+                                (@adt_lower_insts_from (- $0 1) $1 (.1 ur) $3 $4 $5 (+ $6 1) $7 $8 $9 $10 (map_put $11 dst (.0 ur)) $12))))
                               (if (| (@node_is_recursive cal)
-                                     (| has_op
+                                     (| (& has_op (! law))
                                         (| (@has_unmodeled_checks cal)
                                            (== (.0 (.9 cal)) false))))
                                 (tup false (list (* I I)) ab1)
@@ -5264,7 +5808,7 @@ fn adt_lower_insts_from(I ModRec AdtBuilder [Blk] I [Inst] I I [I] (* B I) [I] {
                                                 (pr (@adt_lower_region_from (- $0 1) $1 (.1 jb) (.1 (.7 cal)) 0 0 $7 f_args (tup false 0) (list I) (map_new I I) (+ $12 1))))
                                             (if (== (.0 pr) false) (tup false 0 (.2 pr))
                                               (let ((wp (@adt_wire_pre_exits (.1 pr) 0 jsb (.2 pr))))
-                                                (tup (.0 wp) jsb (.1 wp)))))
+                                                (tup (.0 wp) jsb (@adt_follows (.1 wp) jsb $7)))))
                                           (tup true $7 ab1))))
                                   (if (== (.0 pre_step) false) (tup false (list (* I I)) (.2 pre_step))
                                     (let ((after_pre_sb (.1 pre_step))
@@ -5277,8 +5821,8 @@ fn adt_lower_insts_from(I ModRec AdtBuilder [Blk] I [Inst] I I [I] (* B I) [I] {
                                                     (ncex (list_len cex)))
                                                 (if (== ncex 0) (tup true (list (* I I)) ab2)
                                                   (if (== ncex 1)
-                                                    (let ((ex0 (get_or cex 0 (tup 0 0))))
-                                                      (@adt_lower_region_from (- $0 1) $1 ab2 $3 $4 (+ $6 1) (.0 ex0) $8 $9 $10 (map_put $11 dst (.1 ex0)) $12))
+                                                    (let ((ex0 (get_or cex 0 (tup 0 0))) (got (@adt_returned ab2 (.1 ex0))))
+                                                      (@adt_lower_region_from (- $0 1) $1 (.1 got) $3 $4 (+ $6 1) (.0 ex0) $8 $9 $10 (map_put $11 dst (.0 got)) $12))
                                                     (let ((jfl (@flatten_adt_type_leaves 512 (.0 ab2) (.3 cal) (list I)))
                                                           (can_j (& (.0 jfl) (! (@adt_exits_any_opaque ab2 cex 0))))
                                                           (eal (if can_j
@@ -5290,27 +5834,97 @@ fn adt_lower_insts_from(I ModRec AdtBuilder [Blk] I [Inst] I I [I] (* B I) [I] {
                                                               (ab3 (@adt_set_params (.1 jb) jsb (.1 jfl)))
                                                               (rbd (@rebuild_adt_from_bps 512 (.3 cal) ab3 jsb 0)))
                                                           (if (.0 rbd)
-                                                            (let ((ab4 (@adt_wire_join_exits cex (.1 eal) 0 jsb (.2 rbd))))
+                                                            (let ((ab4 (@adt_follows (@adt_wire_join_exits cex (.1 eal) 0 jsb (if (== (.4 cal) 0) (@adt_name_call (.2 rbd) cid f_args (.1 rbd)) (.2 rbd))) jsb after_pre_sb)))
                                                               (@adt_lower_region_from (- $0 1) $1 ab4 $3 $4 (+ $6 1) jsb $8 $9 $10 (map_put $11 dst (.1 rbd)) $12))
                                                             (@adt_cont_callee_exits (- $0 1) $1 ab2 $3 $4 (+ $6 1) cex 0 dst $8 $9 $10 $11 $12 (list (* I I)))))
                                                         (@adt_cont_callee_exits (- $0 1) $1 ab2 $3 $4 (+ $6 1) cex 0 dst $8 $9 $10 $11 $12 (list (* I I)))))))))))
                                       (if (.0 inl_res) inl_res
                                         (if cal_prov
                                           (if con
-                                            (@adt_after_contract (- $0 1) $1 ab_snap $3 $4 $5 $6 after_pre_sb $8 $9 $10 $11 $12 cal f_args (tup false (tup 0 0)))
-                                          (let ((ur (@adt_alloc_unconstrained_ret ab_snap (.3 cal))))
+                                            (@adt_after_contract (- $0 1) $1 (@adt_gave_up ab_snap (.2 inl_res)) $3 $4 $5 $6 after_pre_sb $8 $9 $10 $11 $12 cal f_args (tup false (tup 0 0)))
+                                          (let ((ur (@adt_alloc_unconstrained_ret (@adt_gave_up ab_snap (.2 inl_res)) (.3 cal))))
                                             (@adt_lower_insts_from (- $0 1) $1 (.1 ur) $3 $4 $5 (+ $6 1) after_pre_sb $8 $9 $10 (map_put $11 dst (.0 ur)) $12)))
                                           inl_res))))))))))))))))))))))
 
+; Loops are cut only in the body of the function under proof, where every path ends in this builder, and only with contracts, which name lengths.
+; $1: how many calls deep
+fn adt_cuts_loops(AdtBuilder I)->B:(& (== $1 0) (.0 (.12 $0)) (> (bytes_len (.5 (.12 $0))) 0))
+
+; The number of the instruction among $0 from $1 on that gives $2, or -1 if none of them does.
+fn insts_giving([Inst] I Opd)->I ? (>= $1 0) ~ (ssub (list_len $0) $1):
+  (match (list_get $0 $1)
+    ((_) -1)
+    ((ins) (if (== $2 (tup 6 (.0 ins))) $1 (@insts_giving $0 (+ $1 1) $2))))
+
+; A path at the first block $4 of a loop. A loop is cut there: the first time that a path arrives, the invariant has to hold for what the loop starts
+; with, and the path goes on with any values that meet it, so it stands for every round. What was known before stays known, because values don't
+; change. When the path arrives again, the invariant has to hold for the values of the next round, and their measure has to be at least 0 and less
+; than in this one. That path ends there. These are the checks of the VM, which compares measures only on the way back, so by induction on the
+; measure no round fails and the loop ends.
+; A path keeps the measure of a loop that it is in among its registers, as -1 - the number of the block, which no register has.
+fn adt_loop_head(I ModRec AdtBuilder [Blk] I I [I] (* B I) [I] {I I} I)->(* B [(* I I)] AdtBuilder) ~ (clamp $0 0 1000000):
+  (let ((blank (list (* I I)))
+        (blk (get_or $3 $4 (@default_blk)))
+        (inv (.2 blk))
+        (dec (.3 blk))
+        (key (- -1 $4))
+        (at_inv (if (.0 inv) (@insts_giving (.4 blk) 0 (.1 inv)) -1))
+        (at_dec (@insts_giving (.4 blk) 0 (.1 dec)))
+        (own (+ (if (> at_inv at_dec) at_inv at_dec) 1)))
+    (if (| (<= $0 0) (! (.1 blk)) (! (.0 dec)) (< at_dec 0) (& (.0 inv) (< at_inv 0))) (tup false blank $2)
+      (let ((now (@adt_loop_checks $2 blk $4 0 own at_inv true $5 $6 $7 $8 $9)))
+        (if (! (.0 now)) (tup false blank (.3 now))
+          (match (map_get $9 key)
+            ((_)
+              (let ((any (@adt_any_values (.3 now) (.0 blk) 0 (list I)))
+                    (any_round (@adt_loop_checks (.1 any) blk $4 0 own at_inv false (.1 now) $6 $7 (.0 any) $9))
+                    (m (@adt_lookup_op (.3 any_round) (.1 dec) $6 $7 (.0 any) (.2 any_round))))
+                (if (! (& (.0 any_round) (.0 m))) (tup false blank (.2 m))
+                  (@adt_lower_insts_from (- $0 1) $1 (.2 m) $3 $4 (.4 blk) own (.1 any_round) $6 $7 (.0 any) (map_put (.2 any_round) key (.1 m)) $10))))
+            ((before)
+              (let ((sb (.1 now))
+                    (m (@adt_lookup_sc (.3 now) (.1 dec) $6 $7 $8 (.2 now)))
+                    (was (@adt_get_node (.2 m) before)))
+                (if (| (! (.0 m)) (!= (.0 was) 0)) (tup false blank (.2 m))
+                  (let ((floor (@adt_emit_in (.2 m) sb 37 (list Opd (.1 m) (tup 2 0))))
+                        (a1 (@adt_emit_in (.1 floor) sb 120 (list Opd (.0 floor))))
+                        (down (@adt_emit_in (.1 a1) sb 34 (list Opd (.1 m) (.1 was))))
+                        (a2 (@adt_emit_in (.1 down) sb 120 (list Opd (.0 down)))))
+                    (tup true blank (@adt_set_term (.1 a2) sb (tup 0 (tup 1 1) (list Edge) ""))))))))))))
+
+; The instructions of loop head $1 (block $2) from $3 to $4, which give its invariant ($5, -1 for none) and its measure. The invariant has to hold
+; ($6), or is supposed to. Returns (worked, the block where the path goes on, registers, builder).
+fn adt_loop_checks(AdtBuilder Blk I I I I B I [I] (* B I) [I] {I I})->(* B I {I I} AdtBuilder) ? (>= $3 0) ~ (ssub $4 $3):
+  (match (if (< $3 $4) (list_get (.4 $1) $3) (none O<Inst>))
+    ((_) (tup true $7 $11 $0))
+    ((ins)
+      (let ((r (@adt_lower_inst_step (@adt_at $0 (.5 $1) $2 (.0 ins) 0) ins $8 $9 $10 $11 $7))
+            (regs (map_put $11 (.0 ins) (.1 r)))
+            (nd (@adt_get_node (.2 r) (.1 r))))
+        (if (! (.0 r)) (tup false $7 $11 (.2 r))
+          (if (!= $3 $5) (@adt_loop_checks (.2 r) $1 $2 (+ $3 1) $4 $5 $6 $7 $8 $9 $10 regs)
+            (if (!= (.0 nd) 0) (tup false $7 $11 (.2 r))
+              (let ((next (if $6 (tup $7 (.1 (@adt_emit_in (.2 r) $7 120 (list Opd (.1 nd))))) (@adt_assume (.2 r) $7 (.1 nd)))))
+                (@adt_loop_checks (.1 next) $1 $2 (+ $3 1) $4 $5 $6 (.0 next) $8 $9 $10 regs))))))))
+
+; any values of the types $1 from $2 on
+fn adt_any_values(AdtBuilder [I] I [I])->(* [I] AdtBuilder) ? (>= $2 0) ~ (ssub (list_len $1) $2):
+  (match (list_get $1 $2)
+    ((_) (tup $3 $0))
+    ((ty) (let ((v (@adt_fresh $0 ty))) (@adt_any_values (.1 v) $1 (+ $2 1) (list_push $3 (.0 v))))))
+
 fn adt_lower_region_from(I ModRec AdtBuilder [Blk] I I I [I] (* B I) [I] {I I} I)->(* B [(* I I)] AdtBuilder) ~ (clamp $0 0 1000000):
-  (if (| (<= $0 0) (| (> $11 7) (| (@blks_have_back_edge $3 0) (@blks_have_holes $3 0))))
+  (if (if (| (<= $0 0) (> $11 7)) true
+        (if (if (@adt_cuts_loops $2 $11) false (@blks_have_back_edge $3 0)) true (@blks_have_holes $3 0)))
     (tup false (list (* I I)) $2)
     (let ((tb (@adt_tick_budget $2)))
       (if (== (.0 tb) false) (tup false (list (* I I)) (.1 tb))
         (match (list_get $3 $4)
           ((_) (tup false (list (* I I)) (.1 tb)))
           ((blk)
-            (@adt_lower_insts_from (- $0 1) $1 (.1 tb) $3 $4 (.4 blk) $5 $6 $7 $8 $9 $10 $11))))))
+            (if (if (& (.1 blk) (== $5 0)) (@adt_cuts_loops (.1 tb) $11) false)
+              (@adt_loop_head (- $0 1) $1 (.1 tb) $3 $4 $6 $7 $8 $9 $10 $11)
+              (@adt_lower_insts_from (- $0 1) $1 (.1 tb) $3 $4 (.4 blk) $5 $6 $7 $8 $9 $10 $11)))))))
 
 fn adt_init_params([I] I AdtBuilder [I] [I] [(* Opd I)] I)->(* B [I] [I] [(* Opd I)] AdtBuilder I) ? (>= $1 0) ~ (ssub (list_len $0) $1):
   (if (>= $1 (list_len $0)) (tup true $3 $4 $5 $2 $6)
@@ -5337,22 +5951,29 @@ fn append_tag_bounds([(* Opd I)] [(* Opd I)] I)->[(* Opd I)] ? (>= $2 0) ~ (ssub
   (if (>= $2 (list_len $1)) $0
     (@append_tag_bounds (list_push $0 (get_or $1 $2 (tup (tup 0 0) 0))) $1 (+ $2 1)))
 
+; States for the zones in block $1 that $2 is never negative, and never above $3 if that isn't negative. This is operation 121, which no program can contain. As a
+; condition it would be one of a long conjunction, and every part of that doubles the work of the zones. The laws want conditions all the same.
+fn adt_state(AdtBuilder I Opd I)->AdtBuilder:(.1 (@adt_emit_in $0 $1 121 (if (< $3 0) (list Opd $2) (list Opd $2 (tup 2 $3)))))
+
 fn adt_emit_tag_bounds([(* Opd I)] I I AdtBuilder [Opd])->(* [Opd] AdtBuilder) ? (>= $1 0) ~ (ssub (list_len $0) $1):
   (match (list_get $0 $1)
     ((_) (tup $4 $3))
     ((tb)
-      (let ((e_ge (@adt_emit_in $3 $2 37 (list Opd (.0 tb) (tup 2 0))))
-            (e_lt (@adt_emit_in (.1 e_ge) $2 34 (list Opd (.0 tb) (tup 2 (.1 tb)))))
-            (e_ok (@adt_emit_in (.1 e_lt) $2 39 (list Opd (.0 e_ge) (.0 e_lt)))))
-        (@adt_emit_tag_bounds $0 (+ $1 1) $2 (.1 e_ok) (list_push $4 (.0 e_ok))))))
+      (if (& (! (@adt_lawful $3)) (> (.1 tb) 0)) (@adt_emit_tag_bounds $0 (+ $1 1) $2 (@adt_state $3 $2 (.0 tb) (ssub (.1 tb) 1)) $4)
+        (let ((e_ge (@adt_emit_in $3 $2 37 (list Opd (.0 tb) (tup 2 0))))
+              (e_lt (@adt_emit_in (.1 e_ge) $2 34 (list Opd (.0 tb) (tup 2 (.1 tb)))))
+              (e_ok (@adt_emit_in (.1 e_lt) $2 39 (list Opd (.0 e_ge) (.0 e_lt)))))
+          (@adt_emit_tag_bounds $0 (+ $1 1) $2 (.1 e_ok) (list_push $4 (.0 e_ok)))))))
 
-; No length is negative.
+; No length is negative. With laws none is above the limit either. The zones know that only where a reason is looked for, and only of the first lengths:
+; Each limit fills a row of their matrix, a function that was made flat has hundreds of lengths, and what the limit proves the laws have proven before.
 fn adt_emit_lengths([Opd] I I AdtBuilder [Opd])->(* [Opd] AdtBuilder) ? (>= $1 0) ~ (ssub (list_len $0) $1):
   (match (list_get $0 $1)
     ((_) (tup $4 $3))
     ((len)
-      (let ((e (@adt_emit_in $3 $2 37 (list Opd len (tup 2 0)))))
-        (@adt_emit_lengths $0 (+ $1 1) $2 (.1 e) (list_push $4 (.0 e))))))
+      (if (! (@adt_lawful $3)) (@adt_emit_lengths $0 (+ $1 1) $2 (@adt_state $3 $2 len (if (& (< (@adt_level $3) 0) (< $1 16)) (@LONGEST) -1)) $4)
+        (let ((e (@adt_emit_in $3 $2 37 (list Opd len (tup 2 0)))) (most (@adt_emit_in (.1 e) $2 35 (list Opd len (tup 2 (@LONGEST))))))
+          (@adt_emit_lengths $0 (+ $1 1) $2 (.1 most) (list_push (list_push $4 (.0 e)) (.0 most)))))))
 
 fn adt_emit_all([Opd] I I (* B Opd) AdtBuilder)->(* (* B Opd) AdtBuilder) ? (>= $1 0) ~ (ssub (list_len $0) $1):
   (match (list_get $0 $1)
@@ -5395,7 +6016,7 @@ fn adt_literal_forward(Blk [Blk])->Blk:
 fn adt_body_and_post(ModRec NodeRec [I] AdtBuilder I)->(* B AdtBuilder):
   (if (== (.0 (.9 $1)) false) (tup false $3)
     (let ((c (.12 $3))
-          (ab (@adt_with_contracts $3 (tup (.0 c) (.1 c) (.2 c) (.3 c) (.4 c) (.0 $1) (.6 c))))
+          (ab (@adt_with_contracts $3 (tup (.0 c) (.1 c) (.2 c) (.3 c) (.4 c) (.0 $1) (.6 c) (.7 c))))
           (body (.1 (.9 $1)))
           (br (@adt_lower_region_from 500000 $0 ab body 0 0 $4 $2 (tup false 0) (list I) (map_new I I) 0))
           (full (.2 br)))
@@ -5414,7 +6035,7 @@ fn adt_body_and_post(ModRec NodeRec [I] AdtBuilder I)->(* B AdtBuilder):
 ; The precondition holds here. Its calls and those of the body share their results.
 fn adt_body_by_induction(ModRec NodeRec [I] AdtBuilder I)->(* B AdtBuilder):
   (let ((blank (tup false 0))
-        (told (& (.0 (.7 $1)) (@blks_call_kind (.1 (.7 $1)) 0 0 0)))
+        (told (& (.0 (.7 $1)) (| (@adt_lawful $3) (@blks_call_kind (.1 (.7 $1)) 0 0 0))))
         (sp (@adt_contract 500000 $0 $3 (if told (.7 $1) (tup false (list Blk))) $4 $2 blank 0 1 (tup 0 0))))
     (if (== (.0 sp) false) (tup false (.2 sp))
       (if (== (.0 (.6 $1)) false) (@adt_body_and_post $0 $1 $2 (.2 sp) (.1 sp))
@@ -5425,7 +6046,7 @@ fn adt_body_by_induction(ModRec NodeRec [I] AdtBuilder I)->(* B AdtBuilder):
               (c (.12 ab)))
           (if (== (.0 named) false) (tup false ab)
             (@adt_body_and_post $0 $1 $2
-              (@adt_with_contracts ab (tup (.0 c) (.1 c) (tup true (.0 $1) m) (.3 c) (.4 c) (.5 c) (.6 c)))
+              (@adt_with_contracts ab (tup (.0 c) (.1 c) (tup true (.0 $1) m) (.3 c) (.4 c) (.5 c) (.6 c) (.7 c)))
               (.1 named)))))))
 
 ; A position `i` in a list of length $2 that has a next one, `0 <= i` and `i < len - 1`, and the next position. Block $1 continues in the third part.
@@ -5473,11 +6094,12 @@ fn adt_fold_contract(ModRec NodeRec [I] AdtBuilder I)->(* B AdtBuilder):
 ; induction, 2 a fold by the contract of its step. Induction uses the contracts of the functions that are called.
 ; $6: the larger budget. A function may be unrolled into 2,048 blocks, or 16,384, and each region may visit 10,000,000 cells, or a
 ; hundred times as many (`flat_work`). $7: where the code comes from (`adt_at`), or "".
+; $8: the laws of values that are used (`Laws`).
 ; Returns (worked, the flat function, the builder that failed if it didn't).
-fn flatten_fn(ModRec NodeRec B B B I B S)->(* B NodeRec AdtBuilder):
+fn flatten_fn(ModRec NodeRec B B B I B S Known)->(* B NodeRec AdtBuilder):
   (let ((con (> $5 0))
-        (steps (if $6 16384 2048))
-        (ab0 (@adt_new (.1 $0) (.2 $0) (list AdtNode) 0 $2 $3 $4 con steps $7))
+        (steps (@adt_steps (if $6 16384 2048)))
+        (ab0 (@adt_new (.1 $0) (.2 $0) (list AdtNode) 0 $2 $3 $4 con steps $7 $8))
         (ip (@adt_init_params (.2 $1) 0 ab0 (list I) (list I) (list (* Opd I)) 0)))
     (if (== (.0 ip) false) (tup false $1 (.4 ip))
       (let ((nl (if con (@adt_name_list 4096 (.4 ip) (.2 ip) 0 (.5 ip) (list I)) (tup (.2 ip) (.4 ip) (.5 ip))))
@@ -5485,7 +6107,7 @@ fn flatten_fn(ModRec NodeRec B B B I B S)->(* B NodeRec AdtBuilder):
             (ab_init (.1 nl))
             (cursor (.2 nl))
             (flat_params0 (@push_i64_types (.1 ip) (- cursor (.5 ip))))
-            (bb0 (@adt_with_contracts (@adt_new (.0 ab_init) (.1 ab_init) (.2 ab_init) cursor $2 $3 $4 con steps $7) (.12 ab_init)))
+            (bb0 (@adt_with_contracts (@adt_new (.0 ab_init) (.1 ab_init) (.2 ab_init) cursor $2 $3 $4 con steps $7 $8) (.12 ab_init)))
             (be (@adt_new_blk bb0))
             (fb (case $5
                   (0 (@adt_body_and_post $0 $1 param_avs (.1 be) (.0 be)))
@@ -5496,7 +6118,7 @@ fn flatten_fn(ModRec NodeRec B B B I B S)->(* B NodeRec AdtBuilder):
                 (flat_params1 (@append_i_list flat_params0 (.5 bb_fin) 0))
                 (tag_bounds1 (@append_tag_bounds (.3 ip) (.7 bb_fin) 0))
                 (tot_cur (list_len flat_params1))
-                (pb0 (@adt_new (.0 bb_fin) (.1 bb_fin) (.2 bb_fin) tot_cur false $3 $4 con steps $7))
+                (pb0 (@adt_new (.0 bb_fin) (.1 bb_fin) (.2 bb_fin) tot_cur false $3 $4 con steps $7 $8))
                 (pe (@adt_new_blk pb0))
                 ; Only fresh return tags absent from every scalar instruction, edge and
                 ; terminator can be projected away. The original inputs keep all bounds.
@@ -5517,7 +6139,7 @@ fn flatten_fn(ModRec NodeRec B B B I B S)->(* B NodeRec AdtBuilder):
                         (let ((fp (@adt_finish_outer_pre_exits (.1 pr) 0 tag_cond (.2 pr))))
                           (if (== (.0 fp) false) (tup false (tup false (list Blk)) (.1 fp))
                             (tup true (tup true (.3 (.1 fp))) (.1 fp))))))
-                    (if (.0 tag_cond)
+                    (if (| (.0 tag_cond) (> (+ (list_len needed) (list_len (.1 (.12 bb_fin)))) 0))
                       (let ((pb2 (@adt_set_term pb1 (.0 pe) (tup 0 (.1 tag_cond) (list Edge) ""))))
                         (tup true (tup true (.3 pb2)) pb2))
                       (tup true (tup false (list Blk)) pb1)))))
@@ -5528,7 +6150,8 @@ fn flatten_fn(ModRec NodeRec B B B I B S)->(* B NodeRec AdtBuilder):
                                 (tup false (list Blk))
                                 (tup true (.3 bb_fin))
                                 (@default_mocks))))
-                (tup true synth (.2 pre_res)))))))))
+                ; the laws that the body has used, for `tests_itself`
+                (tup true synth (if (>= (.0 $8) 3) (@adt_with_laws (.2 pre_res) (@laws_of bb_fin)) (.2 pre_res))))))))))
 ; An independent tag of an unused answer may always be zero.
 fn adt_used_tag((* Opd I) {I B} I)->B:
   (let ((p (.0 $0)))
@@ -5537,9 +6160,43 @@ fn adt_used_tag((* Opd I) {I B} I)->B:
 ; how many cells of the matrix each region may visit, or -1 if there is no limit, as without induction
 fn flat_work(I B)->I:(if (> $0 0) (if $1 1000000000 10000000) -1)
 
-fn prove_flat(ModRec NodeRec B B B I B)->I:
-  (let ((flat (@flatten_fn $0 $1 $2 $3 $4 $5 $6 "")))
-    (if (.0 flat) (@try_prove_with_zones (.1 flat) true (@flat_work $5 $6) (.0 (.8 $1))) 0))
+; $7: 0 with zones, else with sums of several values (`linear.bfc`) and these laws
+fn prove_flat(ModRec NodeRec B B B I B Known)->I:
+  (let ((flat (@flatten_fn $0 $1 $2 $3 $4 $5 $6 "" $7)) (n (.1 flat)))
+    (if (! (.0 flat)) 0
+      (if (> (.0 $7) 0) (@proves_linear (.2 n) (if (.0 (.7 n)) (.1 (.7 n)) (list Blk)) (.1 (.9 n)) (@LINEAR_WORK))
+        (@try_prove_with_zones n true (if (== $5 0) (- -2 (@SPLIT_WORK)) (@flat_work $5 $6)) (.0 (.8 $1))))))
+; how many cells each region may visit when tuples and sums are split into numbers
+fn SPLIT_WORK()->I:300000000
+; Whether the step function $1 makes its first argument longer by $2 each time. $3: what is known about others
+fn grows_by(ModRec NodeRec I [(* Bytes I)])->B:
+  (let ((op (case (.0 (@type_ent_get (.1 $0) (.3 $1))) (18 82) (19 87) (3 65) (4 64) (_ 0))) (b (@default_blk))
+        (q (tup (list I) false (.2 b) (.3 b)
+             (list Inst (@flat_inst 0 op (list Opd (tup 4 0))) (@flat_inst 1 op (list Opd (tup 3 0))) (@flat_inst 2 22 (list Opd (tup 6 1) (tup 2 $2))) (@flat_inst 3 32 (list Opd (tup 6 0) (tup 6 2)))
+               ; nothing gets longer than the longest
+               (@flat_inst 4 37 (list Opd (tup 6 1) (tup 2 (@LONGEST)))) (@flat_inst 5 40 (list Opd (tup 6 3) (tup 6 4))))
+             (tup 0 (tup 6 5) (list Edge) "")))
+        (nd (tup (.0 $1) (.1 $1) (.2 $1) (.3 $1) (.4 $1) (.5 $1) (.6 $1) (.7 $1) (tup true (list Blk q)) (.9 $1) (.10 $1)))
+        (m (tup (.0 $0) (.1 $0) (.2 $0) (map_put (.3 $0) (.0 $1) nd) (.4 $0) (.5 $0) (.6 $0) (.7 $0))))
+    (if (== op 0) false (== (@prove_flat m nd false false true 1 false (tup 2 $3)) 1)))
+
+; What is known about the step functions of the folds that the function calls, and about those that these call
+fn lemmas(ModRec NodeRec)->[(* Bytes I)]:
+  (let ((all (fold (range 0 64) (@callees (list Bytes) $1) @add_callees $0))) (fold (range 0 (list_len all)) (list (* Bytes I)) @add_lemma all $0))
+fn callees([Bytes] NodeRec)->[Bytes]:(fold (.1 (.9 $1)) (fold (.1 (.8 $1)) $0 @blk_calls) @blk_calls)
+fn blk_calls([Bytes] Blk)->[Bytes]:(fold (.4 $1) $0 @inst_calls)
+fn inst_calls([Bytes] Inst)->[Bytes]:(if (if (& (== (.1 $1) 96) (== (.2 $1) 0)) (! (fold $0 false @same_bytes (.5 $1))) false) (list_push $0 (.5 $1)) $0)
+fn same_bytes(B Bytes Bytes)->B:(| $0 (== $1 $2))
+fn add_callees([Bytes] I ModRec)->[Bytes]:(match (list_get $0 $1) ((_) $0) ((id) (match (map_get (.3 $2) id) ((_) $0) ((nd) (@callees $0 nd)))))
+; the last ones first, because the others may call them
+fn add_lemma([(* Bytes I)] I [Bytes] ModRec)->[(* Bytes I)]:
+  (let ((fs (@fold_step (.1 $3) (get_or (.3 $3) (get_or $2 (ssub (ssub (list_len $2) 1) $1) b"") (@default_node)))) (nd (get_or (.3 $3) (.1 fs) (@default_node))) (t (.0 (@type_ent_get (.1 $3) (.3 nd)))))
+    (if (! (& (.0 fs) (| (== t 18) (| (== t 19) (| (== t 3) (== t 4)))))) $0
+      (if (| (@node_is_recursive nd) (| (@node_has_holes nd) (| (!= (.4 nd) 0) (! (@is_cert_proven (.5 $3) (.1 fs)))))) $0
+        (list_push $0 (tup (.1 fs) (if (@grows_by $3 nd 1 $0) 1 (if (@grows_by $3 nd 0 $0) 0 -1)))))))
+
+; How many steps the search with sums may take for one function
+fn LINEAR_WORK()->I:2000000
 
 fn try_prove_with_adt_cfg_mode(ModRec NodeRec B B B)->I:
   (if (| (@node_is_recursive $1)
@@ -5549,7 +6206,16 @@ fn try_prove_with_adt_cfg_mode(ModRec NodeRec B B B)->I:
                   (| (& (== $2 false) (!= (.4 $1) 0))
                      (== (.0 (.9 $1)) false))))))
     0
-    (@prove_flat $0 $1 $2 $3 $4 0 false))
+    (@prove_flat $0 $1 $2 $3 $4 0 false (@no_lemmas 0)))
+
+; The same tactic for a function without effects with $2 cells of the matrix for each region. What it proves, the gate proves too, because that one has no
+; limit: `why` asks this way whether a change would lead to a proof, which may take a while for one change and is asked about many.
+fn proves_within(ModRec NodeRec I)->B:
+  (if (| (@node_is_recursive $1) (| (@node_has_holes $1) (| (@has_unmodeled_checks $1) (| (!= (.4 $1) 0) (! (.0 (.9 $1))))))) false
+    (if (@proves_flat_within $0 $1 $2 true) true (@proves_flat_within $0 $1 $2 false)))
+fn proves_flat_within(ModRec NodeRec I B)->B:
+  (let ((flat (@flatten_fn $0 $1 false $3 true 0 false "" (@no_lemmas 0))))
+    (if (.0 flat) (== (@try_prove_with_zones (.1 flat) true (- -2 (clamp $2 0 1000000000)) (.0 (.8 $1))) 1) false))
 
 fn try_prove_with_adt_cfg_scalarizer_ext(ModRec NodeRec B B)->I:
   (let ((p (@try_prove_with_adt_cfg_mode $0 $1 $2 true $3)))
@@ -5560,32 +6226,44 @@ fn blks_check_inside([Blk] I)->B ? (>= $1 0) ~ (ssub (list_len $0) $1):
     ((_) false)
     ((b) (if (| (.1 b) (| (.0 (.2 b)) (.0 (.3 b)))) true (@blks_check_inside $0 (+ $1 1)))))
 
+; Whether a block has a check that `adt_loop_head` doesn't read: an invariant or a measure without a loop, or a loop without a measure.
+fn blks_check_unread([Blk] I)->B ? (>= $1 0) ~ (ssub (list_len $0) $1):
+  (match (list_get $0 $1)
+    ((_) false)
+    ((b) (if (if (.1 b) (! (.0 (.3 b))) (| (.0 (.2 b)) (.0 (.3 b)))) true (@blks_check_unread $0 (+ $1 1)))))
+
+; whether a check of function $0 isn't modeled by the induction below
+fn beyond_induction(NodeRec)->B:
+  (let ((dec (.6 $0)) (pre (.7 $0)) (post (.8 $0)))
+    (| (> (list_len (.5 $0)) 0)
+      (| (| (@blks_check_inside (.1 dec) 0) (| (@blks_check_inside (.1 pre) 0) (| (@blks_check_inside (.1 post) 0) (@blks_check_unread (.1 (.9 $0)) 0))))
+      (| (| (@blks_call_kind (.1 dec) 0 1 1) (| (@blks_call_kind (.1 pre) 0 1 1) (@blks_call_kind (.1 post) 0 1 1)))
+         (& (@node_is_recursive $0) (== (.0 dec) false))))))
+
 ; Proves a function by induction on its measure, and lets it use the contracts of the functions it calls
 ; (`tactic.measure_induction`).
 ;
 ; For a function with precondition `P`, postcondition `Q` and measure `D`, assume for every `y` with `P(y)` and `0 <= D(y) < D(x)`
 ; that `f(y)` returns without a trap and satisfies `Q`. It remains to show, for every `x` with `P(x)`, that the body doesn't trap,
 ; that each self call meets `P` and `0 <= D(y) < D(x)`, and that the result satisfies `Q`. The VM enforces the same three
-; conditions at run time. Mutual recursion and loops written as blocks are not covered.
-fn try_prove_by_measure_induction(ModRec NodeRec)->I:
+; conditions at run time. A loop in the body is cut at its first block (`adt_loop_head`). Mutual recursion and loops in a contract are not covered.
+; $2: with sums of several values (`tactic.linear`)
+fn try_prove_by_measure_induction(ModRec NodeRec B)->I:
   (let ((dec (.6 $1)) (pre (.7 $1)) (post (.8 $1)) (body (.9 $1))
         (acts (!= (.4 $1) 0))
         (fs (@fold_step (.1 $0) $1)))
     (if (| (!= (band (.4 $1) 1) 0) (@node_has_holes $1)) 0
       (if (.0 fs)
         (if (| (.0 post) (| (@has_unmodeled_checks $1) (== (@is_cert_proven (.5 $0) (.1 fs)) false))) 0
-          (@prove_flat $0 $1 acts true true 2 false))
-        (if (| (> (list_len (.5 $1)) 0)
-            (| (| (@blks_check_inside (.1 dec) 0) (| (@blks_check_inside (.1 pre) 0) (| (@blks_check_inside (.1 post) 0) (@blks_check_inside (.1 body) 0))))
-            (| (| (@blks_call_kind (.1 dec) 0 1 1) (| (@blks_call_kind (.1 pre) 0 1 1) (@blks_call_kind (.1 post) 0 1 1)))
-               (& (@node_is_recursive $1) (== (.0 dec) false)))))
-          0
-          (let ((p (@prove_by_induction_with $0 $1 acts false)))
-            (if (| (!= p 0) (! (& (.0 dec) (@blks_halve (.1 body) 0)))) p (@prove_by_induction_with $0 $1 acts true)))))))
+          (@prove_flat $0 $1 acts true true 2 false (if $2 (tup 1 (@lemmas $0 $1)) (@no_lemmas 0))))
+        (if (@beyond_induction $1) 0
+          (let ((p (@prove_by_induction_with $0 $1 acts false $2)))
+            (if (| $2 (| (!= p 0) (! (& (.0 dec) (@blks_halve (.1 body) 0))))) p (@prove_by_induction_with $0 $1 acts true false)))))))
 
-fn prove_by_induction_with(ModRec NodeRec B B)->I:
-  (let ((p (@prove_flat $0 $1 $2 true true 1 $3)))
-    (if (!= p 0) p (@prove_flat $0 $1 $2 false true 1 $3)))
+; The zones are quicker with a contract than with the code of the function, and sums say more about the code.
+fn prove_by_induction_with(ModRec NodeRec B B B)->I:
+  (let ((known (if $4 (tup 1 (@lemmas $0 $1)) (@no_lemmas 0))) (p (@prove_flat $0 $1 $2 (! $4) true 1 $3 known)))
+    (if (!= p 0) p (@prove_flat $0 $1 $2 $4 true 1 $3 known)))
 
 ; Whether the function divides by a constant of 2 or more. Only then is a second attempt with the larger budget worth its time: a search that
 ; halves an interval with `sadd`, `ssub` and `sdiv_or` needs it, because each of them branches about four times. If the first attempt
@@ -6092,15 +6770,19 @@ type Pool = (* Shapes [BoundNode] [I] [I] [I])
 
 ; Input $4 of $5: first the numbers $3 for a single parameter, then drawn with the random state $6. Each is made when its turn comes
 ; and starts from a machine that has run nothing, so only one is in memory. $7: most steps for each, $8: admitted so far
-fn eval_samples(Search NodeRec Pool [I] I I I I I)->(* I I Cert) ? (>= $4 0) ~ (ssub $5 $4):
+; $9: how many took all their steps. A loop up to a number that is drawn from all numbers does that for nearly every one, and such a run says
+; nothing, so after 64 of them each further one gets a tenth of the steps.
+fn eval_samples(Search NodeRec Pool [I] I I I I I I)->(* I I Cert) ? (>= $4 0) ~ (ssub $5 $4):
   (if (>= $4 $5) (tup 1 $8 (@cert 1 $8 ""))
     (let ((g (if (< $4 (list_len $3))
                (let ((v (@vm_alloc_i64 (.3 $0) (get_or $3 $4 0) (get_or (.2 $2) 0 0)))) (tup (list I (.0 v)) (tup $6 0) (.1 v)))
                (@gen_args_row (.0 $2) (.1 $2) (.2 $2) (.3 $2) 0 (.4 $2) (tup $6 0) (.3 $0) (list I))))
-          (res (@search_eval $0 (.2 g) (.0 $1) (.0 g) $7 false (@MAX_SAMPLE_TEXT)))
+          (most (if (>= $9 64) (sdiv_or $7 10 $7) $7))
+          (res (@search_eval $0 (.2 g) (.0 $1) (.0 g) most false (@MAX_SAMPLE_TEXT)))
           (k (.0 res)))
       (if (& (== k 2) (! (@undecided (.1 res)))) (tup 2 $8 (@refuted_cert $0 (.2 g) (.0 $1) (.0 g) $7 (@MAX_SAMPLE_TEXT)))
-        (@eval_samples $0 $1 $2 $3 (+ $4 1) $5 (.0 (.1 g)) $7 (if (== k 1) (+ $8 1) $8)))))
+        (@eval_samples $0 $1 $2 $3 (+ $4 1) $5 (.0 (.1 g)) $7 (if (== k 1) (+ $8 1) $8)
+          (if (& (== k 2) (== (.1 (.1 res)) (@cat3 "execution exceeded " (i64_to_str most) " steps"))) (sadd $9 1) $9)))))
 
 ; the types and the function's parameter types as the machine numbers them
 fn search_types(ModRec)->[TypeEnt]:(.1 (.3 (.7 $0)))
@@ -6125,7 +6807,7 @@ fn run_adversarial_search(ModRec NodeRec [(* B I I)] I I B)->(* I I Cert):
                   (@sweep_small 0 lo hi (@sweep_consts consts 0 lo hi (list I))))
                 (list I)))
             (n (list_len sweep)))
-        (@eval_samples sr $1 (tup (tup (@search_types $0) (@count_parts (@search_types $0))) (.1 bt_info) ps (.0 bt_info) consts) sweep 0 (if (> n $3) n $3) (@node_seed_u64 (.0 $1)) $4 0))))
+        (@eval_samples sr $1 (tup (tup (@search_types $0) (@count_parts (@search_types $0))) (.1 bt_info) ps (.0 bt_info) consts) sweep 0 (if (> n $3) n $3) (@node_seed_u64 (.0 $1)) $4 0 0))))
 
 ; 8B. Tier-2 Canonical SMT-LIB 2.6 (`QF_BV`) Query Lowering & Model Replay (`src/verify.rs:2371-2912`)
 fn bv64_hex_loop(I I S)->S ~ (clamp (- 16 $1) 0 16):
@@ -6514,7 +7196,8 @@ fn strict_total_tactics([S])->{S B}:
                 "tactic.tuple_bound_sampling"
                 "tactic.acyclic_select_join_coalescing"
                 "tactic.measure_induction"
-                "tactic.opaque_equality")))
+                "tactic.opaque_equality"
+                "tactic.linear")))
     (@build_tactic_set $0 0 (@build_tactic_set base 0 (map_new S B))))
 
 ; A contract that admits no input is a mistake in the contract. Nothing was proven.
@@ -6530,6 +7213,7 @@ fn deductive_proof(ModRec NodeRec {S B} B)->(* I S):
     (if $3 (tup 0 "")
       (let ((p_dbm (@try_prove_with_dbm $1)))
         (if (!= p_dbm 0) (tup p_dbm "native-dbm-zone")
+          (let ((p_sum (if (get_or $2 "tactic.linear" false) (@try_prove_by_measure_induction $0 $1 true) 0))) (if (!= p_sum 0) (tup p_sum "native-measure-induction+tactic.linear")
           (let ((p_tup (if (get_or $2 "tactic.tuple_scalarize" false) (@try_prove_with_tuple_scalarize $0 $1) 0)))
             (if (!= p_tup 0) (tup p_tup "native-dbm-zone+tactic.tuple_scalarize")
               (let ((has_adt (get_or $2 "tactic.adt_scalarize" false))
@@ -6542,8 +7226,9 @@ fn deductive_proof(ModRec NodeRec {S B} B)->(* I S):
                                     (@try_prove_with_dbm_ext $1 true) 0)))
                       (if (!= p_join 0) (tup p_join "native-dbm-zone+tactic.acyclic_select_join_coalescing")
                         (let ((p_ind (if (get_or $2 "tactic.measure_induction" false)
-                                       (@try_prove_by_measure_induction $0 $1) 0)))
-                          (tup p_ind (if (== p_ind 0) "" "native-measure-induction"))))))))))))))
+                                       (@try_prove_by_measure_induction $0 $1 false) 0)))
+                          (if (!= p_ind 0) (tup p_ind "native-measure-induction")
+                            (tup 0 ""))))))))))))))))
 
 ; Whether the precondition can be shown to admit no input, whatever the function does with one. Only worth asking when no sample met it.
 fn excludes_every_input(ModRec NodeRec)->B:
@@ -6752,8 +7437,9 @@ fn effectful_fns([Bytes] I {Bytes NodeRec} [Bytes])->[Bytes] ? (>= $1 0) ~ (ssub
 fn prove_effectful_fn(ModRec Bytes)->(* I ModRec):
   (let ((nd (get_or (.3 $0) $1 (@default_node))))
     (if (@entry_zero_divisor nd) (tup 0 $0)
-      (let ((p0 (@try_prove_with_adt_cfg_scalarizer_ext $0 nd true true))
-            (p1 (if (!= p0 0) p0 (@try_prove_by_measure_induction $0 nd)))
+      (let ((ps (@try_prove_by_measure_induction $0 nd true))
+            (p0 (if (!= ps 0) ps (@try_prove_with_adt_cfg_scalarizer_ext $0 nd true true)))
+            (p1 (if (!= p0 0) p0 (@try_prove_by_measure_induction $0 nd false)))
             (p (if (if (== p1 1) (@excludes_every_input $0 nd) false) 2 p1)))
         (tup p
           (if (!= p 1) $0
@@ -6870,7 +7556,18 @@ fn check_guards([(* S Bytes)] ModRec [S])->(* [S] [S]):
   (fold (list S "io.out" "fs.read" "clock" "rand" "net" "fs.write") (tup (list S) $2) @guard_effect $1 $0)
 
 fn name_text(S)->S:(@json_str $0)
-fn format_total_gate_report(B S I I I I [S] [S] [S])->S:
+; Whether the postcondition of function $1 holds somewhere only because the function tests what it has computed and returns something else where the
+; test fails. The proof is right, but it says nothing about what was computed.
+fn tests_itself(ModRec NodeRec)->B:
+  (if (| (! (.0 (.8 $1))) (| (!= (.4 $1) 0) (| (@node_has_holes $1) (@beyond_induction $1)))) false
+    (let ((known (tup 3 (@lemmas $0 $1))) (flat (@flatten_fn $0 $1 false false true 1 false "" known)))
+      (@flat_tests_itself (if (.0 flat) flat (@flatten_fn $0 $1 false true true 1 false "" known)))))
+fn flat_tests_itself((* B NodeRec AdtBuilder))->B:(& (.0 $0) (== (get_or (.4 (@laws_of (.2 $0))) (@ITSELF) 0) 1))
+fn self_tested([S] Bytes ModRec)->[S]:
+  (if (| (@is_generated $2 $1) (! (@is_cert_proven (.5 $2) $1))) $0
+    (match (map_get (.3 $2) $1) ((_) $0) ((nd) (if (@tests_itself $2 nd) (list_push $0 (get_or (@written (.4 $2)) $1 "")) $0))))
+; $9: the functions whose proof rests on a test of their own result
+fn format_total_gate_report(B S I I I I [S] [S] [S] [S])->S:
   (let ((bstr (if $0 "true" "false")))
     (@cat5 "{\"passed\":" bstr
       ",\"success\":" bstr
@@ -6881,7 +7578,7 @@ fn format_total_gate_report(B S I I I I [S] [S] [S])->S:
           (@cat3 ",\"verified_effectful_fn_count\":" (i64_to_str $4)
             (@cat5 ",\"passed_compile_time_tests\":" (i64_to_str $5)
               ",\"reports\":[" (@join_strs $6 0 "," "")
-              (@cat5 "],\"diagnostics\":[" (@join_strs $7 0 "," "") "],\"not_run\":[" (@join_strs (map $8 @name_text) 0 "," "") "]}")))))))
+              (@cat5 "],\"diagnostics\":[" (@join_strs $7 0 "," "") "],\"not_run\":[" (@join_strs (map $8 @name_text) 0 "," "") (@cat3 "],\"self_tested\":[" (@join_strs (map $9 @json_str) 0 "," "") "]}"))))))))
 
 ; Public Export 1: Strict-Total Proof Gate (`baifai build-total` / `check --strict-total`)
 ; Signature: `verify_strict_total_bf(bf_bytes: Bytes, active_tactics: [S]) -> (+ S (* Bytes S))`
@@ -6903,7 +7600,7 @@ fn verify_guarded_bf(Bytes [S] [(* S Bytes)])->(+ S (* Bytes S S)):
                 (nids (map_keys (.3 m0)))
                 (pre_sc (@strict_scan_pre_diags nids 0 (.3 m0) (.4 m0) (list S) 0)))
             (if (> (list_len (.0 pre_sc)) 0)
-              (err (@format_total_gate_report false pid (.1 pre_sc) 0 0 0 (list S) (.0 pre_sc) (list S)))
+              (err (@format_total_gate_report false pid (.1 pre_sc) 0 0 0 (list S) (.0 pre_sc) (list S) (list S)))
               (let ((tset (@strict_total_tactics $1))
                     (vr (@run_module_verification m0 1024 250000 tset))
                     (m1 (.0 vr))
@@ -6913,11 +7610,12 @@ fn verify_guarded_bf(Bytes [S] [(* S Bytes)])->(+ S (* Bytes S S)):
                     (chk (@strict_check_pure_fns nids 0 m1 0 (.4 fr)))
                     (io (@strict_check_effectful_fns (@callees_first m1 (@effectful_fns nids 0 (.3 m1) (list Bytes))) 0 m1 0 (.1 chk)))
                     (proven_cnt (.0 chk))
+                    (own (fold nids (list S) @self_tested m1))
                     (io_cnt (.0 io))
                     (gd (@check_guards $2 m1 (.1 io)))
                     (diags1 (.1 gd)))
                 (if (> (list_len diags1) 0)
-                  (err (@format_total_gate_report false pid (.1 pre_sc) proven_cnt io_cnt 0 (.0 fr) diags1 (list S)))
+                  (err (@format_total_gate_report false pid (.1 pre_sc) proven_cnt io_cnt 0 (.0 fr) diags1 (list S) own))
                   (let ((tests (@split_tests (.3 m1) (.4 m1)))
                         (tr (@search_tests (.7 m1) (.0 tests) 10000000))
                         (passed_t (.0 tr))
@@ -6928,10 +7626,10 @@ fn verify_guarded_bf(Bytes [S] [(* S Bytes)])->(+ S (* Bytes S S)):
                                     (@empty_bytes) (.4 m0) ""))
                                   (.1 tr))))
                     (if (> (list_len diags2) 0)
-                      (err (@format_total_gate_report false pid (.1 pre_sc) proven_cnt io_cnt passed_t (.0 fr) diags2 (list S)))
+                      (err (@format_total_gate_report false pid (.1 pre_sc) proven_cnt io_cnt passed_t (.0 fr) diags2 (list S) own))
                       (let ((m_cert (tup (.0 m1) (.1 m1) (.2 m1) (.3 m1) (.4 m1) (.5 m1) true (.7 m1)))
                             (bf_out (@encode_bf_module m_cert))
-                            (rep (@format_total_gate_report true pid (.1 pre_sc) proven_cnt io_cnt passed_t (.0 fr) (list S) (map_keys (.1 tests)))))
+                            (rep (@format_total_gate_report true pid (.1 pre_sc) proven_cnt io_cnt passed_t (.0 fr) (list S) (map_keys (.1 tests)) own)))
                         (ok (tup bf_out rep (@cat3 "[" (@join_strs (.0 gd) 0 "," "") "]"))))))))))))))
 
 ; Public Export 2: 1-arg Strict-Total Proof Gate convenience entrypoint
@@ -7395,4 +8093,5 @@ fn dbm_for_result(B)->Dbm:
   (let ((s (@dbm_new)))
     (tup (.0 s) (.1 s) (.2 s) (.3 s) (.4 s) (.5 s) (.6 s) (.7 s) $0))
 
+!use "linear.bf" *
 !use "vm_host.bf" *

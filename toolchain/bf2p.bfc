@@ -2093,8 +2093,8 @@ fn late_operator(S)->I:
 fn needs_brackets(S)->B:
   (case $0
     (("call" "call_inst" "call_scc" "call_self" "case" "cata" "cfg" "ctor" "do" "field" "field_offset" "filter" "fold" "fold_adt" "foldi" "getf" "hole"
-      "inj" "let" "list" "list_filter" "list_fold" "list_map" "list_new" "list_of" "list_scan" "list_tabulate" "map" "map_new" "match" "match_adt" "mk"
-      "pipe" "putfield" "scan" "tabulate" "tup" "txn" "txn_reason" "txn_result" "upd" "|>") true)
+      "inj" "let" "list" "list_filter" "list_fold" "list_map" "list_new" "list_of" "list_scan" "list_tabulate" "loop" "map" "map_new" "match" "match_adt" "mk"
+      "next" "next_at" "pipe" "putfield" "scan" "tabulate" "tup" "txn" "txn_reason" "txn_result" "upd" "|>") true)
     (_ false))
 ; A name that a program binds hides these words everywhere, and the other operators only among the items of a form in parentheses.
 fn gives_way(S)->B:(| (>= (@late_operator $0) 0) (@needs_brackets $0))
@@ -2102,7 +2102,7 @@ fn gives_way(S)->B:(| (>= (@late_operator $0) 0) (@needs_brackets $0))
 fn is_sexpr_only(S)->B:
   (case $0
     (("let" "do" "tup" "list" "list_of" "list_new" "map_new" "txn" "txn_result" "txn_reason" "field" "field_offset" "putfield" "some" "none" "ok" "err"
-      "assert" "range" "map" "filter" "fold" "foldi" "tabulate" "scan") true)
+      "assert" "range" "map" "filter" "fold" "foldi" "tabulate" "scan" "loop") true)
     (_ false))
 ; `.x` or `.P.x`
 fn is_field_read(S)->B:(& (> (str_len $0) 1) (@str_starts_with $0 ".") (! (@is_all_digits (@s_slice $0 1 (str_len $0)))))
@@ -2275,7 +2275,7 @@ fn takes_name(S I)->B:
     (("fold" "foldi" "scan" "list_fold" "list_scan") (== $1 3))
     ("putfield" (== (band $1 1) 1))
     (("txn" "txn_result" "txn_reason") (| (== $1 1) (& (> $1 3) (== (band $1 1) 0))))
-    ("let" true)
+    (("let" "loop") true)
     (_ false))
 ; a type, a pattern, or the name of a function, a field or a variant: it is copied as it stands
 fn bound_tok(PTok)->PTok:(tup (.0 (@binder (.0 $0))) (.1 $0) (.2 $0) (.3 $0))
@@ -2310,6 +2310,7 @@ fn parse_form([PTok] I SchemaCtx LocalTypes S)->(+ S (* ParsedExpr I)) ~ (if (> 
       (("match" "match_adt" "case" "cata" "fold_adt") (@parse_arms $0 $1 false "" $2 $3 $4))
       (("|>" "pipe") (@parse_pipe $0 $1 nothing $2 $3 $4))
       ("let" (if (== (@tok_text $0 (+ $1 2)) "(") (@parse_let $0 $1 $2 $3 $4) (@parse_plain_form $0 $1 $2 $3 $4)))
+      ("loop" (if (== (@tok_text $0 (+ $1 2)) "(") (@parse_loop $0 $1 $2 $3 $4) (@parse_plain_form $0 $1 $2 $3 $4)))
       ; `%0` is a register there and no name of this form
       ("cfg" (if (!= (@tok_text $0 (+ $1 2)) "(") (@parse_plain_form $0 $1 $2 $3 $4)
                (let ((end (@closing $0 $1))) (ok (tup (@plain_pe (@spaced_toks $0 $1 end) "") end)))))
@@ -2473,6 +2474,34 @@ fn parse_let([PTok] I SchemaCtx LocalTypes S)->(+ S (* ParsedExpr I)) ~ (if (> (
       (let ((r (@parse_items $0 (+ (.2 b) 1) "" ln $2 (.1 b) $4 (list ParsedExpr))?) (n (list_len (.0 r))))
         (if (== n 0) (err (@err_at ln "'let' missing body expression"))
           (ok (tup (@plain_pe (@cat5 "(let (" (@join_strs (.0 b) 0 " " "") ") " (@spaced (.0 r)) ")") (.1 (@item_at (.0 r) (- n 1)))) (.1 r)))))))
+
+; `(loop (i FROM TO STEP) ((a INIT) ...) BODY END)` and `(loop (x XS i) ((a INIT) ...) BODY END)`. What the values are, only their types tell.
+; The type of what a loop runs over gives the type of each element, "" if it runs over numbers.
+fn loop_over(S SchemaCtx)->S:(let ((e (@element_of $0 $1))) (if (!= e "") e (case (@base_type $0 $1) (("Bytes" "bytes" "b") "I") (_ ""))))
+; behind the first value, at $1: the name of the position or the other numbers, as text, and the types with the name
+fn loop_rest([PTok] I SchemaCtx LocalTypes S B I)->(+ S (* S LocalTypes I)) ~ (if (> (list_len $0) $1) (+ (* (ssub (list_len $0) $1) 8) 6) 6):
+  (if (@closes $0 $1) (ok (tup "" $3 (+ $1 1)))
+    (if $5
+      (let ((b (@binder (@tok_text $0 $1))))
+        (if (@closes $0 (+ $1 1)) (ok (tup (str_concat " " (.0 b)) (@bind_type $3 (.1 b) "I") (+ $1 2)))
+          (err (@err_at $6 "a loop over a list is '(loop (x XS) …)' or '(loop (x XS i) …)'"))))
+      (let ((r (@parse_items $0 $1 "" $6 $2 $3 $4 (list ParsedExpr))?)) (ok (tup (str_concat " " (@spaced (.0 r))) $3 (.1 r))))))
+fn parse_loop([PTok] I SchemaCtx LocalTypes S)->(+ S (* ParsedExpr I)) ~ (if (> (list_len $0) $1) (+ (* (ssub (list_len $0) $1) 8) 1) 1):
+  (let ((ln (.1 (@tok_at $0 $1)))
+        (name (@binder (@tok_text $0 (+ $1 3))))
+        (first (@read_value $0 (+ $1 4) $2 $3 $4 true)?)
+        (each (@loop_over (.1 (.0 first)) $2))
+        (rest (@loop_rest $0 (.1 first) $2 $3 $4 (!= each "") ln)?)
+        (at (.2 rest))
+        (known (@bind_type (.1 rest) (.1 name) (if (== each "") "I" each)))
+        (carries (& (== (@tok_text $0 at) "(") (== (@tok_text $0 (+ at 1)) "(")))
+        (b (if carries (@parse_let_binds $0 (+ at 1) $2 known $4 (list S)) (ok (+ S (* [S] LocalTypes I)) (tup (list S) known (- at 1))))?))
+    (if (>= (.2 b) (list_len $0)) (err (@err_at ln "unclosed '('"))
+      (let ((r (@parse_items $0 (+ (.2 b) 1) "" ln $2 (.1 b) $4 (list ParsedExpr))?) (n (list_len (.0 r))))
+        (if (!= n 2) (err (@err_at ln "a loop ends with two parts: BODY and END, its value when no position is left"))
+          (ok (tup (@plain_pe (@cat6 "(loop (" (@cat4 (.0 name) " " (.0 (.0 first)) (.0 rest)) ") "
+                                (if carries (@cat3 "(" (@join_strs (.0 b) 0 " " "") ") ") "") (@spaced (.0 r)) ")")
+                     (.1 (@item_at (.0 r) 1))) (.1 r)))))))
 
 ; An arm of a `match`: the place of its variant, -1 if its name doesn't tell the place, -2 if it has no name and stands at its own place; and the words
 ; that it binds

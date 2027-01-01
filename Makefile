@@ -157,7 +157,7 @@ CLI_RUNTIME ?= target/linux/native_linux.bf
 endif
 CLI_BACKEND ?= target/dripstone/native
 CLI_RUNTIME ?= target/dripstone/native_rt.bf
-CLI_PARTS := assembler bf2p bindgen_app cli_core compact ed25519 evolve part verifier vm_host why guide
+CLI_PARTS := assembler bf2p bindgen_app cli_core compact ed25519 evolve linear part verifier vm_host why guide
 # the parts built from toolchain/X.bfc as it is; guide.bfc gets docs/GUIDE.md in place of @GUIDE@ first
 CLI_PLAIN := $(filter-out guide,$(CLI_PARTS))
 # A program may do only what the backend is told here (docs/LANGUAGE.md, section 4). "files" stores the files that it returns, "proc" starts programs.
@@ -201,14 +201,14 @@ $(CLI)/1/guide.bf: $(CLI)/1/guide.bfc $(CLI)/1/driver.bfc $(CLI_SEED)
 	$(call CLI_BUILD,$(CLI_SEED))
 $(CLI)/2/guide.bf: $(CLI)/2/guide.bfc $(CLI)/2/driver.bfc $(CLI)/1/baifai
 	$(call CLI_BUILD,$(CLI)/1/baifai)
-# the assembler takes SHA-256 from ed25519, the verifier runs its test inputs on the machine of vm_host, why asks the verifier again, and
+# the assembler takes SHA-256 from ed25519, the verifier runs its test inputs on the machine of vm_host and has its sums from linear, why asks the verifier again, and
 # bf2p takes from compact what it says about code in a comment
 $(CLI)/1/bf2p.bf: $(CLI)/1/compact.bf
 $(CLI)/2/bf2p.bf: $(CLI)/2/compact.bf
 $(CLI)/1/assembler.bf: $(CLI)/1/ed25519.bf
 $(CLI)/2/assembler.bf: $(CLI)/2/ed25519.bf
-$(CLI)/1/verifier.bf: $(CLI)/1/vm_host.bf
-$(CLI)/2/verifier.bf: $(CLI)/2/vm_host.bf
+$(CLI)/1/verifier.bf: $(CLI)/1/vm_host.bf $(CLI)/1/linear.bf
+$(CLI)/2/verifier.bf: $(CLI)/2/vm_host.bf $(CLI)/2/linear.bf
 $(CLI)/1/why.bf: $(CLI)/1/verifier.bf
 $(CLI)/2/why.bf: $(CLI)/2/verifier.bf
 $(CLI)/1/driver.bf: $(CLI)/1/driver.bfc $(CLI_PARTS:%=$(CLI)/1/%.bf)
@@ -226,6 +226,9 @@ guarantees guarantees-replay: $(CLI)/baifai $(OUT)/rebuilt.bf
 	@$(PYTHON) -B tests/guarantee_continuity.py $(CLI)/baifai $(OUT)/rebuilt.bf
 	@$(PYTHON) -B tests/guarantee_guards.py $(CLI)/baifai $(OUT)/rebuilt.bf
 	@$(PYTHON) -B tests/guarantee_literal_branches.py $(CLI)/baifai $(OUT)/rebuilt.bf
+	@$(PYTHON) -B tests/guarantee_loops.py $(CLI)/baifai $(OUT)/rebuilt.bf
+	@$(PYTHON) -B tests/guarantee_laws.py $(CLI)/baifai $(OUT)/rebuilt.bf
+	@$(PYTHON) -B tests/guarantee_random.py $(CLI)/baifai $(OUT)/rebuilt.bf
 guarantees-faults: $(CLI)/baifai $(OUT)/rebuilt.bf
 	@$(PYTHON) -B tests/guarantee_faults.py $(CLI)/baifai $(OUT)/rebuilt.bf
 guarantees-coverage: $(CLI)/baifai $(OUT)/rebuilt.bf
@@ -285,7 +288,7 @@ $(CLI)/2/grants: $(CLI)/2/grants.bf $(CLI_BACKEND) $(CLI_RUNTIME)
 cli-check: silent-check
 silent-check: $(CLI)/2/transcript $(CLI)/baifai $(CROSS) $(CLI_BACKEND) $(CLI_RUNTIME)
 	BAIFAI_COMPILER=$(abspath $(OUT)/rebuilt.bf) $< $(wildcard tests/silent*.txt) -- $(CROSS) $(abspath $(CLI)/baifai)
-	BAIFAI_COMPILER=$(abspath $(OUT)/rebuilt.bf) N=$(abspath $(CLI_BACKEND)) R=$(abspath $(CLI_RUNTIME)) FROZEN=$(abspath $(CROSS)) $< tests/newer.txt tests/native.txt tests/part.txt $(if $(filter Darwin-arm64,$(HERE)),tests/native-mac.txt) -- $(abspath $(CLI)/baifai)
+	BAIFAI_COMPILER=$(abspath $(OUT)/rebuilt.bf) N=$(abspath $(CLI_BACKEND)) R=$(abspath $(CLI_RUNTIME)) FROZEN=$(abspath $(CROSS)) $< tests/newer.txt tests/loops.txt tests/native.txt tests/part.txt $(if $(filter Darwin-arm64,$(HERE)),tests/native-mac.txt) -- $(abspath $(CLI)/baifai)
 $(CLI)/2/transcript.bf: tests/transcript.bfc $(CLI)/2/baifai
 	$(call CLI_BUILD,$(CLI)/2/baifai)
 $(CLI)/2/transcript: $(CLI)/2/transcript.bf $(CLI_BACKEND) $(CLI_RUNTIME)

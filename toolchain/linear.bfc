@@ -1,0 +1,708 @@
+!bf2 linear
+; Linear arithmetic over the flat code of a function (`tactic.linear`). `verifier.bfc` writes a function with its contracts as blocks without loops, where
+; every value is a number or a truth value and everything that has to be shown is a check. The zones there know differences of two values. This looks
+; at sums of several, at quotients, remainders, products and bit fields, and at conditions inside conditions.
+;
+; It follows each path and keeps what holds there. For a check it assumes the opposite and looks for a contradiction: each step adds two known
+; inequalities with positive factors and rounds to whole numbers, so whatever it derives follows from what is known. All sums are exact in 128 bits. A
+; number that could get too large there is left out, which can only lose a proof. Work is counted, so an answer is the same on every machine.
+
+type Opd = (* I I)
+type Edge = (* I [Opd])
+type Inst = (* I I I I S Bytes [Opd])
+type Term = (* I Opd [Edge] S)
+type Blk = (* [I] B (* B Opd) (* B Opd) [Inst] Term)
+
+; A whole number of 128 bits: the upper and the lower 64
+type Big = (* I I)
+; Big + atom * factor + ... with (atom, factor) in turn, atoms ascending and no factor 0
+type Lin = (* Big [I])
+; A condition: its kind, two more conditions and a sum. Conditions come in pairs, and the other one of a pair is the opposite: 0 false and 1 true.
+; kinds: 0 a constant, 2 `sum <= 0`, 3 `sum == 0`, 4 `sum != 0` (the condition in the second field says `< 0 or > 0`), 5 an unknown truth value,
+; 6 both, 7 one of both, 8 both are equal
+type Form = (* I I I Lin)
+; What stands for a number: a kind and its parts.
+; kinds: 0 a parameter, 1 a product of atoms, 2 the result of an operation on two sums, 3 a word by its 64 bits, 4 a name for a sum,
+; 5 the bits of an atom from one place on, how many of them, 6 the same up to the sign, 7 a choice between two sums, 8 any number
+type Atom = (* I [I])
+; conditions, their numbers by content, atoms, their numbers by content, work that is left
+type World = (* [Form] {[I] I} [Atom] {[I] I} I)
+; What holds on a path: conditions, sums that are at most 0, sums that are 0, conditions whose parts are open, and whether the path can't happen
+type Path = (* {I B} [Lin] [Lin] [I] B)
+; a value: 0 unit, 1 a condition, 2 a sum, 9 none
+type Val = (* I I Lin)
+
+; ---------------------------------------------------------------------------------------------------------------------------------------------------
+; 1. Exact numbers and sums
+; ---------------------------------------------------------------------------------------------------------------------------------------------------
+
+fn b_of(I)->Big:(tup (>> $0 63) $0)
+fn u_lt(I I)->B:(< (bxor $0 -9223372036854775808) (bxor $1 -9223372036854775808))
+fn b_lt(Big Big)->B:(if (!= (.0 $0) (.0 $1)) (< (.0 $0) (.0 $1)) (@u_lt (.1 $0) (.1 $1)))
+fn b_add(Big Big)->Big:(let ((lo (w+ (.1 $0) (.1 $1)))) (tup (w+ (w+ (.0 $0) (.0 $1)) (if (@u_lt lo (.1 $0)) 1 0)) lo))
+fn b_neg(Big)->Big:(tup (w+ (bxor (.0 $0) -1) (if (== (.1 $0) 0) 1 0)) (w- 0 (.1 $0)))
+fn b_pos(Big)->B:(| (> (.0 $0) 0) (& (== (.0 $0) 0) (!= (.1 $0) 0)))
+fn b_zero(Big)->B:(& (== (.0 $0) 0) (== (.1 $0) 0))
+; at most 2^90 in size, so that two of them times 2^30 fit together
+fn b_small(Big)->B:(& (>= (.0 $0) -67108864) (< (.0 $0) 67108864))
+; $0 * $1 for 0 <= $1 <= 2^30
+fn b_times(Big I)->Big:
+  (let ((low (w* (band (.1 $0) 4294967295) $1)) (mid (w+ (w* (>>> (.1 $0) 32) $1) (>>> low 32))))
+    (tup (w+ (w* (.0 $0) $1) (>>> mid 32)) (bor (<< mid 32) (band low 4294967295))))
+fn b_mul(Big I)->Big:(if (< $1 0) (@b_neg (@b_times $0 (w- 0 $1))) (@b_times $0 $1))
+; one digit of 32 bits: (quotient so far, rest)
+fn b_digit((* Big I) I Big I)->(* Big I):
+  (let ((word (if (< $1 2) (.0 $2) (.1 $2))) (d (if (== (band $1 1) 0) (>>> word 32) (band word 4294967295)))
+        (n (w+ (<< (.1 $0) 32) d)) (q (sdiv_or n $3 0)) (b (.0 $0)))
+    (tup (tup (bor (<< (.0 b) 32) (>>> (.1 b) 32)) (bor (<< (.1 b) 32) q)) (w- n (w* q $3))))
+; $0 / $1 rounded up, for 1 <= $1 < 2^31
+fn b_ceil(Big I)->Big:
+  (let ((neg (< (.0 $0) 0)) (r (fold (range 0 4) (tup (tup 0 0) 0) @b_digit (if neg (@b_neg $0) $0) $1)))
+    (if neg (@b_neg (.0 r)) (if (> (.1 r) 0) (@b_add (.0 r) (tup 0 1)) (.0 r))))
+fn b_divides(Big I)->B:(== (.1 (fold (range 0 4) (tup (tup 0 0) 0) @b_digit (if (< (.0 $0) 0) (@b_neg $0) $0) $1)) 0)
+
+fn l_const(I)->Lin:(tup (@b_of $0) (list I))
+fn l_atom(I)->Lin:(tup (tup 0 0) (list I $0 1))
+fn l_is_const(Lin)->B:(== (list_len (.1 $0)) 0)
+fn FACTOR()->I:1073741824
+; $0 * $2 + $1 * $3 from the terms at $4 and $5 on
+fn l_merge([I] [I] I I I I [I])->[I] ? (& (>= $4 0) (>= $5 0)) ~ (sadd (ssub (list_len $0) $4) (ssub (list_len $1) $5)):
+  (let ((here (< $4 (list_len $0))) (there (< $5 (list_len $1)))
+        (a (if here (get_or $0 $4 0) 9223372036854775807)) (b (if there (get_or $1 $5 0) 9223372036854775807)))
+    (if (! (| here there)) $6
+      (let ((c (w+ (if (<= a b) (w* (get_or $0 (+ $4 1) 0) $2) 0) (if (<= b a) (w* (get_or $1 (+ $5 1) 0) $3) 0)))
+            (out (if (== c 0) $6 (list_push (list_push $6 (if (<= a b) a b)) c))))
+        (@l_merge $0 $1 $2 $3 (if (& here (<= a b)) (+ $4 2) $4) (if (& there (<= b a)) (+ $5 2) $5) out))))
+fn i_abs(I)->I:(if (< $0 0) (w- 0 $0) $0)
+fn l_factor_ok(B I I)->B:(& $0 (| (== (band $1 1) 0) (& (<= $2 (@FACTOR)) (>= $2 (- 0 (@FACTOR))))))
+fn l_ok(Lin)->B:(& (@b_small (.0 $0)) (foldi (.1 $0) true @l_factor_ok))
+fn gcd(I I)->I ~ (clamp $1 0 4611686018427387904):(if (<= $1 0) $0 (@gcd $1 (clamp (smod_or $0 $1 0) 0 (ssub $1 1))))
+fn l_gcd(I I I)->I:(if (== (band $1 1) 0) $0 (@gcd (@i_abs $2) $0))
+fn l_over([I] I I I)->[I]:(list_push $0 (if (== (band $1 1) 0) $2 (sdiv_or $2 $3 0)))
+; $0 * $1 + $2 * $3 where the factors are at most 2^30 in size. The result may be too large for another step (`l_ok`).
+fn l_mix(Lin I Lin I)->Lin:
+  (tup (@b_add (@b_mul (.0 $0) $1) (@b_mul (.0 $2) $3)) (@l_merge (.1 $0) (.1 $2) $1 $3 0 0 (list I)))
+fn l_add(Lin Lin)->Lin:(@l_mix $0 1 $1 1)
+fn l_sub(Lin Lin)->Lin:(@l_mix $0 1 $1 -1)
+fn l_neg(Lin)->Lin:(@l_mix $0 -1 (@l_const 0) 0)
+fn l_plus(Lin I)->Lin:(tup (@b_add (.0 $0) (@b_of $1)) (.1 $0))
+; `sum <= 0` with factors that have no common divisor, which rounds the constant up
+fn l_tight(Lin)->Lin:
+  (if (@l_is_const $0) $0
+    (let ((g (foldi (.1 $0) 0 @l_gcd)))
+      (if (| (<= g 1) (>= g 2147483648)) $0 (tup (@b_ceil (.0 $0) g) (foldi (.1 $0) (list I) @l_over g)))))
+fn l_key(I Lin)->[I]:(fold (.1 $1) (list I $0 (.0 (.0 $1)) (.1 (.0 $1))) @i_push)
+fn i_push([I] I)->[I]:(list_push $0 $1)
+
+; ---------------------------------------------------------------------------------------------------------------------------------------------------
+; 2. Conditions and atoms, each once
+; ---------------------------------------------------------------------------------------------------------------------------------------------------
+
+fn no_lin()->Lin:(tup (tup 0 0) (list I))
+fn world(I)->World:
+  (tup (list Form (tup 0 0 0 (@no_lin)) (tup 0 0 0 (@no_lin))) (map_new [I] I) (list Atom) (map_new [I] I) $0)
+fn form(World I)->Form:(get_or (.0 $0) $1 (tup 0 0 0 (@no_lin)))
+fn f_not(I)->I:(bxor $0 1)
+; the pair of $1 and its opposite $2 under their keys
+fn f_pair(World Form Form [I] [I])->(* I World):
+  (let ((n (list_len (.0 $0))))
+    (tup n (tup (list_push (list_push (.0 $0) $1) $2) (map_put (map_put (.1 $0) $3 n) $4 (+ n 1)) (.2 $0) (.3 $0) (.4 $0))))
+; an unknown truth value with the number $1
+fn f_open(World I)->(* I World):
+  (let ((k (list I 5 $1)))
+    (match (map_get (.1 $0) k) ((_) (@f_pair $0 (tup 5 $1 0 (@no_lin)) (tup 5 $1 1 (@no_lin)) k (list I 5 $1 1)))
+      ((f) (tup f $0))))
+fn f_new(World)->(* I World):(@f_open $0 (w- -1 (list_len (.0 $0))))
+fn f_least(Lin)->Lin:(@l_plus (@l_neg $0) 1)
+; `sum <= 0`
+fn f_le(World Lin)->(* I World):
+  (let ((l (@l_tight $1)))
+    (if (@l_is_const l) (tup (if (@b_pos (.0 l)) 0 1) $0)
+      (if (! (@l_ok l)) (@f_new $0)
+        (let ((k (@l_key 2 l)))
+          (match (map_get (.1 $0) k) ((_) (let ((m (@f_least l))) (@f_pair $0 (tup 2 0 0 l) (tup 2 0 0 m) k (@l_key 2 m))))
+            ((f) (tup f $0)))))))
+fn f_both(World I I)->(* I World):
+  (let ((a (if (< $1 $2) $1 $2)) (b (if (< $1 $2) $2 $1)))
+    (if (| (== a 0) (== a (bxor b 1))) (tup 0 $0) (if (| (== a 1) (== a b)) (tup b $0)
+      (let ((k (list I 6 a b)))
+        (match (map_get (.1 $0) k) ((_) (let ((c (@f_not a)) (d (@f_not b)) (x (if (< c d) c d)) (y (if (< c d) d c)))
+                 (@f_pair $0 (tup 6 a b (@no_lin)) (tup 7 x y (@no_lin)) k (list I 7 x y))))
+          ((f) (tup f $0)))))))
+fn f_some(World I I)->(* I World):(let ((r (@f_both $0 (@f_not $1) (@f_not $2)))) (tup (@f_not (.0 r)) (.1 r)))
+fn f_same(World I I)->(* I World):
+  (if (== $1 $2) (tup 1 $0) (if (== $1 (@f_not $2)) (tup 0 $0)
+    (if (< $1 2) (tup (if (== $1 1) $2 (@f_not $2)) $0) (if (< $2 2) (tup (if (== $2 1) $1 (@f_not $1)) $0)
+      ; one of four ways to say the same: the smaller number first, and both the first of their pair
+      (let ((flip (band (bxor $1 $2) 1)) (x (band $1 -2)) (y (band $2 -2)) (a (if (< x y) x y)) (b (if (< x y) y x)) (k (list I 8 a b)))
+        (match (map_get (.1 $0) k) ((_) (let ((r (@f_pair $0 (tup 8 a b (@no_lin)) (tup 8 a (+ b 1) (@no_lin)) k (list I 8 a (+ b 1))))) (tup (bxor (.0 r) flip) (.1 r))))
+          ((f) (tup (bxor f flip) $0))))))))
+fn f_first_negative(Lin)->B:(< (get_or (.1 $0) 1 0) 0)
+; `sum == 0`
+fn f_eq(World Lin)->(* I World):
+  (if (@l_is_const $1) (tup (if (@b_zero (.0 $1)) 1 0) $0)
+    (let ((g (foldi (.1 $1) 0 @l_gcd)) (fits (& (>= g 1) (< g 2147483648))))
+      (if (& fits (! (@b_divides (.0 $1) g))) (tup 0 $0)
+        (let ((l0 (if (& fits (> g 1)) (@l_tight $1) $1)) (l (if (@f_first_negative l0) (@l_neg l0) l0)))
+          (if (! (@l_ok l)) (@f_new $0)
+            (let ((k (@l_key 3 l)))
+              (match (map_get (.1 $0) k) ((_)
+                  (let ((lo (@f_le $0 (@l_plus l 1))) (hi (@f_le (.1 lo) (@f_least l))) (far (@f_some (.1 hi) (.0 lo) (.0 hi))))
+                    (@f_pair (.1 far) (tup 3 0 0 l) (tup 4 0 (.0 far) l) k (@l_key 4 l))))
+                ((f) (tup f $0)))))))))
+
+fn a_put(World I [I])->(* I World):
+  (let ((k (list_push $2 $1)))
+    (match (map_get (.3 $0) k) ((_) (let ((n (list_len (.2 $0)))) (tup n (tup (.0 $0) (.1 $0) (list_push (.2 $0) (tup $1 $2)) (map_put (.3 $0) k n) (.4 $0)))))
+      ((a) (tup a $0))))
+fn atom(World I)->Atom:(get_or (.2 $0) $1 (tup 8 (list I)))
+; a number that nothing is known about
+fn a_any(World)->(* I World):(@a_put $0 8 (list I (list_len (.2 $0))))
+; the sum itself, or a new number if it is too large for the next step
+fn l_fit(World Lin)->(* Lin World):(if (@l_ok $1) (tup $1 $0) (let ((a (@a_any $0))) (tup (@l_atom (.0 a)) (.1 a))))
+
+; ---------------------------------------------------------------------------------------------------------------------------------------------------
+; 3. What holds on a path
+; ---------------------------------------------------------------------------------------------------------------------------------------------------
+
+fn start()->Path:(tup (map_new I B) (list Lin) (list Lin) (list I) false)
+fn p_dead(Path)->Path:(tup (.0 $0) (.1 $0) (.2 $0) (.3 $0) true)
+fn p_know(Path I)->Path:(tup (map_put (.0 $0) $1 true) (.1 $0) (.2 $0) (.3 $0) (.4 $0))
+fn p_open(Path I)->Path:(tup (.0 $0) (.1 $0) (.2 $0) (list_push (.3 $0) $1) (.4 $0))
+; 0 false, 1 true, 2 not known. The parts of a condition have smaller numbers than it.
+fn p_truth(I Path World I)->I ~ (clamp $0 0 64):
+  (if (< $3 2) $3
+    (if (get_or (.0 $1) $3 false) 1 (if (get_or (.0 $1) (@f_not $3) false) 0
+      (let ((f (@form $2 $3)) (k (.0 f)))
+        (if (| (<= $0 0) (< k 6)) 2
+          (let ((a (@p_truth (- $0 1) $1 $2 (.1 f))))
+            (if (& (== k 6) (== a 0)) 0 (if (& (== k 7) (== a 1)) 1
+              (let ((b (@p_truth (- $0 1) $1 $2 (.2 f))))
+                (case k
+                  (6 (if (== b 0) 0 (if (& (== a 1) (== b 1)) 1 2)))
+                  (7 (if (== b 1) 1 (if (& (== a 0) (== b 0)) 0 2)))
+                  (_ (if (| (== a 2) (== b 2)) 2 (if (== a b) 1 0)))))))))))))
+; Path $1 with condition $3
+fn p_assume(I Path World I)->Path ~ (clamp $0 0 200):
+  (if (| (.4 $1) (== $3 1)) $1
+    (if (| (== $3 0) (get_or (.0 $1) (@f_not $3) false)) (@p_dead $1)
+      (if (get_or (.0 $1) $3 false) $1
+        (let ((f (@form $2 $3)) (p (@p_know $1 $3)) (n (- $0 1)))
+          (if (<= $0 0) p
+            (case (.0 f)
+              (2 (tup (.0 p) (list_push (.1 p) (.3 f)) (.2 p) (.3 p) false))
+              (3 (tup (.0 p) (.1 p) (list_push (.2 p) (.3 f)) (.3 p) false))
+              (4 (@p_open p (.2 f)))
+              (6 (@p_assume n (@p_assume n p $2 (.1 f)) $2 (.2 f)))
+              ((7 8) (@p_part n p $2 $3))
+              (_ p)))))))
+; What a condition of two parts says about one when the other one is known. It stays open if neither is.
+fn p_part(I Path World I)->Path ~ (clamp $0 0 200):
+  (if (<= $0 0) (@p_open $1 $3)
+    (let ((f (@form $2 $3)) (a (@p_truth 24 $1 $2 (.1 f))) (b (@p_truth 24 $1 $2 (.2 f))) (n (- $0 1)))
+      (if (== (.0 f) 7)
+        (if (| (== a 1) (== b 1)) $1 (if (== a 0) (@p_assume n $1 $2 (.2 f)) (if (== b 0) (@p_assume n $1 $2 (.1 f)) (@p_open $1 $3))))
+        (if (== a 2) (if (== b 2) (@p_open $1 $3) (@p_assume n $1 $2 (if (== b 1) (.1 f) (@f_not (.1 f)))))
+          (@p_assume n $1 $2 (if (== a 1) (.2 f) (@f_not (.2 f))))))))
+fn p_again(Path I World)->Path:
+  (if (.4 $0) $0 (let ((f (@form $2 $1))) (if (| (== (.0 f) 7) (== (.0 f) 8)) (@p_part 100 $0 $2 $1) (@p_assume 100 $0 $2 $1))))
+; looks at the open conditions again until nothing changes
+fn p_settle(I Path World)->Path ~ (clamp $0 0 12):
+  (if (| (<= $0 0) (| (.4 $1) (== (list_len (.3 $1)) 0))) $1
+    (let ((q (fold (.3 $1) (tup (.0 $1) (.1 $1) (.2 $1) (list I) false) @p_again $2)))
+      (if (& (== (map_len (.0 q)) (map_len (.0 $1))) (! (.4 q))) q (@p_settle (- $0 1) q $2))))
+fn p_add(Path World I)->Path:(@p_settle 12 (@p_assume 150 $0 $1 $2) $1)
+
+; ---------------------------------------------------------------------------------------------------------------------------------------------------
+; 4. Contradictions
+; ---------------------------------------------------------------------------------------------------------------------------------------------------
+
+; the factor of atom $1
+fn l_at([I] I I)->I ? (>= $2 0) ~ (ssub (list_len $0) $2):
+  (match (list_get $0 $2) ((_) 0) ((a) (if (== a $1) (get_or $0 (+ $2 1) 0) (if (> a $1) 0 (@l_at $0 $1 (+ $2 2))))))
+fn a_note({I B} I I)->{I B}:(if (== (band $1 1) 0) (map_put $0 $2 true) $0)
+fn a_of({I B} Lin)->{I B}:(foldi (.1 $1) $0 @a_note)
+fn a_met(B I I {I B})->B:(| $0 (& (== (band $1 1) 0) (get_or $3 $2 false)))
+fn l_meets(Lin {I B})->B:(foldi (.1 $0) false @a_met $1)
+; The atoms of a condition, down to a depth
+fn f_atoms(I {I B} World I)->{I B} ~ (clamp $0 0 24):
+  (let ((f (@form $2 $3)))
+    (if (<= $0 0) $1
+      (case (.0 f) ((2 3 4) (@a_of $1 (.3 f))) ((6 7 8) (@f_atoms (- $0 1) (@f_atoms (- $0 1) $1 $2 (.1 f)) $2 (.2 f)))
+        (5 (map_put $1 (w- -1 (.1 f)) true)) (_ $1))))
+fn a_joins(B I {I B})->B:(| $0 (get_or $2 $1 false))
+fn a_touch({I B} {I B})->B:(fold (map_keys $0) false @a_joins $1)
+fn a_union({I B} {I B})->{I B}:(fold (map_keys $1) $0 @a_mark)
+fn a_mark({I B} I)->{I B}:(map_put $0 $1 true)
+fn a_reach_lin({I B} Lin)->{I B}:(if (@l_meets $1 $0) (@a_of $0 $1) $0)
+fn a_reach_form({I B} I World)->{I B}:(let ((s (@f_atoms 12 (map_new I B) $2 $1))) (if (@a_touch s $0) (@a_union $0 s) $0))
+; everything that is connected with the atoms $1
+fn a_reach(I {I B} Path World)->{I B} ~ (clamp $0 0 40):
+  (if (<= $0 0) $1
+    (let ((s (fold (.3 $2) (fold (.2 $2) (fold (.1 $2) $1 @a_reach_lin) @a_reach_lin) @a_reach_form $3)))
+      (if (== (map_len s) (map_len $1)) s (@a_reach (- $0 1) s $2 $3))))
+
+; Inequalities by their factors with the largest constant for each
+type Rows = {[I] Big}
+; whether two inequalities contradict each other, the inequalities, and how many steps are left
+type Hunt = (* B Rows I)
+fn r_put(Hunt Lin)->Hunt:
+  (let ((l (@l_tight $1)))
+    (if (.0 $0) $0
+      (if (@l_is_const l) (if (@b_pos (.0 l)) (tup true (.1 $0) (.2 $0)) $0)
+        (if (! (@l_ok l)) $0
+          (match (map_get (.1 $0) (.1 l))
+            ((_) (tup false (map_put (.1 $0) (.1 l) (.0 l)) (.2 $0)))
+            ((k) (if (@b_lt k (.0 l)) (tup false (map_put (.1 $0) (.1 l) (.0 l)) (.2 $0)) $0)))))))
+fn r_count({I (* I I)} I I [I])->{I (* I I)}:
+  (if (== (band $1 1) 0) $0
+    (let ((a (get_or $3 (ssub $1 1) 0)) (n (get_or $0 a (tup 0 0))))
+      (map_put $0 a (if (> $2 0) (tup (+ (.0 n) 1) (.1 n)) (tup (.0 n) (+ (.1 n) 1))))))
+fn r_counts({I (* I I)} [I])->{I (* I I)}:(foldi $1 $0 @r_count $1)
+; the atom whose removal adds the fewest inequalities: (atom, how many more)
+fn r_choose((* I I) I {I (* I I)})->(* I I):
+  (let ((n (get_or $2 $1 (tup 0 0))) (more (ssub (smul (.0 n) (.1 n)) (sadd (.0 n) (.1 n))))) (if (< more (.1 $0)) (tup $1 more) $0))
+fn r_cross(Hunt [I] [I] Rows I)->Hunt:
+  (let ((a (@l_at $1 $4 0)) (b (@l_at $2 $4 0)))
+    (if (| (.0 $0) (<= (.2 $0) 0)) $0
+      (let ((g (@gcd a (w- 0 b))) (x (tup (get_or $3 $1 (tup 0 0)) $1)) (y (tup (get_or $3 $2 (tup 0 0)) $2)))
+        (@r_put (tup (.0 $0) (.1 $0) (- (.2 $0) 1)) (@l_mix x (sdiv_or (w- 0 b) g 1) y (sdiv_or a g 1))))))
+fn r_row(Hunt [I] [[I]] Rows I)->Hunt:(if (> (@l_at $1 $4 0) 0) (fold $2 $0 @r_against $1 $3 $4) $0)
+fn r_against(Hunt [I] [I] Rows I)->Hunt:(if (< (@l_at $1 $4 0) 0) (@r_cross $0 $2 $1 $3 $4) $0)
+fn r_keep(Rows [I] Rows I)->Rows:(if (== (@l_at $1 $3 0) 0) (map_put $0 $1 (get_or $2 $1 (tup 0 0))) $0)
+fn r_with([I] I)->B:(!= (@l_at $0 $1 0) 0)
+; Removes one atom after the other (Fourier and Motzkin)
+fn r_hunt(I Hunt)->Hunt ~ (clamp $0 0 200):
+  (let ((rows (.1 $1)) (keys (map_keys rows)))
+    (if (| (.0 $1) (| (<= $0 0) (| (<= (.2 $1) 0) (| (== (list_len keys) 0) (> (list_len keys) 400))))) $1
+      (let ((n (fold keys (map_new I (* I I)) @r_counts)) (a (.0 (fold (map_keys n) (tup 0 9223372036854775807) @r_choose n))) (with (filter keys @r_with a))
+            (left (fold keys (map_new [I] Big) @r_keep rows a)))
+        (@r_hunt (- $0 1) (fold with (tup false left (- (.2 $1) (list_len keys))) @r_row with rows a)))))
+
+; an atom with the factor 1 or -1 among the terms $0: (found, atom, factor)
+fn e_unit((* B I I) I I [I])->(* B I I):
+  (if (| (.0 $0) (== (band $1 1) 0)) $0 (if (| (== $2 1) (== $2 -1)) (tup true (get_or $3 (ssub $1 1) 0) $2) $0))
+; $0 without the atom of $2, which is the equation $1
+fn e_out(Lin Lin (* B I I))->Lin:
+  (let ((c (@l_at (.1 $0) (.1 $2) 0))) (if (== c 0) $0 (@l_mix $0 1 $1 (if (== (.2 $2) 1) (- 0 c) c))))
+fn l_drop([Lin] Lin)->[Lin]:(if (@l_ok $1) (list_push $0 $1) $0)
+; Equations $2 from $1 on put into the inequalities $3. One without a factor 1 becomes two inequalities.
+fn e_solve(I [Lin] [Lin])->[Lin] ~ (clamp $0 0 200):
+  (let ((n (list_len $1)))
+    (if (| (<= $0 0) (== n 0)) $2
+      (let ((e (get_or $1 (ssub n 1) (@no_lin))) (rest (fold (range 0 (ssub n 1)) (list Lin) @e_take $1)) (u (foldi (.1 e) (tup false 0 0) @e_unit (.1 e))))
+        (if (.0 u)
+          (@e_solve (- $0 1) (fold (map rest @e_out e u) (list Lin) @l_drop) (fold (map $2 @e_out e u) (list Lin) @l_drop))
+          (@e_solve (- $0 1) rest (list_push (list_push $2 e) (@l_neg e)))))))
+fn e_take([Lin] I [Lin])->[Lin]:(list_push $0 (get_or $2 $1 (@no_lin)))
+fn l_near(Lin {I B})->B:(@l_meets $0 $1)
+; Whether the sums of path $0 near the atoms $1 contradict each other, and the work that is left
+fn p_clash(Path {I B} World)->(* B I):
+  (let ((rows (@e_solve 200 (filter (.2 $0) @l_near $1) (filter (.1 $0) @l_near $1)))
+        (h (fold rows (tup false (map_new [I] Big) (clamp (.4 $2) 0 6000)) @r_put)) (r (@r_hunt 200 h)))
+    (tup (.0 r) (ssub (.4 $2) (sadd 20 (ssub (clamp (.4 $2) 0 6000) (.2 r))))))
+fn w_work(World I)->World:(tup (.0 $0) (.1 $0) (.2 $0) (.3 $0) $1)
+
+; the first open condition near the atoms $2, or 0
+fn p_pick(I I {I B} World)->I:(if (!= $0 0) $0 (if (@a_touch (@f_atoms 12 (map_new I B) $3 $1) $2) $1 0))
+fn p_without(I I)->B:(!= $0 $1)
+fn first_side(World I)->I:(let ((f (@form $0 $1))) (.1 f))
+; what remains to assume if the first side of the open condition $1 holds, or if it doesn't
+fn second_side(World I B)->I:(let ((f (@form $0 $1))) (if (== (.0 f) 7) (if $2 1 (.2 f)) (if $2 (.2 f) (@f_not (.2 f)))))
+fn p_side(Path World I B)->Path:
+  (let ((a (@first_side $1 $2))) (@p_add (@p_add $0 $1 (if $3 a (@f_not a))) $1 (@second_side $1 $2 $3)))
+fn p_gone(Path {I B} World)->(* B World):
+  (if (.4 $0) (tup true $2) (let ((c (@p_clash $0 (@a_reach 40 $1 $0 $2) $2))) (tup (.0 c) (@w_work $2 (.1 c)))))
+fn p_rest(Path I)->Path:(tup (.0 $0) (.1 $0) (.2 $0) (filter (.3 $0) @p_without $1) (.4 $0))
+; Takes the other side of an open condition near the atoms $2 if one side of it is a contradiction. (whether one did, path, world)
+fn p_press((* B Path World) I {I B})->(* B Path World):
+  (let ((p (.1 $0)) (w (.2 $0)))
+    (if (| (.4 p) (| (<= (.4 w) 0) (! (@a_touch (@f_atoms 12 (map_new I B) w $1) $2)))) $0
+      (let ((q (@p_rest p $1)) (one (@p_side q w $1 true)) (r (@p_gone one $2 w)))
+        (if (.0 r) (tup true (@p_side q (.1 r) $1 false) (.1 r))
+          (let ((two (@p_side q (.1 r) $1 false)) (s (@p_gone two $2 (.1 r)))) (if (.0 s) (tup true one (.1 s)) (tup (.0 $0) p (.1 s))))))))
+fn p_pressed(I Path {I B} World)->(* Path World) ~ (clamp $0 0 24):
+  (let ((r (fold (.3 $1) (tup false $1 $3) @p_press $2)))
+    (if (| (<= $0 0) (| (! (.0 r)) (.4 (.1 r)))) (tup (.1 r) (.2 r)) (@p_pressed (- $0 1) (.1 r) $2 (.2 r))))
+; Whether path $1 can't happen. $2: the atoms that the last assumption is about. Splits open conditions up to a depth of $0.
+fn p_refute(I Path {I B} World)->(* B World) ~ (clamp $0 0 24):
+  (if (| (.4 $1) (<= (.4 $3) 0)) (tup (.4 $1) $3)
+    (let ((near0 (@a_reach 40 $2 $1 $3)) (c0 (@p_clash $1 near0 $3)) (w0 (@w_work $3 (.1 c0))))
+      (if (| (.0 c0) (<= $0 0)) (tup (.0 c0) w0)
+        (let ((pr (@p_pressed 6 $1 near0 w0)) (p (.0 pr)) (near (@a_reach 40 near0 p (.1 pr))) (c (if (.4 p) (tup true (.4 (.1 pr))) (@p_clash p near (.1 pr)))) (w (@w_work (.1 pr) (.1 c))))
+          (if (.0 c) (tup true w)
+            (let ((open (fold (.3 p) 0 @p_pick near w)))
+              (if (== open 0) (tup false w)
+                (let ((q (@p_rest p open)) (yes (@p_refute (- $0 1) (@p_side q w open true) near w)))
+                  (if (! (.0 yes)) yes (@p_refute (- $0 1) (@p_side q (.1 yes) open false) near (.1 yes)))))))))))
+fn DEPTH()->I:8
+fn a_after({I B} I Lin I)->{I B}:(if (< $1 $3) $0 (@a_of $0 $2))
+; looks for a contradiction on path $0 after one more condition. What follows from that at once counts too.
+fn p_try(Path World I I)->(* B World):
+  (let ((p (@p_add $0 $1 $2)) (s (foldi (.1 p) (@f_atoms 12 (map_new I B) $1 $2) @a_after (list_len (.1 $0)))))
+    (@p_refute $3 p (foldi (.2 p) s @a_after (list_len (.2 $0))) $1))
+; whether condition $2 holds on path $0
+fn p_shows(Path World I)->(* B World):
+  (case (@p_truth 24 $0 $1 $2) (1 (tup true $1)) (0 (tup (.4 $0) $1))
+    (_ (@p_try $0 $1 (@f_not $2) (@DEPTH))))
+; the same without looking into open conditions
+fn p_sees(Path World I)->(* B World):
+  (case (@p_truth 24 $0 $1 $2) (1 (tup true $1)) (0 (tup (.4 $0) $1))
+    (_ (@p_try $0 $1 (@f_not $2) 0)))
+
+; ---------------------------------------------------------------------------------------------------------------------------------------------------
+; 5. Products, quotients and bits
+; ---------------------------------------------------------------------------------------------------------------------------------------------------
+
+; A path and the world with a new fact about it
+type At = (* Path World)
+fn at_le(At Lin)->At:(let ((f (@f_le (.1 $0) $1))) (tup (@p_add (.0 $0) (.1 f) (.0 f)) (.1 f)))
+fn at_eq(At Lin)->At:(let ((f (@f_eq (.1 $0) $1))) (tup (@p_add (.0 $0) (.1 f) (.0 f)) (.1 f)))
+fn at_add(At (* I World))->At:(tup (@p_add (.0 $0) (.1 $1) (.0 $1)) (.1 $1))
+fn at_sees(At Lin)->(* B At):(let ((f (@f_le (.1 $0) $1)) (r (@p_sees (.0 $0) (.1 f) (.0 f)))) (tup (.0 r) (tup (.0 $0) (.1 r))))
+
+; the limits of a number: (has a lower one, it, has an upper one, it)
+type Span = (* B I B I)
+fn b_i64(Big)->B:(== (.0 $0) (>> (.1 $0) 63))
+fn s_note(Span Lin I)->Span:
+  (let ((ts (.1 $1)))
+    (if (| (!= (list_len ts) 2) (!= (get_or ts 0 -1) $2)) $0
+      (let ((k (.0 $1)) (n (@b_neg k)))
+        (if (> (get_or ts 1 0) 0)
+          (if (& (@b_i64 n) (| (! (.2 $0)) (< (.1 n) (.3 $0)))) (tup (.0 $0) (.1 $0) true (.1 n)) $0)
+          (if (& (@b_i64 k) (| (! (.0 $0)) (> (.1 k) (.1 $0)))) (tup true (.1 k) (.2 $0) (.3 $0)) $0)))))
+fn s_fixed(Span Lin I)->Span:(@s_note (@s_note $0 $1 $2) (@l_neg $1) $2)
+fn span(Path I)->Span:(fold (.2 $0) (fold (.1 $0) (tup false 0 false 0) @s_note $1) @s_fixed $1)
+fn near0(I)->B:(& (<= $0 (@FACTOR)) (>= $0 (- 0 (@FACTOR))))
+; For the product $1 of the atoms $2 and $3: (a - low a) * (b - low b) >= 0 and the three others of that kind
+fn m_corner(At I I I (* B I) (* B I) I)->At:
+  (if (! (& (.0 $4) (& (.0 $5) (& (@near0 (.1 $4)) (@near0 (.1 $5)))))) $0
+    (let ((l (@l_plus (@l_mix (@l_mix (@l_atom $1) 1 (@l_atom $2) (- 0 (.1 $5))) 1 (@l_atom $3) (- 0 (.1 $4))) (* (.1 $4) (.1 $5)))))
+      (@at_le $0 (if (> $6 0) (@l_neg l) l))))
+fn m_facts(At I I I)->At:
+  (let ((a (@span (.0 $0) $2)) (b (@span (.0 $0) $3)) (la (tup (.0 a) (.1 a))) (ua (tup (.2 a) (.3 a))) (lb (tup (.0 b) (.1 b))) (ub (tup (.2 b) (.3 b)))
+        (x (@m_corner (@m_corner (@m_corner (@m_corner $0 $1 $2 $3 la lb 1) $1 $2 $3 ua ub 1) $1 $2 $3 la ub -1) $1 $2 $3 ua lb -1)))
+    (if (== $2 $3) (@at_le x (@l_neg (@l_atom $1))) x))
+
+fn a_factors(World I)->[I]:(let ((a (@atom $0 $1))) (if (== (.0 a) 1) (.1 a) (list I $1)))
+fn i_sort([I])->[I]:(fold (fold (range 0 (list_len $0)) (list I) @i_pairs (list_len $0)) $0 @i_swap)
+fn i_pairs([I] I I)->[I]:(fold (range 1 (clamp (ssub $2 1) 0 100)) $0 @i_push)
+fn i_swap([I] I)->[I]:
+  (let ((a (get_or $0 (ssub $1 1) 0)) (b (get_or $0 $1 0)))
+    (if (<= a b) $0 (match (list_set $0 (ssub $1 1) b) ((_) $0) ((xs) (match (list_set xs $1 a) ((_) $0) ((ys) ys))))))
+; The product of two atoms. A path keeps which products it has the facts for under numbers below 0.
+fn m_atom(At I I)->(* I At):
+  (let ((w (.1 $0)) (fs (@i_sort (fold (@a_factors w $2) (@a_factors w $1) @i_push))) (a (@a_put w 1 fs)) (p (.0 $0)) (k (w- -1 (.0 a))))
+    (tup (.0 a) (if (get_or (.0 p) k false) (tup p (.1 a)) (@m_facts (tup (@p_know p k) (.1 a)) (.0 a) $1 $2))))
+; The product of two sums, or nothing if a factor gets too large
+type Prod = (* B Lin At)
+fn m_term(Prod I I Lin Lin I)->Prod:
+  ; one term of $4 times the atom $5 with the factor in $3
+  (if (| (== (band $1 1) 0) (! (.0 $0))) $0
+    (let ((a (get_or (.1 $4) (ssub $1 1) 0)) (c (@l_at (.1 $3) $5 0)))
+      (if (> (smul (@i_abs c) (@i_abs $2)) (@FACTOR)) (tup false (.1 $0) (.2 $0))
+        (let ((m (@m_atom (.2 $0) $5 a)) (s (@l_mix (.1 $0) 1 (@l_atom (.0 m)) (w* c $2)))) (tup (@l_ok s) s (.1 m))))))
+fn m_terms(Prod I I Lin Lin)->Prod:(if (== (band $1 1) 0) (foldi (.1 $4) $0 @m_term $3 $4 $2) $0)
+fn m_small(Lin)->B:(& (@b_i64 (.0 $0)) (@near0 (.1 (.0 $0))))
+fn m_mul(At Lin Lin)->Prod:
+  (if (@l_is_const $1) (if (@m_small $1) (let ((l (@l_mix $2 (.1 (.0 $1)) (@no_lin) 0))) (tup (@l_ok l) l $0)) (tup false $1 $0))
+    (if (@l_is_const $2) (if (@m_small $2) (let ((l (@l_mix $1 (.1 (.0 $2)) (@no_lin) 0))) (tup (@l_ok l) l $0)) (tup false $1 $0))
+      (if (! (& (@m_small $1) (& (@m_small $2) (<= (* (clamp (list_len (.1 $1)) 0 1000) (clamp (list_len (.1 $2)) 0 1000)) 64)))) (tup false $1 $0)
+        (let ((ka (.1 (.0 $1))) (kb (.1 (.0 $2))) (flat (@l_plus (@l_mix (tup (tup 0 0) (.1 $1)) kb (tup (tup 0 0) (.1 $2)) ka) (w* ka kb))))
+          (if (@l_ok flat) (foldi (.1 $1) (tup true flat $0) @m_terms $1 $2) (tup false $1 $0))))))
+
+; whether the sum fits into 64 bits
+fn f_fits(World Lin)->(* I World):
+  (let ((hi (@f_le $0 (@l_plus $1 -9223372036854775807))) (lo (@f_le (.1 hi) (@l_plus (@l_plus (@l_neg $1) -9223372036854775807) -1))))
+    (@f_both (.1 lo) (.0 hi) (.0 lo)))
+; any number of 64 bits under a name
+fn a_word(At I [I])->(* I At):
+  (let ((a (@a_put (.1 $0) $1 $2)) (x (@l_atom (.0 a))) (at (tup (.0 $0) (.1 a))))
+    (tup (.0 a) (@at_le (@at_le at (@l_plus x -9223372036854775807)) (@l_plus (@l_plus (@l_neg x) -9223372036854775807) -1))))
+fn op_key(I Lin Lin)->[I]:
+  (let ((a (@l_key 0 $1)) (b (@l_key 0 $2)) (turn (case $0 ((16 18 22 24 25 26 27) (@i_before b a)) (_ false))))
+    (fold (if turn a b) (list_push (fold (if turn b a) (list I $0) @i_push) -7777) @i_push))
+fn i_before([I] [I])->B:(== (.0 (foldi $0 (tup 0 0) @i_order $1)) -1)
+fn i_order((* I I) I I [I])->(* I I):(if (!= (.0 $0) 0) $0 (let ((b (get_or $3 $1 0))) (tup (if (< $2 b) -1 (if (> $2 b) 1 (if (& (== $1 0) (< (list_len $3) 1)) 1 0))) 0)))
+fn any_result(At I Lin Lin)->(* I At):(@a_word $0 2 (@op_key $1 $2 $3))
+
+; the facts about q = x / d for d > 0 ($4: 1) or d < 0 (-1) where p = q * d, if x >= 0 ($5: 1) or x <= 0 (-1)
+fn q_side(At Lin Lin Lin I I Lin)->At:
+  (let ((gap (@l_plus (@l_mix $2 $4 (@no_lin) 0) -1)) (rest (@l_sub $1 $3)) (r (@l_mix rest $5 (@no_lin) 0)) (q (@l_mix $6 (* $4 $5) (@no_lin) 0)) (size (@l_mix $1 $5 (@no_lin) 0)))
+    ; 0 <= |x - p| < |d|, and 0 <= |q| <= |x|
+    (@at_le (@at_le (@at_le (@at_le $0 (@l_neg r)) (@l_sub r gap)) (@l_neg q)) (@l_sub q size)))
+; the same as conditions that hold only on one side of 0
+fn q_if(At I I)->At:(let ((f (@f_some (.1 $0) $1 $2))) (@at_add $0 f))
+fn q_form(World Lin Lin Lin I I Lin)->(* I World):
+  (let ((gap (@l_plus (@l_mix $2 $4 (@no_lin) 0) -1)) (rest (@l_sub $1 $3)) (r (@l_mix rest $5 (@no_lin) 0)) (q (@l_mix $6 (* $4 $5) (@no_lin) 0)) (size (@l_mix $1 $5 (@no_lin) 0))
+        (a (@f_le $0 (@l_neg r))) (b (@f_le (.1 a) (@l_sub r gap))) (c (@f_le (.1 b) (@l_neg q))) (d (@f_le (.1 c) (@l_sub q size)))
+        (ab (@f_both (.1 d) (.0 a) (.0 b))) (cd (@f_both (.1 ab) (.0 c) (.0 d))))
+    (@f_both (.1 cd) (.0 ab) (.0 cd)))
+; if the divisor is $4, which is 1 or -1, then the quotient $3 of $1 is $1 * $4
+fn q_by(At Lin Lin Lin I)->At:
+  (let ((d (@f_eq (.1 $0) (@l_plus $2 (- 0 $4)))) (e (@f_eq (.1 d) (@l_mix $3 1 $1 (- 0 $4))))) (@q_if (tup (.0 $0) (.1 e)) (@f_not (.0 d)) (.0 e)))
+; the facts about the quotient $4 = $1 / $2 with $3 = $4 * $2 for the sign $5 of the divisor, supposing that the divisor has it if $6
+fn q_facts(At Lin Lin Lin Lin I B)->At:
+  (let ((a (@q_form (.1 $0) $1 $2 $3 $5 1 $4)) (b (@q_form (.1 a) $1 $2 $3 $5 -1 $4)) (zero (@f_le (.1 b) (@l_neg $1))) (under (@f_le (.1 zero) $1))
+        (sign (@f_le (.1 under) (@l_plus (@l_mix $2 (- 0 $5) (@no_lin) 0) 1))) (x (@f_both (.1 sign) (.0 zero) (if $6 (.0 sign) 1))) (y (@f_both (.1 x) (.0 under) (if $6 (.0 sign) 1))))
+    (@q_if (@q_if (tup (.0 $0) (.1 y)) (@f_not (.0 x)) (.0 a)) (@f_not (.0 y)) (.0 b)))
+; The quotient of two sums and what it leaves, where the divisor isn't 0 and the quotient fits
+fn quotient(At Lin Lin)->(* Lin Lin At):
+  (if (& (@l_is_const $2) (& (@b_i64 (.0 $2)) (== (@i_abs (.1 (.0 $2))) 1))) (tup (@l_mix $1 (.1 (.0 $2)) (@no_lin) 0) (@l_const 0) $0)
+    (let ((qa (@any_result $0 19 $1 $2)) (q (@l_atom (.0 qa)))
+          (pos (@at_sees (.1 qa) (@l_neg $1))) (neg (if (.0 pos) (tup false (.1 pos)) (@at_sees (.1 pos) $1)))
+          (up (@at_sees (.1 neg) (@l_plus (@l_neg $2) 1))) (down (if (.0 up) (tup false (.1 up)) (@at_sees (.1 up) (@l_plus $2 1))))
+          (pr (@m_mul (.1 down) q $2)) (known (| (.0 up) (.0 down))) (s (if (.0 up) 1 -1)) (p (.1 pr)) (rest (@l_sub $1 p)))
+      (if (! (.0 pr)) (let ((r (@any_result (.2 pr) 20 $1 $2))) (tup q (@l_atom (.0 r)) (.1 r)))
+        (let ((at1 (if (& known (.0 pos)) (@q_side (.2 pr) $1 $2 p s 1 q) (if (& known (.0 neg)) (@q_side (.2 pr) $1 $2 p s -1 q)
+                     (if known (@q_facts (.2 pr) $1 $2 p q s false) (@q_facts (@q_facts (.2 pr) $1 $2 p q 1 true) $1 $2 p q -1 true)))))
+              (at (if (@l_is_const $2) at1 (@q_by (@q_by at1 $1 $2 q 1) $1 $2 q -1))))
+          (if (@l_ok rest) (tup q rest at) (let ((r (@any_result at 20 $1 $2))) (tup q (@l_atom (.0 r)) (.1 r))))))))
+
+; the sum without the atom $1 in each product, or nothing if it isn't in all of them
+fn d_out([I] I)->(* B [I]):(let ((r (fold $0 (tup false (list I)) @d_once $1))) r)
+fn d_once((* B [I]) I I)->(* B [I]):(if (& (! (.0 $0)) (== $1 $2)) (tup true (.1 $0)) (tup (.0 $0) (list_push (.1 $0) $1)))
+fn d_term((* B Lin World) I I [I] I)->(* B Lin World):
+  (if (| (== (band $1 1) 1) (! (.0 $0))) $0
+    (let ((w (.2 $0)) (r (@d_out (@a_factors w $2) $4)) (c (get_or $3 (+ $1 1) 0)) (n (list_len (.1 r))))
+      (if (! (.0 r)) (tup false (.1 $0) w)
+        (if (== n 0) (tup true (@l_plus (.1 $0) c) w)
+          (let ((a (if (== n 1) (tup (get_or (.1 r) 0 0) w) (@a_put w 1 (.1 r))))) (tup true (@l_mix (.1 $0) 1 (@l_atom (.0 a)) c) (.1 a)))))))
+; $1 / $2 if the divisor is an atom that every term has as a factor
+fn d_exact(World Lin Lin)->(* B Lin World):
+  (if (| (! (@b_zero (.0 $1))) (| (@l_is_const $1) (| (!= (list_len (.1 $2)) 2) (| (! (@b_zero (.0 $2))) (!= (get_or (.1 $2) 1 0) 1))))) (tup false $1 $0)
+    (foldi (.1 $1) (tup true (@no_lin) $0) @d_term (.1 $1) (get_or (.1 $2) 0 0)))
+
+; A word as 64 bits from the lowest on: -1 is 0, -2 is 1, and 64 * atom + place is a bit of an atom.
+fn bit_const([I] I I)->[I]:(list_push $0 (if (== (band (>> $2 $1) 1) 0) -1 -2))
+fn bits_const(I)->[I]:(fold (range 0 64) (list I) @bit_const $0)
+fn bit_atom([I] I I I)->[I]:(list_push $0 (if (>= $1 $3) -1 (+ (* $2 64) $1)))
+; how many of the lowest bits can be 1, from the limits of the atom
+fn s_width(Span)->I:(if (& (.0 $0) (& (>= (.1 $0) 0) (.2 $0))) (fold (range 0 63) 0 @s_wider (.3 $0)) 64)
+fn s_wider(I I I)->I:(if (== (>> $2 $1) 0) $0 (+ $1 1))
+fn bits_atom(At I)->[I]:
+  (let ((a (@atom (.1 $0) $1))) (if (== (.0 a) 3) (.1 a) (fold (range 0 64) (list I) @bit_atom (clamp $1 0 1000000000) (@s_width (@span (.0 $0) $1)))))
+fn is_atom(Lin)->B:(& (@b_zero (.0 $0)) (& (== (list_len (.1 $0)) 2) (== (get_or (.1 $0) 1 0) 1)))
+fn bits_of(At Lin)->(* [I] At):
+  (if (@l_is_const $1) (tup (@bits_const (.1 (.0 $1))) $0)
+    (if (@is_atom $1) (tup (@bits_atom $0 (get_or (.1 $1) 0 0)) $0)
+      (let ((n (@a_word $0 4 (@l_key 0 $1))) (at (@at_eq (.1 n) (@l_sub $1 (@l_atom (.0 n)))))) (tup (@bits_atom at (.0 n)) at))))
+fn bit_and(I I)->I:(if (| (== $0 -1) (== $1 -1)) -1 (if (== $0 -2) $1 (if (| (== $1 -2) (== $0 $1)) $0 -3)))
+fn bit_or(I I)->I:(if (| (== $0 -2) (== $1 -2)) -2 (if (== $0 -1) $1 (if (| (== $1 -1) (== $0 $1)) $0 -3)))
+fn bit_xor(I I)->I:(if (== $0 -1) $1 (if (== $1 -1) $0 (if (== $0 $1) -1 (if (& (< $0 0) (< $1 0)) -2 -3))))
+fn bit_pair([I] I I [I] [I])->[I]:
+  (let ((a (get_or $3 $1 -1)) (b (get_or $4 $1 -1))) (list_push $0 (case $2 (25 (@bit_and a b)) (26 (@bit_or a b)) (_ (@bit_xor a b)))))
+fn bit_shift([I] I I [I] I)->[I]:
+  (let ((from (if (== $2 28) (- $1 $4) (+ $1 $4))))
+    (list_push $0 (if (< from 0) -1 (if (> from 63) (if (== $2 29) (get_or $3 63 -1) -1) (get_or $3 from -1)))))
+fn bit_bad(B I)->B:(| $0 (== $1 -3))
+fn bit_value((* B I) I I)->(* B I):(tup (& (.0 $0) (< $2 0)) (if (== $2 -2) (bor (.1 $0) (<< 1 $1)) (.1 $0)))
+
+; bits $2 and up of atom $1, $3 of them or up to the sign ($3: 0), as an atom with its limits
+fn slice_of(At I I I)->(* I At):
+  (if (& (== $2 0) (== $3 0)) (tup $1 $0)
+    (let ((a (@a_put (.1 $0) (if (== $3 0) 6 5) (list I $1 $2 $3))) (x (@l_atom (.0 a))) (at (tup (.0 $0) (.1 a))))
+      (tup (.0 a)
+        (if (== $3 0)
+          (let ((top (<< 1 (clamp (- 63 $2) 0 62)))) (@at_le (@at_le at (@l_plus (@l_neg x) (- 0 top))) (@l_plus x (- 1 top))))
+          (if (< $3 63) (@at_le (@at_le at (@l_neg x)) (@l_plus x (- 1 (<< 1 $3)))) (@at_le at (@l_neg x)))))))
+; Atom $1 as the sum of its parts: below bit $2, $3 bits from there on or all of them ($3: 0), and above. Returns the middle one.
+fn slice_parts(At I I I)->(* I At):
+  (let ((mid (@slice_of $0 $1 $2 $3)) (low (if (== $2 0) (tup -1 (.1 mid)) (@slice_of (.1 mid) $1 0 $2))))
+    (if (== $3 0) (tup (.0 mid) (if (> $2 30) (.1 low) (@slice_sum (.1 low) $1 (.0 low) (.0 mid) $2 -1 0)))
+      (let ((end (+ $2 $3)) (high (@slice_of (.1 low) $1 end 0)))
+        (tup (.0 mid) (if (> end 30) (.1 high) (@slice_sum (.1 high) $1 (.0 low) (.0 mid) $2 (.0 high) end))))))
+fn part_of(I I)->Lin:(if (< $0 0) (@no_lin) (@l_mix (@l_atom $0) (<< 1 (clamp $1 0 30)) (@no_lin) 0))
+fn slice_sum(At I I I I I I)->At:
+  (@at_eq $0 (@l_sub (@l_atom $1) (@l_add (@part_of $2 0) (@l_add (@part_of $3 $4) (@part_of $5 $6)))))
+; A run of bits: where it starts in the word, its atom, where it starts there, how many, how often the sign of the atom follows; the sum of the runs so
+; far, and whether that is all of them
+type Run = (* I I I I I Lin B At)
+fn run_none(Lin B At)->Run:(tup 0 -1 0 0 0 $0 $1 $2)
+fn run_end(Run)->Run:
+  (let ((n (.3 $0)) (whole (== (+ (.2 $0) n) 64)) (end (+ (+ (.0 $0) n) (.4 $0))))
+    (if (== n 0) $0
+      ; a part with a sign can only stand at the top, and any other one has to stay below it
+      (if (| (> (.0 $0) 30) (if whole (!= end 64) (> end 63))) (@run_none (.5 $0) false (.7 $0))
+        (let ((s (@slice_parts (.7 $0) (.1 $0) (.2 $0) (if whole 0 (clamp n 1 63)))))
+          (@run_none (@l_mix (.5 $0) 1 (@l_atom (.0 s)) (<< 1 (.0 $0))) (.6 $0) (.1 s))))))
+fn run_bit(Run I I)->Run:
+  (let ((n (.3 $0)) (same (& (> n 0) (& (>= $2 0) (== (>> $2 6) (.1 $0))))) (b (band $2 63)) (all (== (+ (.2 $0) n) 64)))
+    (if (& same (& (! all) (== b (+ (.2 $0) n)))) (tup (.0 $0) (.1 $0) (.2 $0) (+ n 1) 0 (.5 $0) (.6 $0) (.7 $0))
+      (if (& same (& all (== b 63))) (tup (.0 $0) (.1 $0) (.2 $0) n (+ (.4 $0) 1) (.5 $0) (.6 $0) (.7 $0))
+        (let ((r (@run_end $0)))
+          (if (== $2 -1) r
+            (if (< $2 0) (if (> $1 30) (@run_none (.5 r) false (.7 r)) (@run_none (@l_plus (.5 r) (<< 1 $1)) (.6 r) (.7 r)))
+              (tup $1 (>> $2 6) b 1 0 (.5 r) (.6 r) (.7 r))))))))
+; the number with the bits $1
+fn of_bits(At [I])->(* Lin At):
+  (let ((c (foldi $1 (tup true 0) @bit_value)) (b0 (get_or $1 0 -1)) (a (>> b0 6)))
+    (if (.0 c) (tup (@l_const (.1 c)) $0)
+      (if (if (>= b0 0) (== (@bits_atom $0 a) $1) false) (tup (@l_atom a) $0)
+        (let ((w (@a_word $0 3 $1)) (r (@run_end (foldi $1 (@run_none (@no_lin) true (.1 w)) @run_bit))))
+          (tup (@l_atom (.0 w)) (if (.6 r) (@at_eq (.7 r) (@l_sub (@l_atom (.0 w)) (.5 r))) (.7 r)))))))
+fn bit_op(At I Lin Lin)->(* Lin At):
+  (let ((shift (>= $1 28)))
+    (if (& shift (! (@l_is_const $3))) (let ((u (@any_result $0 $1 $2 $3))) (tup (@l_atom (.0 u)) (.1 u)))
+      (let ((a (@bits_of $0 $2)) (b (if shift (tup (list I) (.1 a)) (@bits_of (.1 a) $3))) (k (band (.1 (.0 $3)) 63))
+            (out (if shift (fold (range 0 64) (list I) @bit_shift $1 (.0 a) k) (fold (range 0 64) (list I) @bit_pair $1 (.0 a) (.0 b)))))
+        (if (fold out false @bit_bad)
+          (let ((u (@any_result (.1 b) $1 $2 $3)) (x (@l_atom (.0 u))) (p (@at_sees (.1 u) (@l_neg $2))) (q (@at_sees (.1 p) (@l_neg $3))))
+            ; for numbers that aren't negative: an `and` is at most each of them, an `or` at least
+            (tup x (if (! (& (== $1 25) (| (.0 p) (.0 q)))) (if (& (== $1 26) (& (.0 p) (.0 q))) (@at_le (@at_le (@at_le (.1 q) (@l_sub $2 x)) (@l_sub $3 x)) (@l_sub x (@l_add $2 $3))) (.1 q))
+                     (let ((at (@at_le (.1 q) (@l_neg x))) (at1 (if (.0 p) (@at_le at (@l_sub x $2)) at))) (if (.0 q) (@at_le at1 (@l_sub x $3)) at1)))))
+          (@of_bits (.1 b) out)))))
+
+; ---------------------------------------------------------------------------------------------------------------------------------------------------
+; 6. Code
+; ---------------------------------------------------------------------------------------------------------------------------------------------------
+
+fn no_val()->Val:(tup 9 0 (@no_lin))
+fn v_unit()->Val:(tup 0 0 (@no_lin))
+fn v_num(Lin)->Val:(tup 2 0 $0)
+fn v_cond(I)->Val:(tup 1 $0 (@no_lin))
+; $1: the values of the block, $2: those of the registers, $3: those of the parameters
+fn val(Opd [Val] {I Val} [Val])->Val:
+  (case (.0 $0) (0 (@v_unit)) (1 (@v_cond (if (== (.1 $0) 1) 1 0))) (2 (@v_num (@l_const (.1 $0)))) (3 (get_or $3 (.1 $0) (@no_val))) (5 (get_or $1 (.1 $0) (@no_val)))
+    (6 (get_or $2 (.1 $0) (@no_val))) (_ (@no_val)))
+; whether the step is shown to be safe, its value, and where that leads
+type Done = (* B Val At)
+fn stuck(At)->Done:(tup false (@no_val) $0)
+fn shows(At (* I World))->(* B At):(let ((r (@p_shows (.0 $0) (.1 $1) (.0 $1)))) (tup (.0 r) (tup (.0 $0) (.1 r))))
+fn d_fit(At Lin)->Done:(let ((r (@l_fit (.1 $0) $1))) (tup true (@v_num (.0 r)) (tup (.0 $0) (.1 r))))
+; a result that must fit into 64 bits
+fn d_checked(At Lin)->Done:(let ((s (@shows $0 (@f_fits (.1 $0) $1)))) (if (.0 s) (@d_fit (.1 s) $1) (@stuck (.1 s))))
+; $1 + $2 and the like with the operation $3 that may wrap around, whose exact result is $4 if $5
+fn d_wrapped(At I Lin Lin Lin B)->Done:
+  (let ((s (if $5 (let ((f (@f_fits (.1 $0) $4)) (r (@p_sees (.0 $0) (.1 f) (.0 f)))) (tup (.0 r) (tup (.0 $0) (.1 r)))) (tup false $0))))
+    (if (.0 s) (@d_fit (.1 s) $4)
+      (let ((u (@any_result (.1 s) $1 $2 $3)) (x (@l_atom (.0 u))) (at (if $5 (@w_maybe (.1 u) x $4 $2 $3 $1) (.1 u)))) (tup true (@v_num x) at))))
+; What `w*`, `w+` and `w-` give is the exact result if that fits, as the code before them may have found out.
+fn w_maybe(At Lin Lin Lin Lin I)->At:
+  (let ((f (@f_fits (.1 $0) $2)) (e (@f_eq (.1 f) (@l_sub $1 $2))) (both (@q_if (tup (.0 $0) (.1 e)) (@f_not (.0 f)) (.0 e))))
+    (if (!= $5 24) both (@w_limit (@w_limit both $1 $2 $3 $4) $1 $2 $4 $3)))
+; `smul` compares one factor with the limit / the other one. If 0 <= a <= MAX / b, then a * b fits.
+fn w_limit(At Lin Lin Lin Lin)->At:
+  (match (map_get (.3 (.1 $0)) (list_push (@op_key 19 (@l_const 9223372036854775807) $4) 2))
+    ((_) $0)
+    ((q)
+      (let ((w (.1 $0)) (a (@f_le w (@l_neg $3))) (b (@f_le (.1 a) (@l_sub $3 (@l_atom q)))) (c (@f_le (.1 b) (@l_plus (@l_neg $4) 1))) (e (@f_eq (.1 c) (@l_sub $1 $2)))
+            (x (@f_both (.1 e) (.0 a) (.0 b))) (y (@f_both (.1 x) (.0 x) (.0 c))))
+        (@q_if (tup (.0 $0) (.1 y)) (@f_not (.0 y)) (.0 e)))))
+fn compare(World I Lin Lin)->(* I World):
+  (case $1
+    (32 (@f_eq $0 (@l_sub $2 $3))) (33 (let ((r (@f_eq $0 (@l_sub $2 $3)))) (tup (@f_not (.0 r)) (.1 r))))
+    (34 (@f_le $0 (@l_plus (@l_sub $2 $3) 1))) (35 (@f_le $0 (@l_sub $2 $3))) (36 (@f_le $0 (@l_plus (@l_sub $3 $2) 1))) (_ (@f_le $0 (@l_sub $3 $2))))
+fn d_cond(At (* I World))->Done:(tup true (@v_cond (.0 $1)) (tup (.0 $0) (.1 $1)))
+; a choice between two sums: a new number that is the one or the other
+fn choice(At I Lin Lin)->Done:
+  (case (@p_truth 24 (.0 $0) (.1 $0) $1) (1 (tup true (@v_num $2) $0)) (0 (tup true (@v_num $3) $0))
+    (_ (if (== $2 $3) (tup true (@v_num $2) $0)
+      (let ((a (@a_word $0 7 (fold (@l_key 0 $3) (list_push (fold (@l_key 0 $2) (list I $1) @i_push) -7777) @i_push))) (x (@l_atom (.0 a)))
+            (e (@f_eq (.1 (.1 a)) (@l_sub x $2))) (f (@f_eq (.1 e) (@l_sub x $3))))
+        (tup true (@v_num x) (@q_if (@q_if (tup (.0 (.1 a)) (.1 f)) (@f_not $1) (.0 e)) $1 (.0 f)))))))
+fn two_sided(At I I I)->Done:
+  (let ((a (@f_some (.1 $0) (@f_not $1) $2)) (b (@f_some (.1 a) $1 $3))) (@d_cond $0 (@f_both (.1 b) (.0 a) (.0 b))))
+fn divide(At I Lin Lin)->Done:
+  (let ((zero (@f_eq (.1 $0) $3)) (one (@f_eq (.1 zero) (@l_plus $3 1))) (least (@f_eq (.1 one) (@l_plus (@l_plus $2 9223372036854775807) 1)))
+        (over (@f_both (.1 least) (.0 one) (.0 least))) (s (@shows $0 (@f_both (.1 over) (@f_not (.0 zero)) (@f_not (.0 over))))))
+    (if (! (.0 s)) (@stuck (.1 s))
+      (let ((x (@d_exact (.1 (.1 s)) $2 $3)))
+        (if (.0 x) (@d_fit (tup (.0 (.1 s)) (.2 x)) (if (== $1 19) (.1 x) (@l_const 0)))
+          (let ((q (@quotient (tup (.0 (.1 s)) (.2 x)) $2 $3))) (@d_fit (.2 q) (if (== $1 19) (.0 q) (.1 q))))))))
+
+fn step(At Inst Val Val Val)->Done:
+  (let ((op (.1 $1)) (w (.1 $0)) (ka (.0 $2)) (kb (.0 $3)) (x (.2 $2)) (y (.2 $3)))
+    (case op
+      (3 (tup true $2 $0))
+      (41 (if (!= ka 1) (@stuck $0) (if (!= kb (.0 $4)) (@stuck $0)
+            (case kb (0 (tup true $3 $0)) (1 (@two_sided $0 (.1 $2) (.1 $3) (.1 $4))) (_ (@choice $0 (.1 $2) y (.2 $4)))))))
+      (120 (if (!= ka 1) (@stuck $0)
+             (let ((s (@shows $0 (tup (.1 $2) w)))) (if (.0 s) (tup true (@v_unit) (tup (@p_add (.0 (.1 s)) (.1 (.1 s)) (.1 $2)) (.1 (.1 s)))) (@stuck (.1 s))))))
+      (38 (if (!= ka 1) (@stuck $0) (tup true (@v_cond (@f_not (.1 $2))) $0)))
+      (21 (if (!= ka 2) (@stuck $0) (@d_checked $0 (@l_neg x))))
+      ((39 40) (if (! (& (== ka 1) (== kb 1))) (@stuck $0) (@d_cond $0 (if (== op 39) (@f_both w (.1 $2) (.1 $3)) (@f_some w (.1 $2) (.1 $3))))))
+      (_
+        (if (& (& (== ka 1) (== kb 1)) (| (== op 32) (== op 33)))
+          (let ((r (@f_same w (.1 $2) (.1 $3)))) (@d_cond $0 (if (== op 32) r (tup (@f_not (.0 r)) (.1 r)))))
+          (if (& (& (== ka 0) (== kb 0)) (| (== op 32) (== op 33))) (tup true (@v_cond (if (== op 32) 1 0)) $0)
+            (if (! (& (== ka 2) (== kb 2))) (@stuck $0)
+              (case op
+                (16 (@d_checked $0 (@l_add x y)))
+                (17 (@d_checked $0 (@l_sub x y)))
+                (18 (let ((m (@m_mul $0 x y))) (if (.0 m) (@d_checked (.2 m) (.1 m)) (@stuck (.2 m)))))
+                ((19 20) (@divide $0 op x y))
+                (22 (@d_wrapped $0 op x y (@l_add x y) true))
+                (23 (@d_wrapped $0 op x y (@l_sub x y) true))
+                (24 (let ((m (@m_mul $0 x y))) (@d_wrapped (.2 m) op x y (.1 m) (.0 m))))
+                ((25 26 27 28 29 30) (let ((b (@bit_op $0 op x y))) (@d_fit (.1 b) (.0 b))))
+                ((32 33 34 35 36 37) (@d_cond $0 (@compare w op x y)))
+                (_ (@stuck $0)))))))))
+
+; The code of a region that is followed: its blocks, the parameters, and the region after it, whose start is where this one returns true
+type Code = (* [Blk] [Val] [Blk])
+fn arg([Val] Opd [Val] {I Val} [Val])->[Val]:(list_push $0 (@val $1 $2 $3 $4))
+fn args_of(Edge [Val] {I Val} [Val])->[Val]:(fold (.1 $0) (list Val) @arg $1 $2 $3)
+fn no_blk()->Blk:(tup (list I) false (tup false (tup 0 0)) (tup false (tup 0 0)) (list Inst) (tup 9 (tup 0 0) (list Edge) ""))
+type Here = (* B {I Val} At)
+fn run_inst(Here Inst [Val] [Val])->Here:
+  (if (| (! (.0 $0)) (.4 (.0 (.2 $0)))) $0
+    (let ((os (.6 $1)) (env (.1 $0)) (r (@step (.2 $0) $1 (@val (get_or os 0 (tup 0 0)) $2 env $3) (@val (get_or os 1 (tup 0 0)) $2 env $3) (@val (get_or os 2 (tup 0 0)) $2 env $3))))
+      (tup (& (.0 r) (> (.4 (.1 (.2 r))) 0)) (map_put env (.0 $1) (.1 r)) (.2 r))))
+; Whether everything that has to be shown from block $2 on is shown. $0: how many more blocks may be entered on one path
+fn walk(I Code I [Val] {I Val} At)->(* B World) ~ (clamp $0 0 100000):
+  (let ((b (get_or (.0 $1) $2 (@no_blk))) (w (.1 $5)))
+    (if (| (<= $0 0) (| (<= (.4 w) 0) (| (.1 b) (| (.0 (.2 b)) (.0 (.3 b)))))) (tup false w)
+      (let ((h (fold (.4 b) (tup true $4 (tup (.0 $5) (@w_work w (- (.4 w) 5)))) @run_inst $3 (.1 $1))) (at (.2 h)) (t (.5 b)) (top (@val (.1 t) $3 (.1 h) (.1 $1))) (es (.2 t)) (p (.0 at)) (w1 (.1 at)))
+        (if (! (.0 h)) (tup false w1)
+          (if (.4 p) (tup true w1)
+            (case (.0 t)
+              (0 (if (== (list_len (.2 $1)) 0) (tup true w1)
+                   (if (!= (.0 top) 1) (tup false w1)
+                     (@walk (- $0 1) (tup (.2 $1) (.1 $1) (list Blk)) 0 (list Val) (map_new I Val) (tup (@p_add p w1 (.1 top)) w1)))))
+              (1 (let ((e (get_or es 0 (tup -1 (list Opd))))) (@walk (- $0 1) $1 (.0 e) (@args_of e $3 (.1 h) (.1 $1)) (.1 h) at)))
+              (2 (if (!= (.0 top) 1) (tup false w1)
+                   (let ((one (@side (- $0 1) $1 (get_or es 0 (tup -1 (list Opd))) (.1 top) $3 (.1 h) at)))
+                     (if (.0 one) (@side (- $0 1) $1 (get_or es 1 (tup -1 (list Opd))) (@f_not (.1 top)) $3 (.1 h) (tup p (.1 one))) one))))
+              (_ (tup false w1))))))))
+; the same from a branch on where condition $3 holds
+fn side(I Code Edge I [Val] {I Val} At)->(* B World) ~ (clamp $0 0 100000):
+  (if (<= $0 0) (tup false (.1 $6))
+    (let ((w (.1 $6)) (p (@p_add (.0 $6) w $3)))
+      (if (| (.4 p) (== (@p_truth 24 (.0 $6) w $3) 0)) (tup true w)
+        (let ((r (@p_try (.0 $6) w $3 1)))
+          (if (.0 r) r (@walk (- $0 1) $1 (.0 $2) (@args_of $2 $4 $5 (.1 $1)) $5 (tup p (.1 r))))))))
+
+fn param((* [Val] At) I)->(* [Val] At):
+  (let ((n (list_len (.0 $0))) (at (.1 $0)))
+    (case $1
+      (0 (tup (list_push (.0 $0) (@v_unit)) at))
+      (1 (let ((f (@f_open (.1 at) n))) (tup (list_push (.0 $0) (@v_cond (.0 f))) (tup (.0 at) (.1 f)))))
+      (2 (let ((a (@a_word at 0 (list I n)))) (tup (list_push (.0 $0) (@v_num (@l_atom (.0 a)))) (.1 a))))
+      (_ (tup (list_push (.0 $0) (@no_val)) at))))
+fn walked([Val] At [Blk] [Blk])->B:
+  (let ((pre (> (list_len $2) 0))) (.0 (@walk 6000 (tup (if pre $2 $3) $0 (if pre $3 (list Blk))) 0 (list Val) (map_new I Val) $1)))
+fn never()->[Blk]:
+  (let ((b (@no_blk))) (list Blk (tup (.0 b) false (.2 b) (.3 b) (list Inst (tup 0 120 0 0 "" b"" (list Opd (tup 1 0)))) (tup 0 (tup 1 1) (list Edge) ""))))
+; 1 if all checks in the blocks $2 hold for all parameters of the types $0 for which the blocks $1 return true, if there are any blocks $1. 2 if no
+; parameters are like that, and 0 if that isn't shown. $3: how much work
+fn proves_linear([I] [Blk] [Blk] I)->I:
+  (let ((ps (fold $0 (tup (list Val) (tup (@start) (@world $3))) @param)))
+    (if (== (list_len $2) 0) 0
+      (if (! (@walked (.0 ps) (.1 ps) $1 $2)) 0
+        (if (== (list_len $1) 0) 1 (if (@walked (.0 ps) (.1 ps) $1 (@never)) 2 1)))))
+
+test numbers:(do
+  (assert (== (@b_mul (@b_of -7) 3) (@b_of -21)))
+  (assert (== (@b_mul (@b_of 9223372036854775807) 1073741824) (tup 536870911 -1073741824)))
+  (assert (== (@b_mul (@b_of -9223372036854775808) -2) (tup 1 0)))
+  (assert (== (@b_ceil (@b_of 7) 2) (@b_of 4)))
+  (assert (== (@b_ceil (@b_of -7) 2) (@b_of -3)))
+  (assert (== (@b_ceil (@b_of -8) 2) (@b_of -4)))
+  (assert (== (@b_ceil (tup 1 0) 2) (tup 0 -9223372036854775808)))
+  (assert (@b_divides (@b_of -6) 3))
+  (assert (! (@b_divides (@b_of 7) 3)))
+  (assert (== (@l_add (@l_atom 1) (@l_atom 0)) (tup (tup 0 0) (list I 0 1 1 1))))
+  (assert (== (@l_sub (@l_atom 1) (@l_atom 1)) (@l_const 0)))
+  (assert (== (@l_tight (tup (@b_of 1) (list I 0 2 1 -2))) (tup (@b_of 1) (list I 0 1 1 -1))))
+  (assert (== (@i_sort (list I 3 1 2 1)) (list I 1 1 2 3))))

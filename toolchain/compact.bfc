@@ -44,11 +44,14 @@ type Twins = (* {S B} {I I})
 ; the last four fields: where a function is given to `foldi`, the types that the type parameters of the function being lowered stand for, the steps of
 ; all combinators, and the functions that an operator can be confused with
 type ModState = (* TPool TEnv [FNode] {S FnTmpl} {S (* [I] I)} [MonoJob] {S B} {S RNode} I B [(* S Span)] {S I} [Step] Twins)
-type RegState = (* ModState B S [I] I I B [(* [I] B (* B Op) (* B Op))] [(* I RInst)] {I RTerm} {I I} I I Budget Author {I I})
+type RegState = (* ModState B S [I] I I B [(* [I] B (* B Op) (* B Op))] [(* I RInst)] {I RTerm} {I I} I I Budget Author {I I} {I LoopAt})
 ; The function that the arms of a `cata` stand in: whether there is one, its name, its number of parameters and its type. The arms are lowered into
 ; a function of their own, which nobody sees.
 type Author = (* B S I I)
-; The last field of the state has the types of values as the source writes them, where their instructions don't tell.
+; Then come the types of values as the source writes them, where their instructions don't tell, and for each `next` that may go on with a loop, by the
+; number of its word, that loop: its first block, its position, the rounds left (unit if nobody counts them), its step, the names and types of the
+; values it carries, and the type of its result, resolved and as the source writes it.
+type LoopAt = (* I Op Op I [S] [I] I I)
 
 type JNode = (* I B I S [I] [(* S I)])
 
@@ -249,8 +252,8 @@ fn is_operator(S)->B:
       "bytes_to_str" "call" "call_inst" "call_scc" "call_self" "cas" "case" "cata" "cfg" "clamp" "clock_now" "copy" "ctor" "div" "do" "emit" "eq"
       "err" "field" "field_offset" "filter" "fold" "fold_adt" "foldi" "fs_read" "fs_remove" "fs_rename" "fs_write" "ge" "get_or" "gt" "hole" "i64_to_str"
       "if" "inj" "lane4" "le" "let" "list" "list_filter" "list_fold" "list_get" "list_len" "list_map" "list_new" "list_of" "list_push"
-      "list_range" "list_scan" "list_set" "list_tabulate" "lt" "map" "map_del" "map_get" "map_keys" "map_len" "map_new" "map_put" "match"
-      "match_adt" "mod" "mul" "mul_shr" "mul_shr_q12" "ne" "neg" "net_call" "newer" "none" "not" "ok" "or" "pack4" "pipe" "proj" "putbits"
+      "list_range" "list_scan" "list_set" "list_tabulate" "loop" "lt" "map" "map_del" "map_get" "map_keys" "map_len" "map_new" "map_put" "match"
+      "match_adt" "mod" "mul" "mul_shr" "mul_shr_q12" "ne" "neg" "net_call" "newer" "next" "next_at" "none" "not" "ok" "or" "pack4" "pipe" "proj" "putbits"
       "putfield" "rand_i64" "range" "rescale" "sadd" "scan" "sdiv_or" "sel" "shl" "shr" "smod_or" "smul" "some" "ssub" "str_concat" "str_len"
       "str_slice" "str_to_bytes" "sub" "swar_add4_sat" "swar_dot4" "swar_lerp4" "tabulate" "try" "tup" "txn" "txn_reason" "txn_result"
       "u8_list_to_bytes" "unp" "untag" "ushr" "w*" "w+" "w-" "wadd" "wmul" "wsub" "|" "|>") true)
@@ -2829,9 +2832,9 @@ fn rs_new(ModState B S [I] I I B)->RegState:
          (list (* I RInst))
          t0
          (map_new I I)
-         0 0 (tup (@MAX_MODULE_TYPE_PARTS) 0) (tup false "" 0 0) (map_new I I)))
+         0 0 (tup (@MAX_MODULE_TYPE_PARTS) 0) (tup false "" 0 0) (map_new I I) (map_new I LoopAt)))
 fn rs_with_author(RegState Author)->RegState:
-  (tup (.0 $0) (.1 $0) (.2 $0) (.3 $0) (.4 $0) (.5 $0) (.6 $0) (.7 $0) (.8 $0) (.9 $0) (.10 $0) (.11 $0) (.12 $0) (.13 $0) $1 (.15 $0))
+  (tup (.0 $0) (.1 $0) (.2 $0) (.3 $0) (.4 $0) (.5 $0) (.6 $0) (.7 $0) (.8 $0) (.9 $0) (.10 $0) (.11 $0) (.12 $0) (.13 $0) $1 (.15 $0) (.16 $0))
 fn author_of(RegState)->Author:(if (.0 (.14 $0)) (.14 $0) (tup true (.2 $0) (list_len (.3 $0)) (.4 $0)))
 ; The type that `ok`, `err`, `some`, `none` and the variants of a generic type take when nothing else names one.
 fn result_type(RegState)->I:(.3 (@author_of $0))
@@ -2851,22 +2854,22 @@ fn rs_charge(RegState [I])->RegState:
   (@rs_with_ms $0 (@ms_with_tp (.0 $0) (fold $1 (.0 (.0 $0)) @charge_type)))
 
 fn rs_with_ms(RegState ModState)->RegState:
-  (tup $1 (.1 $0) (.2 $0) (.3 $0) (.4 $0) (.5 $0) (.6 $0) (.7 $0) (.8 $0) (.9 $0) (.10 $0) (.11 $0) (.12 $0) (.13 $0) (.14 $0) (.15 $0))
+  (tup $1 (.1 $0) (.2 $0) (.3 $0) (.4 $0) (.5 $0) (.6 $0) (.7 $0) (.8 $0) (.9 $0) (.10 $0) (.11 $0) (.12 $0) (.13 $0) (.14 $0) (.15 $0) (.16 $0))
 fn rs_with_te(RegState TEnv)->RegState:(@rs_with_ms $0 (@ms_with_tp_te (.0 $0) (.0 (.0 $0)) $1))
 
 fn rs_set_cur(RegState I)->RegState:
-  (tup (.0 $0) (.1 $0) (.2 $0) (.3 $0) (.4 $0) (.5 $0) (.6 $0) (.7 $0) (.8 $0) (.9 $0) (.10 $0) $1 (.12 $0) (.13 $0) (.14 $0) (.15 $0))
+  (tup (.0 $0) (.1 $0) (.2 $0) (.3 $0) (.4 $0) (.5 $0) (.6 $0) (.7 $0) (.8 $0) (.9 $0) (.10 $0) $1 (.12 $0) (.13 $0) (.14 $0) (.15 $0) (.16 $0))
 
 fn rs_alloc_block(RegState [I])->(* RegState I):
   (let ((bid (list_len (.7 $0)))
         (bm (list_push (.7 $0) (tup $1 false (tup false (@op_unit)) (tup false (@op_unit)))))
         (tm (map_put (.9 $0) bid (@empty_term))))
-    (tup (@rs_charge (tup (.0 $0) (.1 $0) (.2 $0) (.3 $0) (.4 $0) (.5 $0) (.6 $0) bm (.8 $0) tm (.10 $0) (.11 $0) (.12 $0) (.13 $0) (.14 $0) (.15 $0)) $1)
+    (tup (@rs_charge (tup (.0 $0) (.1 $0) (.2 $0) (.3 $0) (.4 $0) (.5 $0) (.6 $0) bm (.8 $0) tm (.10 $0) (.11 $0) (.12 $0) (.13 $0) (.14 $0) (.15 $0) (.16 $0)) $1)
          bid))
 
 fn rs_set_term(RegState I RTerm)->RegState:
   (tup (.0 $0) (.1 $0) (.2 $0) (.3 $0) (.4 $0) (.5 $0) (.6 $0) (.7 $0) (.8 $0)
-       (map_put (.9 $0) $1 $2) (.10 $0) (.11 $0) (.12 $0) (.13 $0) (.14 $0) (.15 $0))
+       (map_put (.9 $0) $1 $2) (.10 $0) (.11 $0) (.12 $0) (.13 $0) (.14 $0) (.15 $0) (.16 $0))
 
 fn rs_emit_full(RegState S I I I S Bytes [Op] I)->(* RegState Op):
   (let ((dst (.12 $0))
@@ -2875,7 +2878,7 @@ fn rs_emit_full(RegState S I I I S Bytes [Op] I)->(* RegState Op):
         (parts (@tp_parts (.0 (.0 $0)) $8))
         (rt (map_put (.10 $0) dst (if (== (@fault_of (.13 $0) parts) 0) $8 0)))
         (rs1 (tup (.0 $0) (.1 $0) (.2 $0) (.3 $0) (.4 $0) (.5 $0) (.6 $0)
-                  (.7 $0) il (.9 $0) rt (.11 $0) (+ dst 1) (@charge (.13 $0) parts) (.14 $0) (.15 $0))))
+                  (.7 $0) il (.9 $0) rt (.11 $0) (+ dst 1) (@charge (.13 $0) parts) (.14 $0) (.15 $0) (.16 $0))))
     (tup (if (== $3 0) rs1 (@rs_charge rs1 (list I $3 $4))) (@op_reg dst)))
 
 fn rs_emit(RegState S [Op] I)->(* RegState Op):
@@ -2913,7 +2916,26 @@ fn build_rblocks([(* [I] B (* B Op) (* B Op))] I {I [RInst]} {I RTerm} [RBlock])
 fn rs_finish(RegState)->(* ModState [RBlock]):
   (let ((g (@group_insts_by_block (.8 $0) 0 (map_new I [RInst])))
         (bs (@build_rblocks (.7 $0) 0 g (.9 $0) (list RBlock))))
-    (tup (.0 $0) bs))
+    (tup (.0 $0) (if (fold (.7 $0) false @or_loops) (@live_blocks bs) bs)))
+fn or_loops(B (* [I] B (* B Op) (* B Op)))->B:(| $0 (.1 $1))
+; A path that goes on with its loop leaves a block behind that nothing leads to, for a value that never comes.
+fn live_blocks([RBlock])->[RBlock]:
+  (let ((all (range 0 (list_len $0))))
+    (fold all (list RBlock) @keep_live $0 (fold all (map_new I I) @number_live (map_put (@reached_from $0 0) 0 true))))
+fn number_live({I I} I {I B})->{I I}:(if (get_or $2 $1 false) (map_put $0 $1 (map_len $0)) $0)
+fn keep_live([RBlock] I [RBlock] {I I})->[RBlock]:
+  (if (< (get_or $3 $1 -1) 0) $0
+    (match (list_get $2 $1) ((_) $0) ((b) (list_push $0 (tup (.0 b) (.1 b) (.2 b) (.3 b) (.4 b) (@moved_term (.5 b) $3))))))
+fn moved_term(RTerm {I I})->RTerm:
+  (tup (.0 $0) (.1 $0) (@moved_to (.2 $0) $1) (@moved_to (.3 $0) $1) (map (.4 $0) @moved_to $1) (.5 $0))
+fn moved_to(BrTgt {I I})->BrTgt:(tup (get_or $1 (.0 $0) 0) (.1 $0))
+; Makes block $1 the first one of a loop with the invariant $2 and the measure $3.
+fn rs_set_loop(RegState I Op Op)->RegState:
+  (let ((m (get_or (.7 $0) $1 (tup (list I) false (tup false (@op_unit)) (tup false (@op_unit)))))
+        (heads (match (list_set (.7 $0) $1 (tup (.0 m) true (tup true $2) (tup true $3))) ((_) (.7 $0)) ((h) h))))
+    (tup (.0 $0) (.1 $0) (.2 $0) (.3 $0) (.4 $0) (.5 $0) (.6 $0) heads (.8 $0) (.9 $0) (.10 $0) (.11 $0) (.12 $0) (.13 $0) (.14 $0) (.15 $0) (.16 $0)))
+fn rs_with_loops(RegState {I LoopAt})->RegState:
+  (tup (.0 $0) (.1 $0) (.2 $0) (.3 $0) (.4 $0) (.5 $0) (.6 $0) (.7 $0) (.8 $0) (.9 $0) (.10 $0) (.11 $0) (.12 $0) (.13 $0) (.14 $0) (.15 $0) $1)
 
 fn tm_ret(Op)->RTerm:(tup 0 $0 (@empty_br) (@empty_br) (list BrTgt) "")
 fn tm_jmp(I [Op])->RTerm:(tup 1 (@op_unit) (tup $0 $1) (@empty_br) (list BrTgt) "")
@@ -4471,7 +4493,7 @@ fn keep_type((* RegState Op) I)->(* RegState Op):
   (let ((rs (.0 $0)))
     (if (| (== $1 -1) (!= (.0 (.1 $0)) 6)) $0
       (tup (tup (.0 rs) (.1 rs) (.2 rs) (.3 rs) (.4 rs) (.5 rs) (.6 rs) (.7 rs) (.8 rs) (.9 rs) (.10 rs) (.11 rs) (.12 rs) (.13 rs) (.14 rs)
-             (map_put (.15 rs) (.1 (.1 $0)) $1))
+             (map_put (.15 rs) (.1 (.1 $0)) $1) (.16 rs))
            (.1 $0))))
 ; the operators whose result is a sum; it has no names for its variants
 fn gives_sum(S)->B:
@@ -4913,6 +4935,254 @@ fn lower_expr_seq(RegState [I] I {S Op} Op I)->(+ S (* RegState Op)) ~ (if (> $5
             (@cat3 "this value (" (@tp_display (.0 (.0 rs)) ty 10000000)
               ") would be thrown away, only the last one counts: use it, assert it, or drop it with (let ((_ EXPR)) ...)")))
           (@lower_expr_seq rs $1 (+ $2 1) $3 (.1 re) (- $5 1))))))
+
+; (loop (i FROM TO [STEP]) ((a INIT) …) BODY END) and (loop (x XS [i]) ((a INIT) …) BODY END)
+;
+; The loop becomes blocks of the function it stands in, so nothing has to be handed over and `?` returns from that function. BODY goes on with
+; `(next E …)` or `(next_at P E …)` where a path through it ends, and any other value there is the loop's. The first block of each round gets the
+; position and the values that the loop carries. It has an invariant and a measure that no author writes:
+; - from a constant of 0 or more, by 1, or over a list or bytes: `FROM <= i`, and TO - i shrinks
+; - otherwise the position stays on its side of FROM, and the rounds left shrink. They start at the largest number, so that TO alone ends the loop.
+;   Each round has to move on, which a step does and `next_at` checks.
+; $0: the words `next` and `next_at` that may go on with this loop, true for `next_at`, among the ends of the paths through the forms $0 from $1 on
+fn loop_turns([I] I [FNode] {I B} I)->{I B} ~ (if (> $4 0) $4 0):
+  (if (<= $4 0) $3
+    (match (list_get $0 $1) ((_) $3)
+      ((form)
+        (let ((its (.3 (@fa_get $2 form)))
+              (head (get_or its 0 -1))
+              (last (get_or its (- (list_len its) 1) -1))
+              (word (if (== (@fa_kind $2 form) 3) (.1 (@fa_sym $2 head)) ""))
+              (all (case word
+                     (("let" "do" "unp" "loop") (list_push $0 last))
+                     ("if" (list_push (list_push $0 (get_or its 2 -1)) (get_or its 3 -1)))
+                     (("match" "match_adt" "case") (fold (range 2 (list_len its)) $0 @push_arm_end its $2))
+                     (_ $0)))
+              (seen (case word ("next" (map_put $3 head false)) ("next_at" (map_put $3 head true)) (_ $3))))
+          (@loop_turns all (+ $1 1) $2 seen (- $4 1))))))
+fn push_arm_end([I] I [I] [FNode])->[I]:
+  (let ((parts (.3 (@fa_get $3 (get_or $2 $1 -1))))) (list_push $0 (get_or parts (- (list_len parts) 1) -1)))
+fn or_true(B I {I B})->B:(| $0 (get_or $2 $1 false))
+
+fn loop_usage()->S:"'(loop (i FROM TO) ((a INIT) …) BODY END)' or '(loop (x XS) ((a INIT) …) BODY END)', where the list of values it carries may be left out"
+fn is_bindings([FNode] I)->B:(let ((nd (@fa_get $0 $1))) (& (== (.0 nd) 3) (== (@fa_kind $0 (get_or (.3 nd) 0 -1)) 3)))
+fn check_loop_shape([FNode] [I] Span)->(+ S U):
+  (let ((ac (- (list_len $1) 1)) (spec (@fa_get $0 (get_or $1 1 0))) (n (list_len (.3 spec))))
+    (if (if (== ac 3) (@is_bindings $0 (get_or $1 2 0)) false)
+      (err (@syntax_err $2 (str_concat "this loop has no END, its value when no position is left: " (@loop_usage))))
+      (if (| (< ac 3) (> ac 4)) (err (@syntax_err $2 (str_concat "'loop' expects " (@loop_usage))))
+        (if (| (!= (.0 spec) 3) (< n 2) (> n 4)) (err (@syntax_err (.4 spec) "a loop runs over '(i FROM TO)', '(i FROM TO STEP)', '(x XS)' or '(x XS i)'"))
+          (if (if (== ac 4) (!= (@fa_kind $0 (get_or $1 2 0)) 3) false)
+            (err (@syntax_err (@fa_span $0 (get_or $1 2 0)) "the values that a loop carries are written '((a INIT) …)'"))
+            (ok ()))))))
+
+; the name that the form $1 binds in a loop where the names $2 are taken
+fn loop_name([FNode] I [S])->(+ S S):
+  (let ((vs (@fa_sym $0 $1)) (sp (@fa_span $0 $1)))
+    (if (! (.0 vs)) (err (@syntax_err sp "a loop names its position, its element and the values it carries with plain words"))
+      (let ((_ (@check_binder (.1 vs) sp)?))
+        (if (& (!= (.1 vs) "_") (@list_has_str $2 0 (.1 vs))) (err (@syntax_err sp (@cat3 "this loop has two names '" (.1 vs) "'")))
+          (ok (.1 vs))))))
+fn put_named({S Op} S Op)->{S Op}:(if (== $1 "_") $0 (map_put $0 $1 $2))
+
+; What a loop runs over: whether that is a list or bytes, where it starts and ends, its step, the names of its position and its element, the list
+; or bytes, and the type of an element.
+type Course = (* B Op Op I S S Op I)
+fn loop_course(RegState [I] {S Op} I)->(+ S (* RegState Course)) ~ (if (> $3 0) $3 0):
+  (if (<= $3 0) (err (@diag_raw "E_COMPACT_SYNTAX" "fuel exhausted"))
+    (let ((fa (.2 (.0 $0)))
+          (n (list_len $1))
+          (name (@loop_name fa (get_or $1 0 -1) (list S))?)
+          (r1 (@lower_expr $0 (get_or $1 1 0) $2 (- $3 1))?)
+          (rs1 (.0 r1))
+          (ty (@rs_op_ty rs1 (.1 r1)))
+          (tp (.0 (.0 rs1)))
+          (elt (@seq_elem tp ty))
+          (third (get_or $1 2 0)))
+      (if (>= elt 0)
+        (if (> n 3) (err (@syntax_err (@fa_span fa (get_or $1 3 0)) "a loop over a list or bytes is written '(x XS)' or '(x XS i)'"))
+          (let ((at (if (== n 3) (@loop_name fa third (list S name)) (ok (+ S S) "_"))?)
+                (len (@rs_emit rs1 (@seq_len_op ty) (list Op (.1 r1)) 3)))
+            (ok (tup (.0 len) (tup true (@op_i64 0) (.1 len) 1 at name (.1 r1) elt)))))
+        (if (!= ty 3)
+          (err (@syntax_err (@fa_span fa (get_or $1 1 0)) (@cat3 "a loop runs over numbers, a list or bytes, not over " (@tp_display tp ty 10000000) "")))
+          (if (< n 3) (err (@syntax_err (@fa_span fa (get_or $1 1 0)) "a loop over numbers needs its end: '(i FROM TO)' runs while i < TO"))
+            (let ((r2 (@lower_expr rs1 third $2 (- $3 1))?)
+                  (step (@loop_step fa $1)?))
+              (if (!= (@rs_op_ty (.0 r2) (.1 r2)) 3) (err (@syntax_err (@fa_span fa third) "the end of a loop over numbers is a number"))
+                (ok (tup (.0 r2) (tup false (.1 r1) (.1 r2) step name "_" (@op_unit) 1))))))))))
+fn loop_step([FNode] [I])->(+ S I):
+  (if (< (list_len $1) 4) (ok 1)
+    (let ((form (get_or $1 3 0)) (word (@fa_sym $0 form)) (n (if (.0 word) (@parse_compact_i64 (.1 word)) (tup false 0))))
+      (if (| (! (.0 n)) (== (.1 n) 0) (== (.1 n) -9223372036854775808)) (err (@syntax_err (@fa_span $0 form) "the step of a loop is a constant other than 0, such as 2 or -1"))
+        (ok (.1 n)))))
+
+; The values a loop carries, from binding $2 on: names, first values, their types, and these as the source writes them. As in `let`, each sees those before it.
+type Carried = (* [S] [Op] [I] [I])
+fn loop_inits(RegState [I] I {S Op} [S] Carried I)->(+ S (* RegState Carried)) ~ (if (> $6 0) $6 0):
+  (if (<= $6 0) (err (@diag_raw "E_COMPACT_SYNTAX" "fuel exhausted"))
+    (match (list_get $1 $2) ((_) (ok (tup $0 $5)))
+      ((form)
+        (let ((fa (.2 (.0 $0))) (nd (@fa_get fa form)))
+          (if (| (!= (.0 nd) 3) (!= (list_len (.3 nd)) 2)) (err (@syntax_err (.4 nd) "a value that a loop carries is written '(name INIT)'"))
+            (let ((name (@loop_name fa (get_or (.3 nd) 0 0) $4)?)
+                  (rv (@lower_expr $0 (get_or (.3 nd) 1 0) $3 (- $6 1))?)
+                  (rs (.0 rv))
+                  (wt (@written_type rs (.1 rv) 1000000)))
+              (@loop_inits (@rs_with_te rs (.0 wt)) $1 (+ $2 1) (@put_named $3 name (.1 rv)) (list_push $4 name)
+                (tup (list_push (.0 $5) name) (list_push (.1 $5) (.1 rv)) (list_push (.2 $5) (@rs_op_ty rs (.1 rv))) (list_push (.3 $5) (.1 wt)))
+                (- $6 1))))))))
+; the values that a round starts with, from parameter $4 of its block on, under their names
+fn loop_values((* RegState {S Op}) I Carried I)->(* RegState {S Op}):
+  (let ((v (@keep_type (@rs_emit (.0 $0) "copy" (list Op (@op_bparam (+ $1 $3))) (get_or (.2 $2) $1 1)) (get_or (.3 $2) $1 -1))))
+    (tup (.0 v) (@put_named (.1 $0) (get_or (.0 $2) $1 "_") (.1 v))))
+
+fn is_length(S)->B:(case $0 (("list_len" "bytes_len" "str_len" "map_len") true) (_ false))
+; The end of a loop that starts at 0 or more, so that the way to it can't overflow. A negative one stops it at once, like 0.
+fn loop_limit(RegState Op)->(* RegState Op):
+  (if (== (.0 $1) 2) (tup $0 (if (< (.1 $1) 0) (@op_i64 0) $1))
+    (if (if (== (.0 $1) 6) (@is_length (.1 (.1 (get_or (.8 $0) (.1 $1) (tup 0 (@mk_inst 0 "" (list Op))))))) false) (tup $0 $1)
+      (let ((below (@rs_emit $0 "lt" (list Op $1 (@op_i64 0)) 2)))
+        (@rs_emit (.0 below) "sel" (list Op (.1 below) (@op_i64 0) $1) 3))))
+
+fn lower_loop(RegState [I] Span {S Op} I)->(+ S (* RegState Op)) ~ (if (> $4 0) $4 0):
+  (if (<= $4 0) (err (@diag_raw "E_COMPACT_SYNTAX" "fuel exhausted"))
+    (let ((fa (.2 (.0 $0)))
+          (f1 (- $4 1))
+          (_ (@check_loop_shape fa $1 $2)?)
+          (ac (- (list_len $1) 1))
+          (body (get_or $1 (- ac 1) 0))
+          (turns (@loop_turns (list I body) 0 fa (map_new I B) (+ (list_len fa) 1)))
+          (_ (if (> (map_len turns) 0) (ok (+ S U) ())
+               (err (+ S U) (@syntax_err (@fa_span fa body) "no path through the body of this loop ends in '(next …)', so it would run once at most")))?)
+          (rc (@loop_course $0 (.3 (@fa_get fa (get_or $1 1 0))) $3 f1)?)
+          (co (.1 rc))
+          (over (.0 co)) (from (.1 co)) (step (.3 co)) (elt (.7 co))
+          (taken (list S (.4 co) (.5 co)))
+          (ri (@loop_inits (.0 rc) (if (== ac 4) (.3 (@fa_get fa (get_or $1 2 0))) (list I)) 0 $3 taken (tup (list S) (list Op) (list I) (list I)) f1)?)
+          (kept (.1 ri))
+          (count (list_len (.0 kept)))
+          (counts (| (fold (map_keys turns) false @or_true turns) (!= step 1) (!= (.0 from) 2) (< (.1 from) 0)))
+          (hi (if (| over counts) (tup (.0 ri) (.2 co)) (@loop_limit (.0 ri) (.2 co))))
+          (to (.1 hi))
+          (entry (.11 (.0 hi)))
+          (start (if counts (list Op from (@op_i64 9223372036854775807)) (list Op from)))
+          (own (if counts 2 1))
+          (hb (@rs_alloc_block (.0 hi) (fold (.2 kept) (if counts (list I 3 3) (list I 3)) @push_type)))
+          (r1 (@rs_set_cur (@rs_set_term (.0 hb) entry (@tm_jmp (.1 hb) (@append_ops start (.1 kept) 0))) (.1 hb)))
+          (at (@rs_emit r1 "copy" (list Op (@op_bparam 0)) 3))
+          (left (if counts (@rs_emit (.0 at) "copy" (list Op (@op_bparam 1)) 3) (tup (.0 at) (@op_unit))))
+          (vals (fold (range 0 count) (tup (.0 left) (@put_named $3 (.4 co) (.1 at))) @loop_values kept own))
+          (names (.1 vals))
+          (inv (@rs_emit (.0 vals) (if (> step 0) "ge" "le") (list Op (.1 at) from) 2))
+          (dec (if counts (tup (.0 inv) (.1 left)) (@rs_emit (.0 inv) "sub" (list Op to (.1 at)) 3)))
+          (r2 (@rs_set_loop (.0 dec) (.1 hb) (.1 inv) (.1 dec)))
+          (eb (@rs_alloc_block r2 (if over (list I 1) (list I))))
+          (bb (@rs_alloc_block (.0 eb) (if over (list I elt) (list I))))
+          (r3 (if over (@loop_element (.0 bb) (.6 co) (.1 at) elt (.1 left) (.1 eb) (.1 bb))
+                (@loop_test (.0 bb) (.1 at) to step (.1 left) (.1 eb) (.1 bb))))
+          (re (@lower_expr (@rs_set_cur r3 (.1 eb)) (get_or $1 ac 0) names f1)?)
+          (e_end (.11 (.0 re)))
+          (rty (@rs_op_ty (.0 re) (.1 re)))
+          (wt (@written_type (.0 re) (.1 re) 1000000))
+          (here (tup (.1 hb) (.1 at) (.1 left) step (.0 kept) (.2 kept) rty (.1 wt)))
+          (r4 (@rs_with_te (.0 re) (.0 wt)))
+          (r5 (@rs_set_cur (@rs_with_loops r4 (fold (map_keys turns) (.16 r4) @put_loop here)) (.1 bb)))
+          (el (if over (@loop_item r5 (.6 co) elt) (tup r5 (@op_unit))))
+          (rb (@lower_expr (.0 el) body (@put_named names (.5 co) (.1 el)) f1)?)
+          (b_end (.11 (.0 rb)))
+          (bty (@rs_op_ty (.0 rb) (.1 rb)))
+          (tp (.0 (.0 (.0 rb)))))
+      (if (!= bty rty)
+        (err (@syntax_err (@fa_span fa body)
+          (@cat5 "the body of this loop gives " (@tp_display tp bty 10000000) " and its END gives " (@tp_display tp rty 10000000) ": both have to be of one type")))
+        (let ((ag (@agreed_type (.0 rb) rty (list Op (.1 re) (.1 rb))))
+              (jb (@rs_alloc_block (@rs_with_te (.0 rb) (.0 ag)) (list I rty)))
+              (r6 (@rs_set_term (.0 jb) e_end (@tm_jmp (.1 jb) (list Op (.1 re)))))
+              (r7 (@rs_set_cur (@rs_set_term r6 b_end (@tm_jmp (.1 jb) (list Op (.1 rb)))) (.1 jb))))
+          (ok (@keep_type (@rs_emit r7 "copy" (list Op (@op_bparam 0)) rty) (.1 ag)))))))
+fn push_type([I] I)->[I]:(list_push $0 $1)
+fn put_loop({I LoopAt} I LoopAt)->{I LoopAt}:(map_put $0 $1 $2)
+
+; Goes to block $6 if a loop over numbers has a position left, else to $5. $1 position, $2 end, $3 step, $4 rounds left or unit
+fn loop_test(RegState Op Op I Op I I)->RegState:
+  (let ((in (@rs_emit $0 (if (> $3 0) "lt" "gt") (list Op $1 $2) 2))
+        (go (if (== (.0 $4) 0) in
+              (let ((some_ (@rs_emit (.0 in) "gt" (list Op $4 (@op_i64 0)) 2))) (@rs_emit (.0 some_) "and" (list Op (.1 in) (.1 some_)) 2)))))
+    (@rs_set_term (.0 go) (.11 (.0 go)) (@tm_br (.1 go) $6 (list Op) $5 (list Op))))
+; Hands element $2 of $1 to block $6, or goes to $5 if there is none. $3: the type of an element, $4: rounds left or unit
+fn loop_element(RegState Op Op I Op I I)->RegState:
+  (let ((ro (@tp_opt (.0 (.0 $0)) $3))
+        (r0 (@rs_with_ms $0 (@ms_with_tp (.0 $0) (.0 ro))))
+        (r1 (if (== (.0 $4) 0) r0
+              (let ((some_ (@rs_emit r0 "gt" (list Op $4 (@op_i64 0)) 2))
+                    (gb (@rs_alloc_block (.0 some_) (list I))))
+                (@rs_set_cur (@rs_set_term (.0 gb) (.11 (.0 gb)) (@tm_br (.1 some_) (.1 gb) (list Op) $5 (list Op (@op_unit)))) (.1 gb)))))
+        (it (@rs_emit r1 (if (== (@rs_op_ty r1 $1) 4) "byte_at" "list_get") (list Op $1 $2) (.1 ro))))
+    (@rs_set_term (.0 it) (.11 (.0 it)) (@tm_match (.1 it) (list BrTgt (tup $5 (list Op)) (tup $6 (list Op))))))
+; the element of $1 that the current block gets
+fn loop_item(RegState Op I)->(* RegState Op):
+  (let ((ps (@written_parts $0 $1 1000000))
+        (item (if (== $2 3) -1 (@told_type (.0 ps) (@last_of (.1 ps))))))
+    (@keep_type (@rs_emit (@rs_with_te $0 (.0 ps)) "copy" (list Op (@op_bparam 0)) $2) item))
+
+fn check_turn(RegState LoopAt [I] [I] I Span)->(+ S U):
+  (let ((far (- $4 1)) (names (.4 $1)) (want (list_len names)) (got (- (list_len $2) $4)))
+    (if (!= got want)
+      (err (@syntax_err $5 (@cat7 (if (> far 0) "'next_at' takes the position to go on at and " "'next' takes ")
+        (if (== want 0) "no value, because this loop carries none"
+          (@cat4 (i64_to_str want) (if (== want 1) " value, for '" " values, for '") (@join_strs names 0 "', '" "") "'"))
+        ", got " (i64_to_str got) (if (> far 0) " after the position" "") "" "")))
+      (if (if (> far 0) (!= (get_or $3 0 0) 3) false) (err (@syntax_err (@fa_span (.2 (.0 $0)) (get_or $2 1 0)) "'next_at' takes a position first, which is a number"))
+        (fold (range 0 want) (ok (+ S U) ()) @check_turn_type $0 $1 $2 $3 far))))
+fn check_turn_type((+ S U) I RegState LoopAt [I] [I] I)->(+ S U):
+  (let ((_ $0?) (ty (get_or $5 (+ $1 $6) 1)) (first (get_or (.5 $3) $1 1)) (tp (.0 (.0 $2))))
+    (if (== ty first) (ok ())
+      (err (@syntax_err (@fa_span (.2 (.0 $2)) (get_or $4 (+ (+ $1 $6) 1) 0))
+        (@cat7 "'" (get_or (.4 $3) $1 "") "' starts as " (@tp_display tp first 10000000) ", so the loop can't go on with " (@tp_display tp ty 10000000) "")))))
+
+; (next E …) and (next_at P E …). What stands after it never runs, so that has the type that the loop gives and is dropped (`live_blocks`).
+fn lower_next(RegState [I] Span {S Op} I)->(+ S (* RegState Op)) ~ (if (> $4 0) $4 0):
+  (if (<= $4 0) (err (@diag_raw "E_COMPACT_SYNTAX" "fuel exhausted"))
+    (let ((word (.1 (@fa_sym (.2 (.0 $0)) (get_or $1 0 0)))))
+      (match (map_get (.16 $0) (get_or $1 0 -1))
+        ((_) (err (@syntax_err $2 (@cat3 "'" word "' goes on with a loop, so it can only be the last thing that a path through the body of a 'loop' does"))))
+        ((lp)
+          (let ((first (if (== word "next_at") 2 1))
+                (re (@lower_expr_list $0 $1 1 $3 (list Op) (list I) (- $4 1))?)
+                (_ (@check_turn (.0 re) lp $1 (.2 re) first $2)?)
+                (r1 (if (== first 2) (@go_on_at (.0 re) lp (get_or (.1 re) 0 (@op_unit)) (@append_ops (list Op) (.1 re) 1))
+                      (@go_on (.0 re) lp (.1 re))))
+                (db (@rs_alloc_block r1 (list I))))
+            (ok (@keep_type (@rs_emit (@rs_set_cur (.0 db) (.1 db)) "copy" (list Op (@op_unit)) (.6 lp)) (.7 lp))))))))
+; the next round of loop $1 at $2 with the values $3
+fn next_round(RegState LoopAt Op [Op])->RegState:
+  (let ((left (if (== (.0 (.2 $1)) 0) (tup $0 (list Op $2))
+                (let ((less (@rs_emit $0 "sub" (list Op (.2 $1) (@op_i64 1)) 3))) (tup (.0 less) (list Op $2 (.1 less)))))))
+    (@rs_set_term (.0 left) (.11 (.0 left)) (@tm_jmp (.0 $1) (@append_ops (.1 left) $3 0))))
+; The position was on this side of the end, so a step of 1 fits. A longer one that doesn't stops at the last number, which is past every end.
+fn go_on(RegState LoopAt [Op])->RegState:
+  (let ((step (.3 $1)) (at (.1 $1)))
+    (if (| (== step 1) (== step -1))
+      (let ((p (@rs_emit $0 (if (> step 0) "add" "sub") (list Op at (@op_i64 1)) 3))) (@next_round (.0 p) $1 (.1 p) $2))
+      (let ((edge (if (> step 0) 9223372036854775807 -9223372036854775808))
+            (far (@rs_emit $0 (if (> step 0) "gt" "lt") (list Op at (@op_i64 (- edge step))) 2))
+            (here (.11 (.0 far)))
+            (fb (@rs_alloc_block (.0 far) (list I)))
+            (nb (@rs_alloc_block (.0 fb) (list I)))
+            (r1 (@rs_set_term (.0 nb) here (@tm_br (.1 far) (.1 fb) (list Op) (.1 nb) (list Op))))
+            (r2 (@next_round (@rs_set_cur r1 (.1 fb)) $1 (@op_i64 edge) $2))
+            (p (@rs_emit (@rs_set_cur r2 (.1 nb)) "add" (list Op at (@op_i64 step)) 3)))
+        (@next_round (.0 p) $1 (.1 p) $2))))
+fn go_on_at(RegState LoopAt Op [Op])->RegState:
+  (let ((up (> (.3 $1) 0))
+        (on (@rs_emit $0 (if up "gt" "lt") (list Op $2 (.1 $1)) 2))
+        (here (.11 (.0 on)))
+        (gb (@rs_alloc_block (.0 on) (list I)))
+        (tb (@rs_alloc_block (.0 gb) (list I)))
+        (r1 (@rs_set_term (.0 tb) here (@tm_br (.1 on) (.1 gb) (list Op) (.1 tb) (list Op))))
+        (r2 (@rs_set_term r1 (.1 tb) (@tm_trap (if up "next_at has to go on at a later position" "next_at has to go on at a lower position")))))
+    (@next_round (@rs_set_cur r2 (.1 gb)) $1 $2 $3))
 
 fn lower_let_binds(RegState [I] I Span {S Op} I)->(+ S (* RegState {S Op})) ~ (if (> $5 0) $5 0):
   (if (<= $5 0) (err (@diag_raw "E_COMPACT_SYNTAX" "fuel exhausted"))
@@ -5657,6 +5927,8 @@ fn lower_compound(RegState S [I] Span {S Op} I)->(+ S (* RegState Op)) ~ (if (> 
                 (ty (@rs_op_ty (.0 ra) (.1 ra))))
             (ok (@rs_emit (.0 ra) "copy" (list Op (.1 ra)) ty))))
         ("do" (@lower_expr_seq $0 $2 1 $4 (@op_unit) f1))
+        ("loop" (@lower_loop $0 $2 $3 $4 f1))
+        (("next" "next_at") (@lower_next $0 $2 $3 $4 f1))
         ("let"
           (if (< ac 2)
             (err (@syntax_err $3 "'let' requires '((name expr) ...)' bindings and at least 1 body expression"))

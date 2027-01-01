@@ -1024,13 +1024,22 @@ fn diag_lines_loop([JNode] [I] I S)->S ? (>= $2 0) ~ (ssub (list_len $1) $2):
     ((_) $3)
     ((d) (@diag_lines_loop $0 $1 (+ $2 1) (str_concat $3 (@diag_line $0 d)))))
 
+; what the field `judged` of a report says, as a line
+fn judged_line([JNode] I)->S:
+  (let ((j (@j_obj_field $0 $1 "judged")))
+    (if (< j 0) ""
+      (let ((open (map (@j_kids $0 j "undecided") @open_name $0)))
+        (@cat6 "proven " (i64_to_str (@j_int_or $0 j "proven" 0)) " of " (@count_of (@j_int_or $0 j "functions" 0) "functions; refused ")
+          (@cat4 (i64_to_str (@j_int_or $0 j "refused" 0)) ", waiting for those " (i64_to_str (@j_int_or $0 j "waiting" 0)) ", undecided ")
+          (@cat3 (i64_to_str (list_len open)) (if (== (list_len open) 0) "" (str_concat ": " (@join_strs open 0 ", " ""))) "\n")))))
+fn open_name(I [JNode])->S:(.3 (@j_at $1 $0))
 ; the diagnostics of the report $0 as text, one on each line, and how many functions nobody examined
 fn diag_lines(S)->S:
   (match (@json_parse (str_to_bytes $0))
     ((_) (str_concat $0 "\n"))
     ((p)
       (let ((more (@j_int_or (.0 p) (@j_obj_field (.0 p) (.1 p) "omitted") "unexamined" 0)))
-        (str_concat (@diag_lines_loop (.0 p) (@j_kids (.0 p) (.1 p) "diagnostics") 0 "") (if (== more 0) "" (@omitted_line (@count_of more "unexamined")))))))
+        (@cat3 (@judged_line (.0 p) (.1 p)) (@diag_lines_loop (.0 p) (@j_kids (.0 p) (.1 p) "diagnostics") 0 "") (if (== more 0) "" (@omitted_line (@count_of more "unexamined")))))))
 
 ; the elements of the list in field $2 of $1, or none
 fn j_kids([JNode] I S)->[I]:
@@ -2050,7 +2059,8 @@ fn schema_source(S S B B B B)->CliOut:
 fn unread_note((* [JNode] I))->S:
   (@cat5 (@names_note $0 "unread" "; never read: ") (@names_note $0 "uncalled" "; never called, so not checked: ")
          (@names_note $0 "replaced" "; own function instead of the imported one: ")
-         (@names_note $0 "not_run" "; not run without a permission: ")
+         (str_concat (@names_note $0 "not_run" "; not run without a permission: ")
+                     (@names_note $0 "self_tested" "; only a test or limit of its own result keeps the postcondition of: "))
          (@cat3 (@listed_note (map (@j_kids (.0 $0) (.1 $0) "guarded") @guarded_name (.0 $0)) "; with permission: ")
                 (str_concat (@names_note $0 "tested" "; tested, not proven: ") (@names_note $0 "skipped" "; skipped by verify: ")) "\n"))
 ; the functions that `verify` could only test, by its report $0
@@ -2074,7 +2084,7 @@ fn names_in([S] I [JNode] S)->[S]:(@list_extend_unique $0 (@j_obj_str_list $2 $1
 fn with_own(S [S] [S])->S:(@with_list (@with_list $0 "uncalled" $1) "replaced" $2)
 ; the report $0 of a check with what the report $1 of `verify` or of the strict gate adds to it, and $2, the functions with permission
 fn with_gate(S S S)->S:
-  (@with_names (@with_names (if (== $2 "[]") $0 (@json_obj_set_raw $0 "guarded" $2)) $1 "not_run") $1 "skipped")
+  (@with_names (@with_names (@with_names (if (== $2 "[]") $0 (@json_obj_set_raw $0 "guarded" $2)) $1 "not_run") $1 "skipped") $1 "self_tested")
 fn with_list(S S [S])->S:(if (== (list_len $2) 0) $0 (@json_obj_set_raw $0 $1 (@j_encode_str_arr $2)))
 fn with_names(S S S)->S:
   (let ((names (@extract_json_field_raw $1 $2 "[]"))) (if (== names "[]") $0 (@json_obj_set_raw $0 $2 names)))
@@ -2318,17 +2328,17 @@ fn cmd_assemble_core([S] B B B B)->CliOut eff(fs.read net):
                                                         ((vp) (ok (+ S (* Bytes B S S)) (tup (.0 vp) true (.1 vp) (.2 vp)))))
                                                   (if do_verify
                                                     (match (@verify_module_bf raw_bf 1024 250000 tactics)
-                                                          ((ve) (err (+ S (* Bytes B S S)) ve))
+                                                          ((ve) (err (+ S (* Bytes B S S)) (@only_diagnostics ve)))
                                                           ((vp)
                                                             (match (@json_parse (str_to_bytes (.1 vp)))
-                                                              ((_) (err (+ S (* Bytes B S S)) (.1 vp)))
+                                                              ((_) (err (+ S (* Bytes B S S)) (@only_diagnostics (.1 vp))))
                                                               ((vjp)
                                                                 (if (@j_bool_or (.0 vjp) (.1 vjp) "success" false)
                                                                   (ok (+ S (* Bytes B S S)) (tup (.0 vp) false (.1 vp) "[]"))
-                                                                  (err (+ S (* Bytes B S S)) (.1 vp)))))))
+                                                                  (err (+ S (* Bytes B S S)) (@only_diagnostics (.1 vp))))))))
                                                     (ok (+ S (* Bytes B S S)) (tup raw_bf false "" "[]"))))))
                                           (match ver_res
-                                            ((ve) (@finish_err (@only_diagnostics ve) "E_VERIFY" $1 $2 $3))
+                                            ((ve) (@finish_err ve "E_VERIFY" $1 $2 $3))
                                             ((vok)
                                               (let ((fin_bf (.0 vok))
                                                     (tp (.1 vok))
@@ -2405,6 +2415,28 @@ fn list_in([JNode] I S)->[I]:(let ((f (@j_obj_field $0 $1 $2))) (if (< f 0) (lis
 ; How many functions without a proof are explained if nobody asks for all. A reply shows about 15, and each costs the prover another look.
 fn EXPLAINED()->I:100
 
+; Names the function of a reason if the prover neither proved it nor found what is wrong: a limit ended the search, or it has nothing to say.
+fn add_undecided([S] (* Bytes S I))->[S]:
+  (match (@json_parse (str_to_bytes (.1 $1)))
+    ((_) $0)
+    ((p)
+      (let ((d (@j_obj_field (.0 p) (.1 p) "details")))
+        (case (@j_str_or (.0 p) d "obligation" "")
+          (("" "path budget" "step limit") (list_push $0 (@j_str_or (.0 p) (.1 p) "alias" (@j_str_or (.0 p) (.1 p) "node_id" "?"))))
+          (_ $0)))))
+; From how many functions on a refusal also says how far the proof got. In a small module the diagnostics show that themselves.
+fn SUMMED_UP()->I:20
+; What the gate found in a large module, as a field of its reply: how many functions there are and how many are proven, how many fail on their own, how many
+; would be proven if those were, and the ones that are left open by name. $1: the report of the gate, $3: how many have no proof, $4: how many nobody examined
+fn how_far((* [JNode] I) [(* Bytes S I)] I I)->S:
+  (let ((ar (.0 $0)) (top (.1 $0)) (all (@j_int_or ar top "total_fn_count" 0)) (open (fold $1 (list S) @add_undecided))
+        (good (sadd (@j_int_or ar top "proven_pure_fn_count" 0) (@j_int_or ar top "verified_effectful_fn_count" 0)))
+        (own (list_len $1)))
+    (if (< all (@SUMMED_UP)) ""
+      (@cat6 ",\"judged\":{\"functions\":" (i64_to_str all) ",\"proven\":" (i64_to_str good) ",\"refused\":"
+        (@cat5 (i64_to_str (ssub own (list_len open))) ",\"waiting\":" (i64_to_str (clamp (ssub (ssub $2 own) $3) 0 all))
+          ",\"undecided\":" (str_concat (@j_encode_str_arr open) "}")))))
+
 ; Report $1 of a gate that refused module $0, with a reason for each function that has no proof, or for the first ones if not $2. This only words the
 ; refusal: nothing here can undo it.
 fn explained(Bytes S B)->S:
@@ -2416,9 +2448,10 @@ fn explained(Bytes S B)->S:
             (failed (fold (range 0 (list_len ds)) (list Failed) @add_failed (.0 p) ds refuted)))
         (if (== (list_len failed) 0) (@only_diagnostics $1)
           (let ((why (@why_unproven_bf $0 (map failed @failed_fn) (if $2 0 (@EXPLAINED)))))
-            (@cat4 "{\"success\":false,\"diagnostics\":["
+            (@cat5 "{\"success\":false,\"diagnostics\":["
               (@join_strs (fold ds (fold (.0 why) (list S) @add_reason (.0 p) failed) @add_other_diag (.0 p)) 0 "," "")
-              (if (== (.1 why) 0) "]" (@cat3 "],\"omitted\":{\"unexamined\":" (i64_to_str (.1 why)) ",\"see\":\"--full\"}")) "}"))))))
+              (if (== (.1 why) 0) "]" (@cat3 "],\"omitted\":{\"unexamined\":" (i64_to_str (.1 why)) ",\"see\":\"--full\"}"))
+              (@how_far p (.0 why) (list_len failed) (.1 why)) "}"))))))
 
 ; The permissions of `--guard EFFECT=ID`, as (effect, id of a function that may perform it). A name could mean any function, so it is refused.
 fn guards_loop([S] I [(* S Bytes)])->(+ S [(* S Bytes)]) ? (>= $1 0) ~ (ssub (list_len $0) $1):

@@ -528,7 +528,7 @@ fn pct(I)->I eff(io.out) ? (>= $0 0) ! (<= $ret 100):(do (if (> $0 9) (emit "big
 !bf2 m
 fn pct(I)->I eff(io.out) ? (>= $0 0) ! (<= $ret 100):(do (if (> $0 9) (emit "big") ()) (clamp $0 0 100))
 $ t m.bfc; t n.bfc
-pct#post/b0/%0: error[E_TOTAL_UNPROVEN_EFFECT_FN]: postcondition (<= $ret 100) may fail: $ret is 10..MAX, from the precondition; try: return (clamp $0 0 100)
+pct#post/b0/%0: error[E_TOTAL_UNPROVEN_EFFECT_FN]: postcondition (<= $ret 100) may fail: $ret is 10..MAX, from the precondition; try: return (clamp $0 0 100) if a cut-off value is right
 ok (complete, total-proven): wrote 1 node(s) to x.bf; program 72113bf5fcf0
 === a clock is never read twice for an advice
 --- m.bfc
@@ -548,23 +548,30 @@ took#body/b0/%2: error[E_TOTAL_UNPROVEN_EFFECT_FN]: may overflow: (clock_now) is
 now#body/b0/%1: error[E_TOTAL_UNPROVEN_EFFECT_FN]: precondition (> (clock_now) 0) of @pos may fail: (clock_now) is MIN..MAX, the clock; try: bind the value with let first, then test and pass the name
 next#body/b0/%1: error[E_TOTAL_UNPROVEN_EFFECT_FN]: may overflow: (rand_i64) is MIN..MAX, a random number; try: use sadd instead of +
 ok (complete, total-proven): wrote 4 node(s) to x.bf; program df0561dbd6e2
-=== a result that may break the postcondition is tested before it is returned
---- m.bfc
+=== a result that may break the postcondition is tested before it is returned if it comes from outside
+--- l.bfc
 !bf2 m
 fn even(I)->B:(== (% $0 2) 0)
 fn evens([I])->I ! (<= $ret (list_len $0)):(list_len (filter $0 @even))
 fn tail(S S)->S ! (>= (str_len $ret) (str_len $0)):(str_concat $0 $1)
+--- m.bfc
+!bf2 m
+fn mix(I I)->I:(bxor $0 $1)
+fn mixed([I])->I ! (!= $ret 1000003):(fold $0 0 @mix)
+fn text(S)->S eff(fs.read) ! (!= (str_len $ret) 7):(match (fs_read $0) ((_) "") ((b) (match (bytes_to_str b) ((_) "") ((s) s))))
 --- n.bfc
 !bf2 m
-fn even(I)->B:(== (% $0 2) 0)
-fn evens([I])->I ! (<= $ret (list_len $0)):(let ((n (list_len (filter $0 @even)))) (if (<= n (list_len $0)) n 0))
+fn mix(I I)->I:(bxor $0 $1)
+fn mixed([I])->I ! (!= $ret 1000003):(let ((n (fold $0 0 @mix))) (if (!= n 1000003) n 0))
 fn both(S S)->S:(str_concat $0 $1)
 fn tail(S S)->S ! (>= (str_len $ret) (str_len $0)):(let ((r (@both $0 $1))) (if (>= (str_len r) (str_len $0)) r $0))
-$ t m.bfc; t n.bfc
-evens#post/b0/%1: error[E_TOTAL_UNPROVEN]: postcondition (<= $ret (list_len $0)) may fail: $ret and (list_len $0) are 0..MAX, a length; try: bind the result with let first, test it, and return another value where the postcondition doesn't hold
-tail#post/b0/%2: error[E_TOTAL_UNPROVEN]: postcondition (>= (str_len $ret) (str_len $0)) may fail: (str_len $ret) is MIN..MAX, an untracked length; (str_len $0) is 0..MAX, a length; try: put (str_concat $0 $1) into a function of its own, test what it returns, and return another value where the postcondition doesn't hold
-ok (complete, total-proven): wrote 5 node(s) to x.bf; program b537916a8be1
-=== the guarded integer result is proven while the constant text remains unproven
+$ t l.bfc; t m.bfc; t n.bfc
+ok (complete, total-proven): wrote 4 node(s) to x.bf; program 132a84953bce
+mixed#post: error[E_COUNTEREXAMPLE]: function postcondition evaluated to false
+text#post/b0/%1: error[E_TOTAL_UNPROVEN_EFFECT_FN]: postcondition (!= (str_len $ret) 7) may fail: (str_len $ret) is MIN..MAX, an untracked length; try: bind the result with let first, test it, and return another value where the postcondition doesn't hold
+the module of an earlier build is now x.bf.old
+ok (complete, total-proven): wrote 5 node(s) to x.bf; program 9d834d9e105a; only a test or limit of its own result keeps the postcondition of: tail, mixed
+=== a guarded integer result and a constant text that isn't empty
 --- m.bfc
 !bf2 m
 fn step(I)->I eff(io.out) ! (!= $ret 0):(do (emit "x") (if (== $0 0) 1 $0))
@@ -574,7 +581,7 @@ fn name(I)->S eff(io.out) ! (> (str_len $ret) 0):(do (emit $0) "none")
 fn step(I)->I eff(io.out):(do (emit "x") (if (== $0 0) 1 $0))
 fn name(I)->S eff(io.out):(do (emit $0) "none")
 $ t m.bfc; t n.bfc
-name#post/b0/%1: error[E_TOTAL_UNPROVEN_EFFECT_FN]: postcondition (> (str_len $ret) 0) may fail: (str_len $ret) is 0..MAX, a length; try: keep the postcondition and test the constant text separately while its proof is open
+ok (complete, total-proven): wrote 2 node(s) to x.bf; program ea1601f27c3b
 ok (complete, total-proven): wrote 2 node(s) to x.bf; program 9ecd1707f366
 === the guard must exclude exactly the value forbidden by the result contract
 --- keep.bfc
@@ -611,7 +618,7 @@ fn go([I] I I)->I ? (& (& (>= $1 0) (<= $1 (list_len $0))) (== $2 $1)) ! (== $re
   (if (>= $1 (list_len $0)) $2 (@go $0 (+ $1 1) (sadd $2 1)))
 fn count([I])->I ! (== $ret (list_len $0)):(@go $0 0 0)
 $ t m.bfc; t n.bfc
-count#post/b0/%1: error[E_TOTAL_UNPROVEN]: postcondition (== $ret (list_len $0)) may fail: $ret is MIN..MAX, @st has no postcondition; (list_len $0) is 0..MAX, a length; try: write the fold as recursion (~) with this postcondition, or return another value where the postcondition doesn't hold
+count#post/b0/%1: error[E_TOTAL_UNPROVEN]: postcondition (== $ret (list_len $0)) may fail: $ret is MIN..MAX, @st has no postcondition; (list_len $0) is 0..2^62-1, a length; try: write the fold as recursion (~) with this postcondition
 ok (complete, total-proven): wrote 2 node(s) to x.bf; program 51002be7a5bb
 === a direct guard and a named guard both establish the required divisor
 --- m.bfc
@@ -665,9 +672,9 @@ fn f1(I)->I:(% $0 2)
 fn f14(I)->I:(/ 1 (+ 1 (- (@f1 0) (@f1 1))))
 $ t result.bfc; t safety.bfc; t unsafe.bfc
 ok (complete, total-proven): wrote 1 node(s) to x.bf; program 811a221fe1bd; never read: fixed.$0
-f14#body/b0/%2: error[E_TOTAL_UNPROVEN]: may overflow: (@f1 0) and (@f1 1) are MIN..MAX, @f1 has no postcondition; try: (ssub (@f1 0) (@f1 1))
-the module of an earlier build is now x.bf.old
+ok (complete, total-proven): wrote 2 node(s) to x.bf; program f72e320c927d; never read: f1.$0, f14.$0
 f14#body/b0/%4: error[E_COUNTEREXAMPLE]: integer division by zero in 'div'
+the module of an earlier build is now x.bf.old
 [1]
 === different divisors must stay distinct and region-local registers cannot stand for inputs
 --- wrong.bfc
@@ -678,9 +685,15 @@ fn f(I)->I:(if (>= (% $0 7) 0) (@g (% $0 5)) 0)
 !bf2 m
 fn g(I)->I ? (>= $0 0):$0
 fn f(I)->I ? (>= $0 0):(let ((n (+ 0 $0))) (if (>= (% n 7) 0) (@g (% n 7)) 0))
-$ t wrong.bfc; t local.bfc
+--- other.bfc
+!bf2 m
+fn g(I)->I ? (>= $0 0):$0
+fn f(I)->I:(let ((n (+ 0 $0))) (if (>= (% n 7) 0) (@g (% n 5)) 0))
+$ t wrong.bfc; t local.bfc; t other.bfc
 g#pre: error[E_COUNTEREXAMPLE]: f breaks the precondition of @g
-f#body/b1/%4: error[E_TOTAL_UNPROVEN]: precondition (>= (% (+ 0 $0) 7) 0) of @g may fail: (% (+ 0 $0) 7) is MIN..MAX, an untracked remainder; try: bind (% (+ 0 $0) 7) with let first, then test and pass the name
+ok (complete, total-proven): wrote 2 node(s) to x.bf; program 208536edbd42
+g#pre: error[E_COUNTEREXAMPLE]: f breaks the precondition of @g
+the module of an earlier build is now x.bf.old
 [1]
 === a text that the prover only knows again as the result of a call
 --- m.bfc
@@ -693,9 +706,9 @@ fn g(S)->I eff(io.out) ? (> (str_len $0) 3):(do (emit $0) (str_len $0))
 fn both(S S)->S:(str_concat $0 $1)
 fn f(S S)->I eff(io.out):(let ((x (@both $0 $1))) (if (> (str_len x) 3) (@g x) 0))
 $ t m.bfc; t n.bfc
-f#body/b1/%3: error[E_TOTAL_UNPROVEN_EFFECT_FN]: precondition (> (str_len (str_concat $0 $1)) 3) of @g may fail: (str_len (str_concat $0 $1)) is MIN..MAX, an untracked length; try: put (str_concat $0 $1) into a function of its own, then test and pass its result
+ok (complete, total-proven): wrote 2 node(s) to x.bf; program fee544873561
 ok (complete, total-proven): wrote 3 node(s) to x.bf; program 3c7e8580ee69
-=== a comparison of lists belongs into a function without a contract
+=== a comparison of lists in a function with a contract
 --- m.bfc
 !bf2 m
 fn f([I] [I])->I ! (>= $ret 0):(if (== $0 $1) 0 1)
@@ -704,7 +717,7 @@ fn f([I] [I])->I ! (>= $ret 0):(if (== $0 $1) 0 1)
 fn same([I] [I])->B:(== $0 $1)
 fn f([I] [I])->I ! (>= $ret 0):(if (@same $0 $1) 0 1)
 $ t m.bfc; t n.bfc
-f#body/b0/%0: error[E_TOTAL_UNPROVEN]: the prover does not cover == here; try: isolate this operation in a helper and keep the original contract
+ok (complete, total-proven): wrote 1 node(s) to x.bf; program d6af51d0f400
 ok (complete, total-proven): wrote 2 node(s) to x.bf; program 1797e0ff6ba4
 === a value without a name is called by its origin
 --- m.bfc
@@ -735,7 +748,7 @@ fn find([I] I I I)->I ? (& (>= $1 0) (<= $2 (list_len $0))) ~ (ssub $2 $1):
     (let ((m (+ $1 (/ (- $2 $1) 2))))
       (if (< (get_or $0 m 0) $3) (@find $0 (+ m 1) $2 $3) (@find $0 $1 m $3))))
 $ t m.bfc; t n.bfc
-find: error[E_TOTAL_UNPROVEN]: more paths through its branches and calls than the prover follows; try: proven with (- $2 $1), (/ (ssub $2 $1) 2), (+ $1 (sdiv_or (ssub $2 $1) 2 0)), (+ (sadd $1 (sdiv_or (ssub $2 $1) 2 0)) 1) instead of ssub, sdiv_or, sadd in the body, not in the measure
+ok (complete, total-proven): wrote 1 node(s) to x.bf; program 959bc2b0d917
 ok (complete, total-proven): wrote 1 node(s) to x.bf; program b04565da55d1
 === a fault is answered by cli_crash wherever it happens, also in a function that calls nothing
 --- cli.bfc
@@ -984,9 +997,9 @@ fn cap(I I)->I ? (>= $0 0) ! (>= $ret 0):(clamp (sadd $0 $1) 0 100)
 fn total(I [I])->I eff(io.out) ? (<= $0 10):(do (emit $0) (if (>= $0 0) (fold $1 $0 @cap) $0))
 fn all(O<I> [I])->I eff(io.out):(match $0 ((_) 0) ((v) (do (emit v) (let ((h (/ v 2))) (if (>= h 0) (fold $1 h @cap) h)))))
 $ t m.bfc; t n.bfc
-all#body/b2/%4: error[E_TOTAL_UNPROVEN_EFFECT_FN]: precondition (>= $1 0) of this fold may fail: here the start value is -4611686018427387904..4611686018427387903, a quotient; try: bind the start value with let first, then test and pass the name, and take the start value otherwise
+all#body/b2/%4: error[E_TOTAL_UNPROVEN_EFFECT_FN]: precondition (>= $1 0) of this fold may fail: here the start value is -2^62..2^62-1, a quotient; try: bind the start value with let first, then test and pass the name, and take the start value otherwise
 total#body/b0/%1: error[E_TOTAL_UNPROVEN_EFFECT_FN]: precondition (>= $0 0) of this fold may fail: $0 is MIN..10, from the precondition; try: run this fold only if that condition holds, and take its start value otherwise
-ok (complete, total-proven): wrote 4 node(s) to x.bf; program 4e3df5424915
+ok (complete, total-proven): wrote 4 node(s) to x.bf; program 4e3df5424915; only a test or limit of its own result keeps the postcondition of: cap
 === an advice writes a call that the compiler made in the form of the source
 --- m.bfc
 !bf2 m
@@ -997,11 +1010,11 @@ fn fits(I I)->B:(< $0 $1)
 fn a([I])->I eff(io.out):(do (emit 1) (+ (fold $0 0 @plus) 1))
 fn b([I] I)->I eff(io.out):(do (emit 1) (+ (fold $0 5 @scaled $1) 1))
 fn c([I])->I eff(io.out):(do (emit 1) (+ (foldi $0 0 @scaled) 1))
-fn d([I])->I eff(io.out):(do (emit 1) (+ (list_len (map $0 @twice)) 1))
-fn e([I] I)->I eff(io.out):(do (emit 1) (+ (list_len (filter $0 @fits $1)) 1))
-fn f(I)->I eff(io.out):(do (emit 1) (+ (list_len (range 0 $0)) 1))
-fn g(I)->I eff(io.out):(do (emit 1) (+ (list_len (tabulate $0 @twice)) 1))
-fn h(I)->I eff(io.out):(do (emit 1) (+ (str_len (i64_to_str $0)) 1))
+fn d([I])->I eff(io.out):(do (emit 1) (+ (list_len (map $0 @twice)) 4611686018427387905))
+fn e([I] I)->I eff(io.out):(do (emit 1) (+ (list_len (filter $0 @fits $1)) 4611686018427387905))
+fn f(I)->I eff(io.out):(do (emit 1) (+ (list_len (range 0 $0)) 4611686018427387905))
+fn g(I)->I eff(io.out):(do (emit 1) (+ (list_len (tabulate $0 @twice)) 4611686018427387905))
+fn h(I)->I eff(io.out):(do (emit 1) (+ (str_len (i64_to_str $0)) 4611686018427387905))
 fn i(I I)->I eff(io.out):(do (emit 1) (+ (mul_shr $0 $1 12) 1))
 fn j(I I)->I eff(io.out):(do (emit 1) (+ (bi_cmp (bi $0) (bi $1)) 9223372036854775807))
 --- n.bfc
@@ -1013,38 +1026,39 @@ fn fits(I I)->B:(< $0 $1)
 fn a([I])->I eff(io.out):(do (emit 1) (sadd (fold $0 0 @plus) 1))
 fn b([I] I)->I eff(io.out):(do (emit 1) (sadd (fold $0 5 @scaled $1) 1))
 fn c([I])->I eff(io.out):(do (emit 1) (sadd (foldi $0 0 @scaled) 1))
-fn d([I])->I eff(io.out):(do (emit 1) (sadd (list_len (map $0 @twice)) 1))
-fn e([I] I)->I eff(io.out):(do (emit 1) (sadd (list_len (filter $0 @fits $1)) 1))
-fn f(I)->I eff(io.out):(do (emit 1) (sadd (list_len (range 0 $0)) 1))
-fn g(I)->I eff(io.out):(do (emit 1) (sadd (list_len (tabulate $0 @twice)) 1))
-fn h(I)->I eff(io.out):(do (emit 1) (sadd (str_len (i64_to_str $0)) 1))
+fn d([I])->I eff(io.out):(do (emit 1) (sadd (list_len (map $0 @twice)) 4611686018427387905))
+fn e([I] I)->I eff(io.out):(do (emit 1) (sadd (list_len (filter $0 @fits $1)) 4611686018427387905))
+fn f(I)->I eff(io.out):(do (emit 1) (sadd (list_len (range 0 $0)) 4611686018427387905))
+fn g(I)->I eff(io.out):(do (emit 1) (sadd (list_len (tabulate $0 @twice)) 4611686018427387905))
+fn h(I)->I eff(io.out):(do (emit 1) (sadd (str_len (i64_to_str $0)) 4611686018427387905))
 fn i(I I)->I eff(io.out):(do (emit 1) (sadd (mul_shr $0 $1 12) 1))
 fn j(I I)->I eff(io.out):(do (emit 1) (sadd (bi_cmp (bi $0) (bi $1)) 9223372036854775807))
 $ t m.bfc; t n.bfc
+proven 48 of 58 functions; refused 10, waiting for those 0, undecided 0
 a#body/b0/%2: error[E_TOTAL_UNPROVEN_EFFECT_FN]: may overflow: (fold $0 0 @plus) is MIN..MAX, @plus has no postcondition; try: (sadd (fold $0 0 @plus) 1)
-d#body/b0/%3: error[E_TOTAL_UNPROVEN_EFFECT_FN]: may overflow: (list_len (map $0 @twice)) is 0..MAX, a length; try: (sadd (list_len (map $0 @twice)) 1)
-g#body/b0/%3: error[E_TOTAL_UNPROVEN_EFFECT_FN]: may overflow: (list_len (tabulate $0 @twice)) is 0..MAX, a length; try: (sadd (list_len (tabulate $0 @twice)) 1)
+f#body/b0/%3: error[E_TOTAL_UNPROVEN_EFFECT_FN]: may overflow: (list_len (range 0 $0)) is 0..2^62-1, a length; try: (sadd (list_len (range 0 $0)) 4611686018427387905)
+e#body/b0/%3: error[E_TOTAL_UNPROVEN_EFFECT_FN]: may overflow: (list_len (filter $0 @fits $1)) is 0..2^62-1, a length; try: (sadd (list_len (filter $0 @fits $1)) 4611686018427387905)
+g#body/b0/%3: error[E_TOTAL_UNPROVEN_EFFECT_FN]: may overflow: (list_len (tabulate $0 @twice)) is 0..2^62-1, a length; try: (sadd (list_len (tabulate $0 @twice)) 4611686018427387905)
 b#body/b0/%2: error[E_TOTAL_UNPROVEN_EFFECT_FN]: may overflow: (fold $0 5 @scaled $1) is MIN..MAX, @scaled has no postcondition; try: (sadd (fold $0 5 @scaled $1) 1)
-f#body/b0/%3: error[E_TOTAL_UNPROVEN_EFFECT_FN]: may overflow: (list_len (range 0 $0)) is 0..MAX, a length; try: (sadd (list_len (range 0 $0)) 1)
-e#body/b0/%3: error[E_TOTAL_UNPROVEN_EFFECT_FN]: may overflow: (list_len (filter $0 @fits $1)) is 0..MAX, a length; try: (sadd (list_len (filter $0 @fits $1)) 1)
-h#body/b0/%3: error[E_TOTAL_UNPROVEN_EFFECT_FN]: may overflow: (str_len (i64_to_str $0)) is 0..MAX, a length; try: (sadd (str_len (i64_to_str $0)) 1)
+h#body/b0/%3: error[E_TOTAL_UNPROVEN_EFFECT_FN]: may overflow: (str_len (i64_to_str $0)) is 0..2^62-1, a length; try: (sadd (str_len (i64_to_str $0)) 4611686018427387905)
 i#body/b0/%2: error[E_TOTAL_UNPROVEN_EFFECT_FN]: may overflow: (mul_shr $0 $1 12) is 1..MAX; try: (sadd (mul_shr $0 $1 12) 1)
 c#body/b0/%2: error[E_TOTAL_UNPROVEN_EFFECT_FN]: may overflow: (foldi $0 0 @scaled) is MIN..MAX, @scaled has no postcondition; try: (sadd (foldi $0 0 @scaled) 1)
+d#body/b0/%3: error[E_TOTAL_UNPROVEN_EFFECT_FN]: may overflow: (list_len (map $0 @twice)) is 0..2^62-1, a length; try: (sadd (list_len (map $0 @twice)) 4611686018427387905)
 j#body/b0/%4: error[E_TOTAL_UNPROVEN_EFFECT_FN]: may overflow: (bi_cmp (bi $0) (bi $1)) is MIN..MAX; try: (sadd (bi_cmp (bi $0) (bi $1)) 9223372036854775807)
-ok (complete, total-proven): wrote 58 node(s) to x.bf; program 0ec74848105b
+ok (complete, total-proven): wrote 58 node(s) to x.bf; program c9c3c68e4be4
 === an advice keeps the total division that the author wrote
 --- m.bfc
 !bf2 m
-fn f(I I)->I eff(io.out):(do (emit $0) (+ (sdiv_or $0 7 0) (smod_or $1 7 0)))
+fn f(I I)->I eff(io.out):(do (emit $0) (+ (sdiv_or $0 1 0) (smod_or $1 7 0)))
 fn g(I I)->I eff(io.out) ! (>= $ret 0):(do (emit $0) (- (sdiv_or $0 $1 0) (sdiv_or $1 -3 1)))
 --- n.bfc
 !bf2 m
-fn f(I I)->I eff(io.out):(do (emit $0) (sadd (sdiv_or $0 7 0) (smod_or $1 7 0)))
+fn f(I I)->I eff(io.out):(do (emit $0) (sadd (sdiv_or $0 1 0) (smod_or $1 7 0)))
 fn g(I I)->I eff(io.out) ! (>= $ret 0):(do (emit $0) (clamp (ssub (sdiv_or $0 $1 0) (sdiv_or $1 -3 1)) 0 9223372036854775807))
 $ t m.bfc; t n.bfc
-f#body/b18/%16: error[E_TOTAL_UNPROVEN_EFFECT_FN]: may overflow: (sdiv_or $0 7 0) is -1317624576693539401..1317624576693539401; (smod_or $1 7 0) is MIN..MAX; try: (sadd (sdiv_or $0 7 0) (smod_or $1 7 0))
+f#body/b18/%16: error[E_TOTAL_UNPROVEN_EFFECT_FN]: may overflow: (sdiv_or $0 1 0) and (smod_or $1 7 0) are MIN..MAX; try: (sadd (sdiv_or $0 1 0) (smod_or $1 7 0))
 g#body/b18/%17: error[E_TOTAL_UNPROVEN_EFFECT_FN]: may overflow: (sdiv_or $0 $1 0) is 0; (sdiv_or $1 -3 1) is MIN..MAX; try: (ssub (sdiv_or $0 $1 0) (sdiv_or $1 -3 1))
-ok (complete, total-proven): wrote 2 node(s) to x.bf; program 64244c29a2c3
+ok (complete, total-proven): wrote 2 node(s) to x.bf; program 02417efb37ab
 === an advice can be written in both forms of the source
 --- m.bfp
 !bf2p m
@@ -1147,7 +1161,7 @@ fn next(I)->I eff(io.out) ? (< $0 9223372036854775807) ! (> $ret $0):(do (emit $
 fn slot(I I)->I eff(io.out) ? (> $1 0) ! (& (>= $ret 0) (< $ret $1)):(do (emit $0) (clamp $0 0 (ssub $1 1)))
 $ t m.bfc; t n.bfc
 next#post/b0/%0: error[E_TOTAL_UNPROVEN_EFFECT_FN]: postcondition (> $ret $0) may fail: $ret is MAX, from (sadd $0 1); $0 is MAX, no precondition; try: check whether every allowed input admits a result that meets the postcondition
-slot#post/b0/%0: error[E_TOTAL_UNPROVEN_EFFECT_FN]: postcondition (>= $ret 0) may fail: $ret is MIN..-1, from (clamp $0 0 (ssub $1 1)); try: return (clamp (clamp $0 0 (ssub $1 1)) 0 9223372036854775807)
+slot#post/b0/%0: error[E_TOTAL_UNPROVEN_EFFECT_FN]: postcondition (>= $ret 0) may fail: $ret is MIN..-1, from (clamp $0 0 (ssub $1 1)); try: return (clamp (clamp $0 0 (ssub $1 1)) 0 9223372036854775807) if a cut-off value is right
 ok (complete, total-proven): wrote 2 node(s) to x.bf; program 5b6a5f233bff
 === where such a value is there for every input, the result only has to be tested
 --- m.bfc

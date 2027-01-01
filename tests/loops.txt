@@ -1,0 +1,151 @@
+Loops: what the front end refuses, what the prover says, and native programs beside the interpreter (make silent-check; tests/transcript.bfc runs them).
+
+=== a loop that can't be meant that way
+--- no_end.bfc
+!bf2 m
+fn f(I)->I:(loop (i 0 $0) ((n 0)) (next (sadd n i)))
+--- no_next.bfc
+!bf2 m
+fn f(I)->I:(loop (i 0 $0) ((n 0)) (sadd n i) n)
+--- not_last.bfc
+!bf2 m
+fn f(I)->I:(loop (i 0 $0) ((n 0)) (if (> i 5) (next n) (+ 1 (next n))) n)
+--- outside.bfc
+!bf2 m
+fn f(I)->I:(next $0)
+--- in_fold.bfc
+!bf2 m
+fn g(I I)->I:(sadd $0 $1)
+fn f([I])->I:(loop (x $0) ((n 0)) (fold $0 (next n) @g) n)
+--- too_few.bfc
+!bf2 m
+fn f(I)->I:(loop (i 0 $0) ((n 0) (m 0)) (next n) n)
+--- too_many.bfc
+!bf2 m
+fn f(I)->I:(loop (i 0 $0) (next i) 0)
+--- other_type.bfc
+!bf2 m
+fn f(I)->I:(loop (i 0 $0) ((n 0)) (next true) n)
+--- two_types.bfc
+!bf2 m
+fn f(I)->I:(loop (i 0 $0) ((n 0)) (if (> i 3) true (next n)) n)
+--- over.bfc
+!bf2 m
+fn f(B)->I:(loop (i $0) ((n 0)) (next n) n)
+--- no_to.bfc
+!bf2 m
+fn f(I)->I:(loop (i $0) ((n 0)) (next n) n)
+--- step.bfc
+!bf2 m
+fn f(I)->I:(loop (i 0 $0 0) ((n 0)) (next n) n)
+--- twice.bfc
+!bf2 m
+fn f(I)->I:(loop (i 0 $0) ((i 0)) (next i) i)
+--- effect.bfc
+!bf2 m
+fn f(I)->U:(loop (i 0 $0) (do (emit i) (next)) ())
+--- parts.bfp
+!bf2p m
+!fn f([I])->I
+  ret (loop (x $0) (next))
+$ for f in no_end no_next not_last outside in_fold too_few too_many other_type two_types over no_to step twice effect; do a $f.bfc; done; a parts.bfp; test ! -e x.bf
+error[E_COMPACT_SYNTAX]: line 2, col 12: this loop has no END, its value when no position is left: '(loop (i FROM TO) ((a INIT) …) BODY END)' or '(loop (x XS) ((a INIT) …) BODY END)', where the list of values it carries may be left out
+error[E_COMPACT_SYNTAX]: line 2, col 35: no path through the body of this loop ends in '(next …)', so it would run once at most
+error[E_COMPACT_SYNTAX]: line 2, col 61: 'next' goes on with a loop, so it can only be the last thing that a path through the body of a 'loop' does
+error[E_COMPACT_SYNTAX]: line 2, col 12: 'next' goes on with a loop, so it can only be the last thing that a path through the body of a 'loop' does
+error[E_COMPACT_SYNTAX]: line 3, col 35: no path through the body of this loop ends in '(next …)', so it would run once at most
+error[E_COMPACT_SYNTAX]: line 2, col 41: 'next' takes 2 values, for 'n', 'm', got 1
+error[E_COMPACT_SYNTAX]: line 2, col 27: 'next' takes no value, because this loop carries none, got 1
+error[E_COMPACT_SYNTAX]: line 2, col 41: 'n' starts as i64, so the loop can't go on with bool
+error[E_COMPACT_SYNTAX]: line 2, col 35: the body of this loop gives bool and its END gives i64: both have to be of one type
+error[E_COMPACT_SYNTAX]: line 2, col 21: a loop runs over numbers, a list or bytes, not over bool
+error[E_COMPACT_SYNTAX]: line 2, col 21: a loop over numbers needs its end: '(i FROM TO)' runs while i < TO
+error[E_COMPACT_SYNTAX]: line 2, col 26: the step of a loop is a constant other than 0, such as 2 or -1
+error[E_COMPACT_SYNTAX]: line 2, col 29: this loop has two names 'i'
+f#body: error[E_EFFECT]: body uses undeclared effect(s): io.out
+error[E_COMPACT_SYNTAX]: line 3: a loop ends with two parts: BODY and END, its value when no position is left
+=== the words stay free for names
+--- m.bfc
+!bf2 m
+fn next(I)->I:(sadd $0 1)
+fn loop(I)->I:(let ((next (@next $0)) (loop 2) (next_at 3)) (+ (band next 7) (+ loop next_at)))
+test t:(assert (== (@loop 3) 9))
+$ a m.bfc && "$B" run x.bf
+ok (complete): wrote 3 node(s) to x.bf; program 5d7bc4592dc4
+PASS t (18 steps)
+1/1 test(s) passed
+=== the prover's reasons: the measure and the invariant here are true, but out of its reach
+--- carried.bfc
+!bf2 m
+fn f([I])->I ! (!= $ret 1000003):(loop (x $0) ((n 0)) (next (sadd n 1)) n)
+--- measure.bfc
+!bf2 m
+fn f(I)->I:(cfg (b0 () (jmp (b1 $0))) (b1 (I) loop dec=%0 (%0 copy ^0) (%2 gt %0 0) (br %2 (b2) (b3))) (b2 () (%1 neg %0) (%4 band %0 %1) (%3 bxor %0 %4) (jmp (b1 %3))) (b3 () (ret %0)))
+--- invariant.bfc
+!bf2 m
+fn f(I)->I ? (> $0 0):(cfg (b0 () (jmp (b1 $0))) (b1 (I) loop inv=%1 dec=%0 (%0 copy ^0) (%4 wmul %0 %0) (%1 ne %4 3) (%2 gt %0 0) (br %2 (b2) (b3))) (b2 () (%3 sub %0 1) (jmp (b1 %3))) (b3 () (ret %0)))
+--- back.bfc
+!bf2 m
+fn f([I])->I:(loop (x $0 i) ((n 0)) (if (== x 5) (next_at n n) (next (bxor n x))) n)
+$ for f in carried measure invariant back; do t $f.bfc; done; test ! -e x.bf
+f#post/b0/%0: error[E_TOTAL_UNPROVEN]: postcondition (!= $ret 1000003) may fail: $ret is MIN..MAX, from several branches; try: check the computation: returning another value where the postcondition doesn't hold proves only that test
+f#body/b1/%0: error[E_TOTAL_UNPROVEN]: the measure of this loop may not be smaller in the next round, or may be negative; try: write it as (loop (i FROM TO) … BODY END), which needs neither
+f#body/b1/%2: error[E_TOTAL_UNPROVEN]: the invariant of this loop may not hold in the next round; try: write it as (loop (i FROM TO) … BODY END), which needs neither
+f#body/b8: error[E_COUNTEREXAMPLE]: executed explicit trap: next_at has to go on at a later position
+=== native like the interpreter
+--- m.bfc
+!bf2 m
+type FW = (* S Bytes)
+fn burn(I)->I:(loop (i 0 $0) ((t (tup 0 "a"))) (next (tup (w+ (.0 t) (str_len (.1 t))) (i64_to_str i))) (.0 t))
+fn build(I)->[I]:(loop (i 0 $0) ((xs (list I))) (next (list_push xs i)) xs)
+fn sum([I])->I:(loop (x $0) ((s 0)) (next (w+ s x)) s)
+fn both(I)->I:(loop (i 0 $0) ((s 0)) (next (w+ s (@sum (@build 20)))) s)
+fn plain(Bytes)->I:(loop (c $0 i) ((n 0)) (if (== c 92) (next_at (sadd i 2) n) (next (w+ n c))) n)
+fn grid(I I)->I:(loop (i 0 $0) ((n 0)) (loop (j $1 0 -2) ((m n)) (if (> m 9000) m (next (w+ m (w* i j)))) (next m)) n)
+fn by3(I I)->I:(loop (i $0 $1 3) ((n 0)) (next (sadd n 1)) n)
+fn down(I I)->I:(loop (i $0 $1 -5) ((n 0)) (next (sadd n 1)) n)
+fn first([S] S)->(+ U I):(loop (s $0 i) (if (== s $1) (some O<I> i) (next)) (none O<I>))
+fn early([I])->(+ S I):(loop (x $0) ((n 0)) (let ((v (if (< x 0) (err (+ S I) "negative") (ok (+ S I) x))) (y v?)) (next (sadd n y))) (ok n))
+fn say(I)->U eff(io.out):(loop (i 0 $0) (do (emit i) (if (== i 2) (do (emit "stop") ()) (next))) (emit "end"))
+fn all()->U eff(io.out):
+  (do (emit (@burn 2000)) (emit (@sum (@build 1000))) (emit (@both 30)) (emit (@plain (str_to_bytes "ab\\c\\\\d\\"))) (emit (@grid 30 101))
+      (emit (@by3 0 10)) (emit (@by3 -9223372036854775808 -9223372036854775801)) (emit (@by3 9223372036854775800 9223372036854775807)) (emit (@by3 9223372036854775807 -9223372036854775808))
+      (emit (@down 10 0)) (emit (@down -9223372036854775801 -9223372036854775808)) (emit (@first (list S "a" "b") "b")) (emit (@first (list S) "b"))
+      (emit (@early (list I 1 2))) (emit (@early (list I 1 -2 3))) (@say 2) (@say 9))
+test t eff(io.out):(@all)
+fn cli_main([S])->(* I [FW] Bytes Bytes) eff(io.out):(do (@all) (tup 0 (list FW) b"" b""))
+$ a m.bfc | cut -d' ' -f1; "$B" run x.bf --allow-io --max-steps 9000000 | grep -v '^PASS\|test(s) passed$' >i; "$N" --allow io.out x.bf "$R" n && chmod +x n && ./n >o; cmp i o && tr '\n' ' ' <o; "$B" compact x.bf >again.bfc && "$B" assemble again.bfc again.bf | cut -d' ' -f1 && cmp x.bf again.bf
+ok
+6887 499500 5700 295 9258 4 3 3 0 2 2 {"tag":1,"val":1} {"tag":0,"val":null} {"tag":1,"val":3} {"tag":0,"val":"negative"} 0 1 end 0 1 2 stop ok
+=== three million rounds that each make a text and a pair, in 64 MB
+--- m.bfc
+!bf2 m
+type FW = (* S Bytes)
+fn burn(I)->I:(loop (i 0 $0) ((t (tup 0 "a"))) (next (tup (w+ (.0 t) (str_len (.1 t))) (i64_to_str i))) (.0 t))
+fn cli_main([S])->(* I [FW] Bytes Bytes) eff(io.out):(do (emit (@burn 3000000)) (tup 0 (list FW) b"" b""))
+$ a m.bfc | cut -d' ' -f1; "$N" --allow io.out x.bf "$R" n && chmod +x n && BAIFAI_MAX_MEMORY=64 ./n
+ok
+19888884
+=== a program in prefix form
+--- m.bfp
+!bf2p m
+!rec Item(id:I price:I)
+!fn index_of([I] I)->I
+  ret (loop (x $0 i) (if == x $1 i (next)) -1)
+!fn number(Bytes)->(+ S I)
+  ret (loop (c $0) ((n 0)) (if & >= c 48 <= c 57 (next sadd smul n 10 - c 48) (err "no")) (ok n))
+!fn dear([Item] I)->I
+  %most = sadd $1 1
+  ret (loop (%it $0) ((n 0)) (next sadd n (b2i >= %it.price %most)) n)
+!fn down(I)->I
+  ret (loop (i $0 0 -2) ((n 0)) (next sadd n i) n)
+!test all
+  req == (@index_of (list I 4 5) 5) 1
+  req == (@index_of (list I 4 5) 6) -1
+  req == (@number (str_to_bytes "42")) (ok (+ S I) 42)
+  req == (@dear (list Item (mk Item 1 5) (mk Item 2 9)) 6) 1
+  req == (@down 5) 9
+$ t m.bfp && "$B" run x.bf
+ok (complete, total-proven): wrote 12 node(s) to x.bf; program 45ff6e44b4fd
+PASS all (303 steps)
+1/1 test(s) passed

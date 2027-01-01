@@ -1,0 +1,17 @@
+# A refusal says how far the proof got
+
+| Iteration | Evidence | Recommendation and test | Status |
+|---|---|---|---|
+| A refusal says how far the proof got | A strict build of a module with a thousand functions ended with a list of diagnostics, and after an hour without any reply on one of them. Nothing said how many functions were proven, which only waited for others, and which the prover had given up on. | Judge each function on its own within a limit and count: proven, refused with a reason, waiting for a refused one, undecided by name. Test with a module of 103 functions in [the replies](../../tests/replies.bfc), and with one that used to end without a reply. | Implemented as `judged` for modules of 20 functions or more. Unsigned. |
+
+## Implementation and boundary
+
+The work for one function now has a limit that doesn't depend on the time of day or on the machine, so the same module gives the same answer everywhere. A function
+that reaches it is `undecided`. That is no verdict against it, and the build is refused all the same.
+
+`waiting` counts functions that fail only because of one that they call. Without `--full` the gate explains the first 100 functions without a proof, and `omitted.unexamined`
+counts the rest, so `refused` is then a lower bound.
+
+## Open
+
+- Name the functions that nobody examined, so that the next call can ask for exactly those.

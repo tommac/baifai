@@ -34,7 +34,9 @@ type DbmExit = (* Dbm Opd I)
 type Keep = (* I [I])
 type AdtNode = (* I Opd I [I])
 type KnownCall = (* Bytes [I] I)
-type Contracts = (* B [Opd] (* B Bytes Opd) [KnownCall] [(* I Bytes I)] Bytes S)
+type Event = (* B Opd B I)
+type Laws = (* I {[I] Opd} {I Opd} {I (* I [I])} {[I] I} {I I} [(* Bytes I)] {I (* I [Opd] I)} {I {Opd Opd}} {I [Event]})
+type Contracts = (* B [Opd] (* B Bytes Opd) [KnownCall] [(* I Bytes I)] Bytes S Laws)
 type AdtBuilder = (* [TypeEnt] {TypeEnt I} [AdtNode] [Blk] I [I] I [(* Opd I)] B B B I Contracts)
 
 ; An instruction of the module: function, region (0 dec, 1 pre, 2 post, 3 body), block, register. The register -1 is the end of the block.
@@ -418,7 +420,11 @@ fn why_limit_text(I)->S:
     (if (== up 0) "MIN"
       (if (== down 0) "MAX"
         (if (& (> up 0) (< up 1000)) (str_concat "MIN+" (i64_to_str up))
-          (if (& (> down 0) (< down 1000)) (str_concat "MAX-" (i64_to_str down)) (i64_to_str $0))))))
+          (if (& (> down 0) (< down 1000)) (str_concat "MAX-" (i64_to_str down))
+            ; what lengths add up to
+            (let ((over (w- $0 4611686018427387904)))
+              (if (& (> over -1000) (< over 1000)) (@cat3 "2^62" (if (> over 0) "+" "") (if (== over 0) "" (i64_to_str over)))
+                (if (== $0 -4611686018427387904) "-2^62" (i64_to_str $0)))))))))
 
 fn why_range_text(I128 I128)->S:
   (let ((lo (@why_limit_text (@i128_clamp_i64 $0))) (hi (@why_limit_text (@i128_clamp_i64 $1))))
@@ -762,7 +768,7 @@ fn why_guarded(NodeRec)->NodeRec:
 ; Whether the prover sees that a test of its precondition is enough for a call of function $1. Probe the actual condition because the answer depends on the expression and available tactics.
 fn why_sees_guard(ModRec Bytes)->B:
   (let ((caller (@why_guarded (@why_node $0 $1))) (proven (@why_with_certs $0 (map_put (.5 $0) $1 (@cert 0 1 "assumed")))))
-    (== (@try_prove_by_measure_induction (@why_with_node proven caller) caller) 1))
+    (== (@try_prove_by_measure_induction (@why_with_node proven caller) caller false) 1))
 
 fn why_renumber([Blk] I [I])->[Blk]:(map $0 @why_put_blk (tup 3 (get_or $2 $1 0)) (tup 3 $1))
 fn why_param_type(I ModRec NodeRec)->S:(@why_type 1000 (.1 $1) (get_or (.2 $2) $0 0))
@@ -839,7 +845,8 @@ fn why_with_contract(NodeRec [Blk] [Blk])->NodeRec:
       (tup true (if (== (list_len post) 0) $2 post)) (.9 $0) (.10 $0)))
 ; whether the prover accepts function $1 in place of the one that it has
 fn why_accepts(ModRec NodeRec)->B:
-  (let ((m (@why_with_node $0 $1))) (== (@try_prove_by_measure_induction (@why_with_certs m (map_del (.5 m) (.0 $1))) $1) 1))
+  (let ((m (@why_with_node $0 $1)) (w (@why_with_certs m (map_del (.5 m) (.0 $1)))))
+    (if (== (@try_prove_by_measure_induction w $1 false) 1) true (== (@try_prove_by_measure_induction w $1 true) 1)))
 ; the same, and also the function that the reason is about, now that it can rely on that
 fn why_accepts_both(Case NodeRec)->B:
   (if (@why_accepts (.1 $0) $1) (@why_accepts (@why_with_node (.1 $0) $1) (@why_node (.1 $0) (.0 (.2 $0)))) false)
@@ -894,19 +901,21 @@ fn why_fix_value(Case Trace Opd)->S:
         (bare (@why_uncopied 100 m (.1 ret) v)) (text (@why_defining m (.0 bare) (.1 bare)))
         (limits (if (.0 ret) (@why_return_limits m $1 (.1 ret) v $2) ""))
         (x (@why_expr m (.1 ret) v)) (again (@why_again m x)) (probe (@why_checked nd)))
-    (if (!= limits "") (if again (@cat5 "return (clamp " x " " limits ")") (@cat3 "return (clamp VALUE " limits "), where VALUE is what it returns now"))
+    (if (!= limits "") (str_concat (if again (@cat5 "return (clamp " x " " limits ")") (@cat3 "return (clamp VALUE " limits "), where VALUE is what it returns now,")) " if a cut-off value is right")
       (if (| (== (.1 text) 1) (== (.1 text) 2)) "keep the postcondition and test the constant text separately while its proof is open"
-        (if (!= (@try_prove_by_measure_induction (@why_with_node (.1 $0) probe) probe) 1) (@why_keep_post)
-          (if (@why_none_fits $0 $1 $2) "check whether every allowed input admits a result that meets the postcondition" (str_concat
+        (if (!= (@try_prove_by_measure_induction (@why_with_node (.1 $0) probe) probe false) 1) (@why_keep_post)
+          (if (@why_none_fits $0 $1 $2) "check whether every allowed input admits a result that meets the postcondition"
+          ; What comes from outside has to be tested. What the function has computed is to be right, and a test of it hides that it isn't.
+          (if (== (.4 nd) 0) "check the computation: returning another value where the postcondition doesn't hold proves only that test" (str_concat
             (if (@why_same_twice m (.1 ret) v true) ""
               (if (@why_let_does m (.1 ret) v (.3 nd) true) "bind the result with let first, test it, and "
                 (@cat3 "put " (if again x "the result") " into a function of its own, test what it returns, and ")))
-            "return another value where the postcondition doesn't hold"))))))
+            "return another value where the postcondition doesn't hold")))))))
 ; what to do about postcondition $2 at the place $1
 fn why_fix_post(Case Trace Opd)->S:
   (let ((m (.0 $0)) (ret (@why_meaning m $1 (tup 4 0))) (v (.2 ret)) (ins (@why_defining m (.1 ret) v))
         (by (if (& (.0 ret) (& (== (.1 ins) 96) (== (.2 ins) 0))) (@why_fix_call $0 $1 $2 v ins) (tup false ""))))
-    (if (.0 by) (.1 by)
+    (if (if (.0 by) true (& (!= (.1 by) "") (== (.4 (@why_node m (.0 (@why_at $1)))) 0))) (.1 by)
       (let ((value (@why_fix_value $0 $1 $2))) (if (| (== (.1 by) "") (== value (@why_keep_post))) value (@cat3 (.1 by) ", or " value)))))
 fn why_keep_post()->S:"keep the postcondition and check each return path against it"
 
@@ -931,11 +940,22 @@ fn why_precondition(Case Trace Opd S S S B)->Reason:
             (tup "precondition" "" (@cat5 name " may break its own precondition" (if (== $3 "") "" " ") $3 $4)
               (if (== says "") (@cat3 "give " name " a postcondition that implies its precondition") (@why_ask_for m id 2 says))))))))
 
+; A check at the first block of a loop in the body: its invariant, or that its measure shrinks and stays at 0 or more. The checks of `loop` in the
+; source hold by their form, so this one ran out of what the solver relates, or somebody wrote it in blocks.
+fn why_round(Case Trace)->Reason:
+  (let ((at (@why_at $1)) (b (get_or (@why_blks (.0 $0) $1) (.2 at) (@default_blk))))
+    (if (| (!= (.1 at) 3) (! (.1 b)) (! (.0 (.3 b)))) (@why_nothing)
+      (tup "loop" (@why_coord $0 $1)
+        (@why_inside $0 $1
+          (if (& (.0 (.2 b)) (== (.1 (.2 b)) (tup 6 (.3 at)))) "the invariant of this loop may not hold in the next round"
+            "the measure of this loop may not be smaller in the next round, or may be negative"))
+        "write it as (loop (i FROM TO) … BODY END), which needs neither")))
+
 fn why_condition(Case Failure)->Reason:
   (let ((m (.0 $0)) (t (.6 $1)) (at (@why_at t)) (ins (@why_inst m t)) (end (@why_term m t))
         (check (.1 (@why_def (.0 $1) 0 (.4 $1))))
         (checked (if (== (.1 ins) 120) (@why_opd (.6 ins) 0) (.1 end))))
-    (if (| (!= (.1 check) 120) (& (!= (.1 ins) 120) (!= (.0 end) 0))) (@why_nothing)
+    (if (| (!= (.1 check) 120) (& (!= (.1 ins) 120) (!= (.0 end) 0))) (if (== (.1 check) 120) (@why_round $0 t) (@why_nothing))
       (if (== (.1 at) 0) (@why_measure $0 $1 checked (@why_opd (.6 check) 0))
         (let ((defs (@build_reg_defs (.0 $1)))
               (o (@why_open_part 100000 (@why_blks m t) $1 defs checked (@why_opd (.6 check) 0) (.3 $1)))
@@ -1052,14 +1072,15 @@ fn why_excluded(ModRec NodeRec)->Reason:
       (@why_excluded_reason "mutual recursion"
         (str_concat "the prover does not cover mutual recursion: " (@join_strs (fold (.5 $1) (list S) @why_names $0) 0 ", " ""))
         "merge them into one function with a parameter that selects the case")
-      (if (| (| (@blks_check_inside dec 0) (@blks_check_inside pre 0)) (| (@blks_check_inside post 0) (@blks_check_inside (.1 (.9 $1)) 0)))
-        ; `map`, `filter` and `tabulate` pass any element to their function.
-        (if (.0 strict) (@why_unseen $0 (.1 strict) (.0 $1)) (@why_loop (@why_loop_place $1 0)))
+      ; `map`, `filter` and `tabulate` pass any element to their function.
+      (if (if (.0 strict) (@blks_check_inside (.1 (.9 $1)) 0) false) (@why_unseen $0 (.1 strict) (.0 $1))
+      (if (| (| (@blks_check_inside dec 0) (@blks_check_inside pre 0)) (| (@blks_check_inside post 0) (@blks_check_unread (.1 (.9 $1)) 0)))
+        (@why_loop (@why_loop_place $1 0))
         (if (| (@blks_call_kind dec 0 1 1) (| (@blks_call_kind pre 0 1 1) (@blks_call_kind post 0 1 1)))
           (@why_excluded_reason "recursive contract" "the prover does not cover a contract that calls its own function" "state the contract without that call")
           (if (& (@node_is_recursive $1) (! (.0 (.6 $1))))
             (@why_excluded_reason "measure" "recursion without a measure" "add a measure (~) that shrinks in every recursive call")
-            (@why_nothing))))))
+            (@why_nothing)))))))
 
 ; Functions of few inputs are run on each of them.
 fn why_steps()->Reason:
@@ -1128,14 +1149,10 @@ fn why_stuck(Case (* B [DbmExit] B) [Blk] NodeRec)->Attempt:
                     (tup kind (.1 r) (str_concat (.2 r) " (joined, too many paths)") "move some branches into a function with a postcondition")
                     (tup kind (.1 r) (.2 r) (.3 r)))))))))))
 
-; The flat precondition says that no length is negative, and two cases come of every one of them. Calls behind a branch have results on every path, so
-; `why_better` still looks for operations whose branches are to blame.
-fn why_lengths(Case Attempt)->Attempt:
-  (if (!= (.0 (.2 $1)) "path budget") $1
-    (tup (.0 $1) 1
-      (tup "path budget" "" "every list, string and map in its arguments and in the results of its calls doubles the cases that the prover follows"
-        ; The step of a fold has no effects.
-        (if (& (@node_is_recursive (.2 $0)) (== (.4 (.2 $0)) 0)) "write it as a fold over a range, which needs no induction" (.3 (.2 $1))))))
+; a precondition that is too long or calls too much for the zones. `why_better` still looks for operations whose branches are to blame.
+fn why_long_pre(Attempt)->Attempt:
+  (if (!= (.0 (.2 $0)) "path budget") $0
+    (tup (.0 $0) 1 (tup "path budget" "" "its precondition has more cases than the prover follows" (.3 (.2 $0)))))
 
 ; `try_prove_with_zones` for the flat code of a function, which has no postcondition of its own. $2: `flat_work`
 fn why_flat(Case NodeRec I)->Attempt:
@@ -1144,7 +1161,7 @@ fn why_flat(Case NodeRec I)->Attempt:
         (pre (.1 (.7 $1)))
         (p (if (.0 (.7 $1)) (@why_run pre start $2 (@keep_all)) (tup true (list DbmExit) false))))
     (if (! (@types_all_scalar (.2 $1) 0)) (tup 1 4 (@why_nothing))
-      (if (! (.0 p)) (@why_lengths $0 (@why_stuck $0 p pre $1))
+      (if (! (.0 p)) (@why_long_pre (@why_stuck $0 p pre $1))
         (let ((states (if (.0 (.7 $1)) (@filter_pre_exits (.1 p) 0 (@build_reg_defs pre) (list Dbm)) start)))
           (if (== (list_len states) 0) holds
             (let ((r (@why_run (.1 (.9 $1)) (map states @project_to_params (@read_params (.1 (.9 $1)) (list Blk))) $2 (tup 1 (list I)))))
@@ -1154,14 +1171,14 @@ fn why_flat(Case NodeRec I)->Attempt:
 fn why_not_flat(Case AdtBuilder)->Attempt:
   (let ((t (@why_trace_of $0 (.6 (.12 $1)))) (c (@why_inst (.0 $0) t)) (cal (@why_node (.0 $0) (.5 c))) (call (& (== (.1 c) 96) (== (.2 c) 0)))
         (loops (| (@blks_have_back_edge (.1 (.7 cal)) 0) (| (@blks_have_back_edge (.1 (.8 cal)) 0) (@blks_have_back_edge (.1 (.9 cal)) 0)))))
-    (if (<= (.11 $1) 0) (tup 1 2 (@why_paths $0))
+    (if (@adt_spent $1) (tup 1 2 (@why_paths $0))
       (if (& (== (.1 c) 96) (>= (.1 t) 7))
         (tup 1 2 (tup "call depth" (@why_coord $0 t) "calls nested more than 7 deep" "give one of the inner functions a postcondition"))
         (if (& call loops) (tup 1 2 (@why_loop (@why_coord $0 t))) (tup 1 3 (@why_not_covered $0 t))))))
 
 ; $1: prefer contracts to inlined calls, $2 and $3: $5 and $6 of `flatten_fn`, $4: `flat_work`
 fn why_attempt_with(Case B I B I)->Attempt:
-  (let ((f (@flatten_fn (.1 $0) (@why_node (.1 $0) (.0 (.2 $0))) (!= (.4 (.2 $0)) 0) $1 true $2 $3 "000000000000000000000")))
+  (let ((f (@flatten_fn (.1 $0) (@why_node (.1 $0) (.0 (.2 $0))) (!= (.4 (.2 $0)) 0) $1 true $2 $3 "000000000000000000000" (@no_lemmas -1))))
     (if (! (.0 f)) (@why_not_flat $0 (.2 f))
       (let ((a (@why_flat $0 (.1 f) $4)))
         ; A precondition that calls a function is only known again where calls are not inlined. There it counts like any other. Elsewhere it may fail although
@@ -1286,11 +1303,14 @@ fn why_with_plain(Case [Plain])->Case:
   (let ((nd (@why_plain_node (.2 $0) $1)))
     (tup (@why_with_node (.0 $0) nd) (@why_with_node (.1 $0) (@why_plain_node (@why_node (.1 $0) (.0 nd)) $1)) nd))
 
-; What the gate says about a changed function, which it has not seen yet. Without recursion, it has one more tactic, whose time is not limited, but which has
-; run for the function as it is, with more paths, unless that waits for a callee ($1).
+; How many cells of the matrix one try at a change may visit in each region. A function that adds up four optional fields has thousands of paths, and without
+; a limit the tries took minutes for one hint.
+fn TRY_WORK()->I:20000000
+; What the gate says about a changed function, which it has not seen yet. Without recursion, it has one more tactic, whose time is not limited there, but is
+; here. It has run for the function as it is, with more paths, unless that waits for a callee ($1).
 fn why_trial(Case B)->Attempt:
   (let ((o (@why_outcome $0 $1)) (m (.1 $0)))
-    (if (if (& (== (.0 o) 2) (! $1)) (== (@try_prove_with_adt_cfg_scalarizer_ext m (@why_node m (.0 (.2 $0))) false true) 1) false)
+    (if (if (& (== (.0 o) 2) (! $1)) (@proves_within m (@why_node m (.0 (.2 $0))) (@TRY_WORK)) false)
       (tup 0 0 (@why_nothing)) o))
 
 ; whether the operation is at another place than $1

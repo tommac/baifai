@@ -14,11 +14,11 @@ Optimize for agent edits. Specify tests, limits and requirements. [Report](https
 
 ## The language in one minute
 
-- Programs contain declarations. Expressions are numbers, names or `(operator argument ...)`. No infix, statements, loops, mutation, classes, exceptions, null or floats.
+- Programs contain declarations. Expressions are numbers, names or `(operator argument ...)`. No infix, statements, mutation, classes, exceptions, null or floats.
 - Use `$0`, `$1`, … for parameters and `let` for local names.
 - Use `(@area 3 4)` for module calls and `(sadd 1 2)` for built-ins. Reserve built-in names.
 - Every value is immutable. `list_push` and `map_put` return a new value.
-- Use `fold`, `map`, `filter` or recursion with a decreasing measure.
+- Use `loop`, `fold`, `map`, `filter` or recursion with a decreasing measure.
 - Handle missing values and failures with sum types and `match`.
 - Include tests. Prove termination and safety across permitted inputs, including overflow and division checks.
 
@@ -243,31 +243,64 @@ test combinators:(do
   (assert (== (@evens (list I 10 20 30)) 40)))
 ```
 
-A combinator needs a function without effects, not an operator: `(fold xs 0 @plus)` with a function `plus`, never `(fold xs 0 sadd)`. A fold can't stop early. Carry a "done" flag in a tuple, or recurse.
+A combinator needs a function without effects, not an operator: `(fold xs 0 @plus)` with a function `plus`, never `(fold xs 0 sadd)`. A fold can't stop early. A `loop` can.
 
-**Recursion.** Only recursive functions (direct or mutual) take `~` and require it. Give a nonnegative `I` decreasing on each recursive call. Stop at the base. For list index `$1` use `(ssub (list_len $0) $1)`. For `/` by at least 2 use the dividend itself (`>>` differs). For `[$1,$2)` use `(ssub $2 $1)`, inclusive `(ssub (+ $2 1) $1)`. Capping can prevent decrease.
+**Loops.** `(loop (i FROM TO) BODY END)` runs while `i < TO`. `(loop (x xs) BODY END)` runs over a list or `Bytes`, and `(x xs i)` names the position too. Write the body in place: it sees all names around it, and `?` returns from the function.
+
+- Each path through BODY ends in `(next)`, which goes on, or in a value, which ends the loop with it. Without a position left, the loop gives END.
+- Carry values with a list of first values before BODY: `(loop (x xs) ((sum 0) (n 0)) … (next (sadd sum x) (+ n 1)) …)`. `next` takes the new ones in this order. END sees them and `i`.
+- `(i FROM TO STEP)` takes a constant step. A negative one runs down while `i > TO`: `(i (- n 1) -1 -1)`.
+- `(next_at P …)` goes on at position `P`, which must lie ahead.
+- `next` must be the last thing on its path. END of an inner loop is such a place, so `next` there goes on with the outer loop.
+
+A loop needs no measure, and the prover knows `FROM <= i < TO` in BODY, so `i` is a safe index without a check. About carried values it knows only what a test in BODY says. A loop uses no call depth.
+
+```bfc
+!bf2 early
+fn digit(I)->B:(& (>= $0 48) (<= $0 57))
+fn index_of([I] I)->I ! (< $ret (list_len $0)):(loop (x $0 i) (if (== x $1) i (next)) -1)
+fn number(Bytes)->R<S,I>:
+  (loop (c $0) ((n 0))
+    (if (@digit c) (next (sadd (smul n 10) (- c 48))) (err "not a digit"))
+    (ok n))
+fn sorted([I])->B:
+  (loop (i 1 (list_len $0)) (if (> (get_or $0 (- i 1) 0) (get_or $0 i 0)) false (next)) true)
+; The characters without those after a backslash.
+fn plain(Bytes)->I:(loop (c $0 i) ((n 0)) (if (== c 92) (next_at (sadd i 2) n) (next (sadd n 1))) n)
+fn pairs([I] I)->I:
+  (loop (a $0 i) ((n 0))
+    (loop (j (+ i 1) (list_len $0)) ((m n)) (next (if (== (sadd a (get_or $0 j 0)) $1) (sadd m 1) m)) (next m))
+    n)
+test loops:(do
+  (assert (== (@index_of (list I 4 5 6) 6) 2))
+  (assert (== (@index_of (list I 4 5 6) 9) -1))
+  (assert (== (match (@number (str_to_bytes "42")) ((_) -1) ((n) n)) 42))
+  (assert (! (@sorted (list I 1 3 2))))
+  (assert (== (@plain (str_to_bytes "a\\bc")) 2))
+  (assert (== (@pairs (list I 1 2 3 4) 5) 2)))
+```
+
+```bfc refuse E_COMPACT_SYNTAX
+!bf2 not_last
+fn count([I])->I:(loop (x $0) ((n 0)) (+ 1 (next n)) n)
+```
+
+Keep a loop that several functions need, or whose proof takes long, in a function of its own.
+
+**Recursion.** Use it for what calls itself more than once, such as trees. Only recursive functions (direct or mutual) take `~` and require it. Give a nonnegative `I` decreasing on each recursive call. Stop at the base. For list index `$1` use `(ssub (list_len $0) $1)`. For `/` by at least 2 use the dividend itself (`>>` differs). For `[$1,$2)` use `(ssub $2 $1)`, inclusive `(ssub (+ $2 1) $1)`. Capping can prevent decrease.
 
 ```bfc
 !bf2 recursion
-fn index_from([I] I I)->I ~ (ssub (list_len $0) $2) ? (>= $2 0):
-  (match (list_get $0 $2)
-    ((_) -1)
-    ((x) (if (== x $1) $2 (@index_from $0 $1 (+ $2 1)))))
-fn index_of([I] I)->I:(@index_from $0 $1 0)
-
 ; The first position whose value is at least $3. The middle written this way can't overflow.
 fn lower_in([I] I I I)->I ? (& (>= $1 0) (<= $2 (list_len $0))) ~ (ssub $2 $1):
   (if (>= $1 $2) $1
     (let ((m (+ $1 (/ (- $2 $1) 2))))
       (if (< (get_or $0 m 0) $3) (@lower_in $0 (+ m 1) $2 $3) (@lower_in $0 $1 m $3))))
 
-; The clamp changes nothing, but it shows the prover that the measure $1 shrinks.
-fn gcd(I I)->I ~ $1 ? (& (>= $0 0) (>= $1 0)):
-  (if (<= $1 0) $0 (@gcd $1 (clamp (smod_or $0 $1 0) 0 (ssub $1 1))))
+; The remainder is smaller than the divisor, so the measure $1 shrinks.
+fn gcd(I I)->I ~ $1 ? (& (>= $0 0) (>= $1 0)):(if (== $1 0) $0 (@gcd $1 (% $0 $1)))
 
 test found:(do
-  (assert (== (@index_of (list I 4 5 6) 6) 2))
-  (assert (== (@index_of (list I 4 5 6) 9) -1))
   (assert (== (@lower_in (list I 2 4 6) 0 3 5) 2))
   (assert (== (@gcd 48 36) 12)))
 ```
@@ -282,15 +315,7 @@ fn count_down(I)->I:(if (<= $0 0) 0 (@count_down (- $0 1)))
 fn length([I])->I ~ (list_len $0):(if (== (list_len $0) 0) 0 (sadd 1 (@length $0)))
 ```
 
-End a recursion with `<` or `<=`: the prover doesn't see that a number that is `>= 0` and `!= 0` is at least 1. A `fold` that carries the result along needs no measure, and no nested calls, of which a test may have 1,000:
-
-```bfc
-!bf2 powers
-fn power(I I)->I ~ $1 ? (>= $1 0):(if (<= $1 0) 1 (smul $0 (@power $0 (- $1 1))))
-fn times(I I I)->I:(smul $0 $2)
-fn power2(I I)->I:(fold (range 0 $1) 1 @times $0)
-test same:(assert (== (@power 2 10) (@power2 2 10)))
-```
+A `loop` or `fold` needs no measure, and no nested calls, of which a test may have 1,000.
 
 The gate can't yet prove functions that call each other in a circle. A loop that really has no bound declares `eff(diverge)` instead of a measure, and so does everything that calls it. Such programs build with `assemble`:
 
@@ -331,7 +356,7 @@ Three families, and the choice matters:
 
 - `(sdiv_or a b fallback)` and `(smod_or a b fallback)` return the fallback for division by zero and for the one quotient that overflows.
 - Division rounds towards zero: `(/ -7 2)` is `-3` and `(% -7 2)` is `-1`. `>>` rounds down: `(>> -7 1)` is `-4`.
-- `(clamp x lo hi)` limits a value and is the easiest way to give the prover a bound.
+- `(clamp x lo hi)` limits a value, where a cut-off value is right.
 - There are no floats. Use cents, thousandths or fixed point: `(mul_shr a b k)` is the exact `a*b` shifted right by `k`, a literal from 1 to 30. If that doesn't fit, it stops at the end, as `smul` does.
 
 ```bfc
@@ -376,7 +401,17 @@ fn caller(I)->I:(@root $0)
 
 A postcondition is a `B` over inputs and result, even a sum, as in `! (match $ret ((_) true) ((v) (>= v 0)))`. Without one the proof covers termination and safety only. Keep the tests.
 
-An unproven generated helper flags each direct caller. `details.callers_blocked` counts the rest. No proof is granted.
+The prover knows sums of several values and what the operations do: lengths after `list_push`, `str_concat` or `map`, what `map_put` and `list_set` leave, the range of a remainder, and that equal arguments give a pure call equal results. No length exceeds 2^62 - 1, so `(+ (list_len $0) 1)` needs no `sadd`. State the real requirement first:
+
+```bfc
+!bf2 stated
+fn add([I] I)->[I] ! (& (== (list_len $ret) (+ (list_len $0) 1)) (== (list_get $ret (list_len $0)) (some O<I> $1))):(list_push $0 $1)
+fn slot(I I)->I ? (& (>= $0 0) (> $1 0)) ! (& (>= $ret 0) (< $ret $1)):(% $0 $1)
+fn seconds(I)->(* I I) ! (== (+ (* (.0 $ret) 60) (.1 $ret)) $0):(tup (/ $0 60) (% $0 60))
+test three:(do (assert (== (@add (list I 1) 2) (list I 1 2))) (assert (== (@slot 7 5) 2)) (assert (== (@seconds 125) (tup 2 5))))
+```
+
+Don't make a postcondition true by testing the result and returning something else. That proves the test and accepts any mistake in the computation. A build names such functions: `only a test or limit of its own result keeps the postcondition of: f`.
 
 **Contracts of a fold.** The step precondition must hold for `init` at position 0 and after every step. Only `Bytes` steps can constrain the element (0 to 255), and then cannot constrain the accumulator. A `foldi` step may use the position to bound a count.
 
@@ -389,9 +424,9 @@ test two:(assert (== (@count (list I 5 1 7) 3) 2))
 
 **On `E_TOTAL_UNPROVEN` or slow proofs,** preserve required inputs and results. The prover tried fixes marked `proven with`. Check the behavior.
 
-1. Where a test or precondition limits the operands, write `+ - * / %`, such as `(- n 2)` below: `sadd`, `ssub`, `smul`, `sdiv_or` and `clamp` expand into branches, and the prover follows at most 512 paths.
+1. Where a test or precondition limits the operands, write `+ - * / %`, such as `(- n 2)` below: `sadd`, `ssub`, `smul`, `sdiv_or` and `clamp` expand into branches, and the prover follows a limited number of paths.
 2. Move other arithmetic into helpers of one line, such as `fn plus(I I)->I:(sadd $0 $1)`. The gate accepts a function of any length at once if it has no arithmetic except `w+ w- w*` and bits, no contract, effect or recursion, and calls only proven functions without a precondition.
-3. Where anything can arrive, use the saturating or checked form, or `clamp` the inputs.
+3. Where anything can arrive, use the saturating or checked form.
 4. For recursion, make the measure the work that remains, or use a `fold`.
 5. Give a helper a postcondition if its caller relies on something about the result.
 
