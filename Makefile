@@ -243,6 +243,11 @@ guarantees-trial: $(CLI)/baifai $(OUT)/rebuilt.bf
 	@$(PYTHON) -B tests/guarantee_trial.py $(CLI)/baifai $(OUT)/rebuilt.bf
 # This development model has a separate source pin from the released Prover.
 BAIFAI_MODEL ?= ../BAIFAIProver
+.PHONY: proof-pilots
+proof-pilots: $(CLI)/baifai $(OUT)/rebuilt.bf
+	@$(PYTHON) -B tests/guarantee_loaded.py $(CLI)/baifai $(OUT)/rebuilt.bf "$(BAIFAI_MODEL)"
+	@$(PYTHON) -B tests/guarantee_library_results.py $(CLI)/baifai $(OUT)/rebuilt.bf
+	@$(PYTHON) -B tests/guest_division_results.py $(CLI)/baifai $(OUT)/rebuilt.bf "$(BAIFAI_PROVER)"
 guarantees-model: $(CLI)/baifai $(OUT)/rebuilt.bf
 	@$(PYTHON) -B tests/guarantee_model.py $(CLI)/baifai $(OUT)/rebuilt.bf "$(BAIFAI_MODEL)"
 

@@ -1,7 +1,7 @@
-"""Regression test for the self-built compiler and the first, independent BAIFAI proof rule.
+"""Regression tests for the self-built compiler, verifier and independent proof rules.
 
 Run with the guest CLI and rebuilt compiler, optionally --lean. Only fresh results
-count. The bounded rows, temporary proof modules and lookup projections stay separate.
+count. Keep bounded tests, strict proofs and externally checked results separate.
 """
 from collections import Counter
 from copy import deepcopy
@@ -14,6 +14,18 @@ import tempfile
 
 from guarantees import calls, digest, require, scope
 from self_proof_constants import check_constants
+from self_proof_bytes import check_bytes
+from self_proof_closure import check_closure
+from self_proof_loops import check_loops
+from self_proof_progress import check_progress
+from self_proof_quotients import check_quotients
+from self_proof_list_walk import check_list_walk
+from self_proof_cursors import check_cursors
+from self_proof_equivalence import check_equivalence
+from self_proof_successor import check_successor
+from self_proof_refusals import check_refusals
+from self_proof_remap import check_remap
+from self_proof_results import check_results
 
 ROOT = Path(__file__).resolve().parents[1]
 SOURCE = ROOT / "compiler/compiler.bf2.json"
@@ -160,6 +172,21 @@ def exercise(cli, guest, root, lean):
                 and strict["guest"]["sha256"] == digest(guest), "missing strict compiler evidence")
         counts.update(strict="proven", strict_blockers={})
 
+    # A suppressed diagnostic may mean a blocked call. Demand the complete
+    # named proof set, original node identities and fresh certificates.
+    loop_rules = check_loops(cli, guest, root, module, lean)
+    closure = check_closure(cli, guest, root, module, lean, baseline)
+    require(closure["proved_functions"] == baseline["required_strict_closure"]
+            and set(closure["loops_proven"]) <= set(loop_rules["closed_local"]),
+            "lost compiler safety proof or missing independent progress evidence")
+    progress = check_progress(cli, guest, root, baseline, lean)
+    equivalence = check_equivalence(cli, guest, root)
+    quotients = check_quotients(cli, guest, root, module, lean)
+    list_walk = check_list_walk(cli, guest, root, module, lean)
+    cursors = check_cursors(cli, guest, root, module, lean)
+    successor = check_successor(cli, guest, root, module, baseline, lean)
+    refused = check_refusals(cli, guest, root, module, lean)
+    require(refused["function"] in outstanding, "strict proof contradicts a live VM refutation")
     image = root / "rule.bf"
     built = run("build-total", RULE, image)
     require(built["success"] and built["total_proven"] and not built["diagnostics"]
@@ -213,9 +240,25 @@ def exercise(cli, guest, root, lean):
         broken, = [n for n in run("inspect", mutated)["declarations"] if n["k"] == "fn"]
         evidence = kernel_test(root, rule["body"], selected.values(), broken["body"])
     constants = check_constants(cli, guest, root, module)
+    remap = check_remap(cli, guest, root, module, lean)
+    structural = check_results(cli, guest, root, module, lean)
+    encoders = check_bytes(cli, guest, root, module, lean)
+    evidence_names = (set(constants["entries"]) | set(selected) | set(remap["closure"])
+                      | set(structural["linked_safety"]) | set(encoders["covered"]))
+    require(sorted(evidence_names) == baseline["external_results"]
+            and evidence_names <= set(closure["proved_functions"]), "lost external result evidence")
+    if lean:
+        require(all((evidence, loop_rules["kernel"], remap["kernel"], structural["kernel"], encoders["kernel"])),
+                "missing independent result theorem")
+    external = dict(covered=sorted(evidence_names if lean else constants["entries"]),
+                    remaining=sorted(fns.keys() - (evidence_names if lean else constants["entries"].keys())),
+                    kernel_replayed=lean, contracts_in_compiler=counts["declared_results"])
     require(hashes == [digest(p) for p in tracked], "inputs changed during the check")
     return dict(cli_sha256=hashes[0], compiler_sha256=hashes[1], source_sha256=hashes[2],
                 rule_sha256=hashes[3], harness_sha256=hashes[4], baseline_sha256=hashes[5], compiler=counts,
+                closure=closure, successor=successor, quotients=quotients, list_walk=list_walk, cursors=cursors,
+                loop_rules=loop_rules, equivalence=equivalence, progress=progress, refutation=refused,
+                remap=remap, structural=structural, encoders=encoders, external_results=external,
                 constants=constants, lookup=dict(node_id=RULE_ID, proof_scope=built["proof_scope"],
                 cases=selected, refused=len(cases)-len(selected), broken_rule_witness=witness, kernel=evidence),
                 compiler_correctness="unproven", general_checker_soundness="unproven",

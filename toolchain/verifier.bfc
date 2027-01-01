@@ -1817,7 +1817,9 @@ fn push_unseen_blks([I] {I B} [I] I I I)->(* [I] {I B}) ? (>= $3 0) ~ (ssub (lis
         (@push_unseen_blks $0 $1 $2 (+ $3 1) $4 $5)
         (@push_unseen_blks (list_push $0 dst) (map_put $1 dst true) $2 (+ $3 1) $4 $5))))
 
-fn bfs_cfg([Blk] [I] I {I B} I)->{I B} ? (>= $2 0) ~ (ssub (list_len $0) $2):
+; The queue can start longer than the graph. Every recursive step
+; has 0 <= index < queue length <= I64_MAX and advances by one.
+fn bfs_cfg([Blk] [I] I {I B} I)->{I B} ? (>= $2 0) ~ (w- 9223372036854775807 $2):
   (if (>= $2 (list_len $1)) $3
     (let ((cur (get_or $1 $2 0))
           (succs (@term_targets (.5 (get_or $0 cur (@default_blk)))))
@@ -3487,51 +3489,497 @@ fn is_cert_proven({Bytes Cert} Bytes)->B:
     ((_) false)
     ((ct) (== (.0 ct) 0)))
 
-; 7A. `try_prove_by_total_ssa_composition` (`src/verify.rs:2309-2369`)
-fn total_ssa_insts_ok(ModRec [Inst] I)->B ? (>= $2 0) ~ (ssub (list_len $1) $2):
+; The two rejecting branches must precede this block, and both must return.
+; For y = -1, wmul(x,y) is MIN exactly when x is MIN (negation modulo 2^64).
+fn total_ssa_insts_ok(ModRec [Inst] I [Blk] I I)->B ? (>= $2 0) ~ (ssub (list_len $1) $2):
   (if (>= $2 (list_len $1)) true
-    (let ((ins (get_or $1 $2 (@default_inst)))
-          (op (.1 ins)))
-      (if (| (& (>= op 16) (<= op 21))
-             (| (== op 120)
-                (| (== op 127)
-                   (& (>= op 112) (<= op 119)))))
-        false
+    (let ((ins (get_or $1 $2 (@default_inst))) (op (.1 ins))
+          (safe
+            (if (| (< op 16) (> op 21)) true
+              (if (! (& (>= op 19) (<= op 20))) false
+                (let ((bad (tup -1 0)) (num (get_or (.6 ins) 0 bad)) (y (get_or (.6 ins) 1 bad)))
+                  (if (== (.0 y) 2) (& (!= (.1 y) 0) (!= (.1 y) -1))
+                    (if (| (!= (.0 y) 3) (<= $4 0)) false
+                      (let ((empty (tup -1 (list Opd)))
+                            (first (.5 (get_or $3 0 (@default_blk))))
+                            (reject0 (.0 (get_or (.2 first) 0 empty)))
+                            (second (.0 (get_or (.2 first) 1 empty)))
+                            (next (.5 (get_or $3 second (@default_blk))))
+                            (reject1 (.0 (get_or (.2 next) 0 empty)))
+                            (defs (@build_reg_defs $3))
+                            (x (if (== (.0 num) 3) num (@rank_arg defs num 24 0)))
+                            (z (.1 first))
+                            (zeq (if (== (.1 (.1 (@rank_def defs z))) 40) (@rank_arg defs z 40 1) z))
+                            (p (.1 next))
+                            (both (if (== (.1 (.1 (@rank_def defs p))) 40) (@rank_arg defs p 40 0) p))
+                            (left (@rank_arg defs both 39 0)) (right (@rank_arg defs both 39 1))
+                            (low (@rank_arg defs left 32 1)))
+                        (& (== (.0 first) 2) (== (.0 next) 2) (> second 0) (!= second $4)
+                           (!= reject0 $4) (!= reject1 $4)
+                           (== (.0 (.5 (get_or $3 reject0 (@default_blk)))) 0)
+                           (== (.0 (.5 (get_or $3 reject1 (@default_blk)))) 0)
+                           (== (.0 (get_or (.2 next) 1 empty)) $4)
+                           (== (.0 x) 3) (| (== num x) (@rank_inst defs num 24 (list Opd x y)))
+                           (@rank_inst defs zeq 32 (list Opd y (tup 2 0)))
+                           (@rank_inst defs left 32 (list Opd x low))
+                           (| (== low (tup 2 -9223372036854775808))
+                              (@rank_inst defs low 28 (list Opd (tup 2 1) (tup 2 63))))
+                           (@rank_inst defs right 32 (list Opd y (tup 2 -1))))))))))))
+      (if (| (! safe) (== op 120) (== op 127) (& (>= op 112) (<= op 119))) false
         (if (== op 96)
-          (if (!= (.2 ins) 0) false
+          (if (== (.2 ins) 1)
+            ; The caller checked that dec is the positive part of parameter $5.
+            ; Each self call must be on the guarded side of the comparison.
+            (if (| (< $5 0) (== $4 0)) false
+              (let ((p (tup 3 $5)) (child (get_or (.6 ins) $5 (tup -1 0)))
+                    (defs (@build_reg_defs $3)) (g (.0 (@rank_def defs child)))
+                    (guard (.5 (get_or $3 g (@default_blk)))) (z (tup 2 0))
+                    (first (.5 (get_or $3 0 (@default_blk)))) (empty_edge (tup -1 (list Opd)))
+                    (out (.0 (get_or (.2 first) 0 empty_edge))) (check (.1 guard))
+                    (reject (.0 (get_or (.2 guard) 1 empty_edge)))
+                    (ok (if (@rank_inst defs child 23 (list Opd p (tup 2 1)))
+                      (& (== (.0 first) 2) (@rank_inst defs (.1 first) 35 (list Opd p z))
+                         (!= out $4) (== (.0 (.5 (get_or $3 out (@default_blk)))) 0))
+                      (if (| (<= g 0) (== g $4) (!= (.0 guard) 2)) false
+                        (& (@rank_inst defs (@rank_arg defs check 39 0) 37 (list Opd child z))
+                           (@rank_inst defs (@rank_arg defs check 39 1) 34 (list Opd child p))
+                           (! (get_or (@bfs_cfg $3 (list I 0) 0 (map_put (map_new I B) 0 true) g) $4 false))
+                           (! (get_or (@bfs_cfg $3 (list I reject) 0 (map_put (map_new I B) reject true) g) $4 false)))))))
+                (if ok (@total_ssa_insts_ok $0 $1 (+ $2 1) $3 $4 $5) false)))
+            (if (!= (.2 ins) 0) false
             (let ((cid (.5 ins)))
               (match (map_get (.3 $0) cid)
                 ((_) false)
                 ((cal)
-                  (if (| (!= (.4 cal) 0)
-                         (| (.0 (.7 cal))
-                            (! (@is_cert_proven (.5 $0) cid))))
+                  (if (| (!= (.4 cal) 0) (.0 (.7 cal)) (! (@is_cert_proven (.5 $0) cid)))
                     false
-                    (@total_ssa_insts_ok $0 $1 (+ $2 1)))))))
-          (@total_ssa_insts_ok $0 $1 (+ $2 1))))))
+                    (@total_ssa_insts_ok $0 $1 (+ $2 1) $3 $4 $5)))))))
+          (@total_ssa_insts_ok $0 $1 (+ $2 1) $3 $4 $5)))))
 
-fn total_ssa_blks_ok(ModRec [Blk] I)->B ? (>= $2 0) ~ (ssub (list_len $1) $2):
+fn total_ssa_blks_ok(ModRec [Blk] I I)->B ? (>= $2 0) ~ (ssub (list_len $1) $2):
   (if (>= $2 (list_len $1)) true
-    (let ((b (get_or $1 $2 (@default_blk))))
-      (if (| (.1 b) (| (.0 (.2 b)) (| (.0 (.3 b)) (== (.0 (.5 b)) 4))))
-        false
-        (if (@total_ssa_insts_ok $0 (.4 b) 0)
-          (@total_ssa_blks_ok $0 $1 (+ $2 1))
-          false))))
+    (let ((b (get_or $1 $2 (@default_blk))) (t (.5 b))
+          ; A missing element cannot reach a trap if the sole predecessor
+          ; is the absent arm of a read dominated by 0 <= i < len(xs).
+          ; Check the zero seed, every incoming edge and the unit step here.
+          (unsafe (if (!= (.0 t) 4) false
+            (let ((empty (tup -1 (list Opd))) (defs (@build_reg_defs $1))
+                  (ms (foldi $1 (list I) @cursor_sources $2)) (m (get_or ms 0 -1))
+                  (read (.5 (get_or $1 m (@default_blk)))) (op (.1 read))
+                  (hs (foldi $1 (list I) @cursor_sources m)) (h (get_or hs 0 -1))
+                  (head (get_or $1 h (@default_blk))) (cond (.5 head)) (test (.1 cond))
+                  (xs (@rank_arg defs op 84 0)) (i (@rank_arg defs op 84 1))
+                  (n (@rank_arg defs test 34 1))
+                  (src (foldi $1 (list I) @cursor_sources h)) (j (get_or src 1 -1))
+                  (entry (.5 (get_or $1 0 (@default_blk)))) (back (.5 (get_or $1 j (@default_blk))))
+                  (seed (get_or (.2 entry) 0 empty)) (step (get_or (.2 back) 0 empty))
+                  (bad (tup -1 0)) (next (get_or (.1 step) 0 bad)))
+              (! (& (> $2 0) (== (list_len ms) 1) (> m 0) (== (.0 read) 3)
+                    (== (list_len (.2 read)) 2) (== (.0 (get_or (.2 read) 0 empty)) $2)
+                    (!= (.0 (get_or (.2 read) 1 empty)) $2)
+                    (== (.0 (@rank_def defs op)) m) (== (.0 xs) 3) (@rank_inst defs op 84 (list Opd xs i))
+                    (== (list_len hs) 1) (> h 0) (.1 head) (== (.0 cond) 2)
+                    (== (.0 (get_or (.2 cond) 0 empty)) m) (!= (.0 (get_or (.2 cond) 1 empty)) m)
+                    (== (.0 (@rank_def defs test)) h) (@rank_inst defs test 34 (list Opd i n))
+                    (@rank_inst defs n 82 (list Opd xs)) (== (.0 (@rank_def defs i)) h)
+                    (@rank_inst defs i 3 (list Opd (tup 5 0)))
+                    (== src (list I 0 j)) (> j 0) (== (.0 entry) 1) (== (.0 back) 1)
+                    (== (.0 seed) h) (== (.0 step) h)
+                    (== (get_or (.1 seed) 0 bad) (tup 2 0)) (@rank_inst defs next 22 (list Opd i (tup 2 1)))
+                    (== (.0 (@rank_def defs next)) j)
+                    (== (foldi $1 (list I) @cursor_sources j) (list I m))
+                    (== (.0 (get_or (.2 read) 1 empty)) j)))))))
+      (if (| (.0 (.2 b)) (!= (.1 b) (.0 (.3 b))) unsafe) false
+        (if (! (@total_ssa_insts_ok $0 (.4 b) 0 $1 $2 $3)) false
+          (let ((valid
+            (if (! (.1 b)) true
+              (if (| (== $2 0) (!= (.0 t) 2)) false
+                (let ((defs (@build_reg_defs $1))
+                      (cd (@rank_def defs (.1 t))) (test (.1 cd)) (op (.1 test))
+                      (bad (tup -1 0)) (x (get_or (.6 test) 0 bad)) (n (get_or (.6 test) 1 bad))
+                      (d (.1 (.3 b))) (rd (@rank_def defs d))
+                      (arg (if (== (.0 d) 5) d (get_or (.6 (.1 rd)) 0 bad))) (k (.1 arg))
+                      (yes (get_or (.2 t) 0 (tup -1 (list Opd))))
+                      (no (get_or (.2 t) 1 (tup -1 (list Opd))))
+                      (zero (tup 2 0)) (stop (list Opd d zero))
+                      (quit (if (== op 40) x (.1 t)))
+                      (eqd (@rank_arg defs quit 32 0))
+                      (lenStop (& (| (== op 32) (== op 40)) (== (@rank_arg defs quit 32 1) zero)
+                                  (== (.0 (@rank_def defs eqd)) $2) (@rank_inst defs eqd 3 (list Opd arg))))
+                      (direct (& (== (.0 d) 6) (| (@rank_inst defs (.1 t) 35 stop)
+                               (& (== op 40) (| (@rank_inst defs x 35 stop) (@rank_inst defs n 35 stop))))))
+                      (decimal (& (== op 35) (== n zero)))
+                      (unsigned (& (== op 33) (== n zero) (== (@rank_arg defs x 30 1) (tup 2 7))))
+                      (reverse (@rank_arg defs n 35 0))
+                      (sval (@rank_arg defs (@rank_arg defs (@rank_arg defs x 39 0) 32 0) 29 0))
+                      (rev (& (== op 40) (== (@rank_arg defs n 35 1) zero)))
+                      (v (if decimal x (if unsigned (@rank_arg defs x 30 0) (if rev reverse sval))))
+                      (digits (& (== (.0 d) 6) (> k 0) (== (.0 (@rank_def defs v)) $2)
+                                 (@rank_inst defs v 3 (list Opd (tup 5 0)))))
+                      (m (if direct 1 (if lenStop 2 (if (! digits) 0
+                          (if rev 3 (if decimal 19 (if unsigned 5 (if (& (== op 40) (@rank_signed defs x n v)) 10 0))))))))
+                      (down (> m 0)) (take (| (== op 34) (== m 5)))
+                      (exit (if take (.0 no) (.0 yes))) (body (if take yes no))
+                      (before (@bfs_cfg $1 (list I 0) 0 (map_put (map_new I B) 0 true) $2))
+                      (after (@bfs_cfg $1 (list I exit) 0 (map_put (map_new I B) exit true) $2))
+                      (forward (if (& (! down) (== x (tup 5 0))) (.0 body) -1))
+                      (entry (.5 (get_or $1 0 (@default_blk))))
+                      (odd (.1 entry)) (low (@rank_arg defs odd 33 0))
+                      (reject (.0 (get_or (.2 entry) 0 (tup -1 (list Opd)))))
+                      (even (& (== (.0 entry) 2) (== (.0 (.5 (get_or $1 reject (@default_blk)))) 0)
+                         (@rank_inst defs odd 33 (list Opd low zero)) (@rank_inst defs low 25 (list Opd n (tup 2 1)))))
+                      (facts (tup $2 k x n (if lenStop eqd d) down before after defs forward m v (if even 2 1))))
+                  (& (== (.0 cd) $2) (!= exit $2) (!= (.0 body) $2) (!= exit (.0 body))
+                    (== (.0 arg) 5) (>= k 0) (< k (list_len (.0 b)))
+                    (| (== d arg) (& (== (.0 rd) $2) (@rank_inst defs d 3 (list Opd arg))))
+                    (| down
+                      (& (| (== op 37) (== op 34)) (== k (w- (list_len (.0 b)) 1)) (> k 0)
+                        (| (== (.0 n) 2) (== (.0 n) 3)
+                          (& (== (.0 n) 6) (get_or before (.0 (@rank_def defs n)) false)))
+                        (if (>= forward 0)
+                          (& (!= forward 0) (== (get_or (.1 body) 0 bad) x))
+                          (& (== (.0 (@rank_def defs x)) $2) (@rank_inst defs x 3 (list Opd (tup 5 0)))))))
+                    (if (foldi $1 true @rank_source facts) true
+                      ; Byte-position loops. Negative starts are legal. A taken edge must
+                      ; establish 0 <= i < n before the step and the rank subtraction.
+                      (if (| down (>= forward 0) (!= op 37) (!= (.0 n) 6)
+                             (!= (.12 facts) 1) (!= (.0 (@rank_arg defs n 65 0)) 3)) false
+                        (let ((data (@rank_arg defs n 65 0))
+                              (src (foldi $1 (list I) @cursor_sources $2))
+                              (p (get_or src 0 -1)) (j (get_or src 1 -1))
+                              (pt (.5 (get_or $1 p (@default_blk)))) (jt (.5 (get_or $1 j (@default_blk))))
+                              (absent (tup -1 (list Opd)))
+                              (seed (.1 (get_or (.2 pt) 0 absent))) (step (.1 (get_or (.2 jt) 0 absent)))
+                              (start (get_or seed 0 bad)) (init (get_or seed k bad))
+                              (diff (list Opd n start)) (raw (@rank_inst defs init 23 diff))
+                              (c (@rank_arg defs init 41 0)) (cmp (@rank_arg defs c 34 0)) (res (@rank_arg defs init 41 2))
+                              (clamped (& (@rank_inst defs init 41 (list Opd c zero res))
+                                          (@rank_inst defs c 34 (list Opd cmp zero))
+                                          (@rank_inst defs cmp 23 diff) (@rank_inst defs res 23 diff)))
+                              (bt (.5 (get_or $1 (.0 body) (@default_blk))))
+                              (guard (.1 bt)) (left (@rank_arg defs guard 40 0)) (right (@rank_arg defs guard 40 1))
+                              (digit (@rank_arg defs (@rank_arg defs guard 39 0) 37 0))
+                              (ws (@rank_arg defs (@rank_arg defs left 40 0) 32 0))
+                              (wide (== (list_len src) 4))
+                              (six (get_or src 3 -1))
+                              (g6 (if wide (get_or (foldi $1 (list I) @cursor_sources six) 0 -1) -1))
+                              (t6 (.5 (get_or $1 g6 (@default_blk))))
+                              (read (if wide (@rank_arg defs (.1 t6) 96 0) (if (== (.0 digit) 6) digit ws)))
+                              (index (if wide (@rank_arg defs read 96 1) x))
+                              (call (.1 (@rank_def defs read)))
+                              (reader (get_or (.3 $0) (.5 call) (@default_node)))
+                              (bs (.1 (.9 reader))) (rt (.5 (get_or bs 0 (@default_blk))))
+                              (miss (.5 (get_or bs (.0 (get_or (.2 rt) 0 absent)) (@default_blk))))
+                              (arg0 (tup 3 0)) (arg1 (tup 3 1)))
+                          (& (get_or before p false) (! (get_or before j false)) (! (get_or after j false))
+                             (== (.0 pt) 1) (== (.0 jt) 1)
+                             (| raw clamped) (@rank_next facts (get_or step 0 bad) (get_or step k bad))
+                             ; Only an actual match returning zero on an absent byte can rule
+                             ; out a negative cursor via the digit or whitespace guard.
+                             (== (.2 call) 0) (@rank_inst defs read 96 (list Opd data index))
+                             (.0 (.9 reader)) (== (.0 rt) 3) (== (list_len (.2 rt)) 2)
+                             (@rank_inst (@build_reg_defs bs) (.1 rt) 70 (list Opd arg0 arg1))
+                             (== (.0 miss) 0) (== (.1 miss) zero)
+                             (if (! wide)
+                               (& (== (list_len src) 2)
+                                  (| (== (.0 start) 3)
+                                    (let ((owner (.0 (@rank_def defs start))) (check (.5 (get_or $1 owner (@default_blk)))))
+                                      (& raw (>= owner 0) (!= owner p) (@is_dom_back_edge $1 p owner)
+                                         (== (.0 check) 3) (@rank_inst defs (.1 check) 70 (list Opd data start))
+                                         (== (.0 (.5 (get_or $1 (.0 (get_or (.2 check) 0 absent)) (@default_blk)))) 0))))
+                                  (== (.0 bt) 2) (== (.0 (.5 (get_or $1 (.0 (get_or (.2 bt) 1 absent)) (@default_blk)))) 0)
+                                  (| (& (== read digit)
+                                        (@rank_inst defs (@rank_arg defs guard 39 0) 37 (list Opd read (tup 2 48)))
+                                        (@rank_inst defs (@rank_arg defs guard 39 1) 35 (list Opd read (tup 2 57))))
+                                     (& (== read ws)
+                                        (@rank_inst defs (@rank_arg defs left 40 0) 32 (list Opd read (tup 2 32)))
+                                        (@rank_inst defs (@rank_arg defs left 40 1) 32 (list Opd read (tup 2 10)))
+                                        (@rank_inst defs (@rank_arg defs right 40 0) 32 (list Opd read (tup 2 13)))
+                                        (@rank_inst defs (@rank_arg defs right 40 1) 32 (list Opd read (tup 2 9))))))
+                               ; Steps of two and six need a successful read at i+1 or i+5.
+                               ; Signed comparison of the wrapped successor is insufficient.
+                               (let ((two (get_or src 2 -1))
+                                     (a2 (get_or (foldi $1 (list I) @cursor_sources two) 0 -1))
+                                     (b2 (get_or (foldi $1 (list I) @cursor_sources a2) 0 -1))
+                                     (g2 (get_or (foldi $1 (list I) @cursor_sources b2) 0 -1))
+                                     (t2 (.5 (get_or $1 g2 (@default_blk))))
+                                     (q2 (.5 (get_or $1 two (@default_blk)))) (q6 (.5 (get_or $1 six (@default_blk))))
+                                     (u2 (.1 (get_or (.2 q2) 0 absent))) (u6 (.1 (get_or (.2 q6) 0 absent)))
+                                     (i2 (get_or u2 0 bad)) (i6 (get_or u6 0 bad))
+                                     (initial (@rank_arg defs start 22 0))
+                                     (last (@rank_arg defs (.1 t2) 70 1))
+                                     (nibble (.1 (@rank_def defs (.1 t6))))
+                                     (decoder (get_or (.3 $0) (.5 nibble) (@default_node)))
+                                     (hs (.1 (.9 decoder))) (hd (@build_reg_defs hs))
+                                     (first (.5 (get_or hs 0 (@default_blk))))
+                                     (second (.5 (get_or hs (.0 (get_or (.2 first) 1 absent)) (@default_blk))))
+                                     (third (.5 (get_or hs (.0 (get_or (.2 second) 1 absent)) (@default_blk))))
+                                     (failed (.5 (get_or hs (.0 (get_or (.2 third) 1 absent)) (@default_blk))))
+                                     (tag (.1 (@rank_def hd (.1 failed)))))
+                                 (& clamped (== (.0 initial) 3) (@rank_inst defs start 22 (list Opd initial (tup 2 1)))
+                                    (== (.0 entry) 3) (@rank_inst defs (.1 entry) 70 (list Opd data initial))
+                                    (== (.0 (.5 (get_or $1 reject (@default_blk)))) 0)
+                                    (== (.0 q2) 1) (! (get_or before two false)) (! (get_or after two false))
+                                    (== (.0 q6) 1) (! (get_or before six false)) (! (get_or after six false))
+                                    (@rank_inst defs i2 22 (list Opd x (tup 2 2)))
+                                    (@rank_inst defs i6 22 (list Opd x (tup 2 6)))
+                                    (@rank_inst defs (get_or u2 k bad) 23 (list Opd n i2))
+                                    (@rank_inst defs (get_or u6 k bad) 23 (list Opd n i6))
+                                    (>= g2 0) (== (.0 t2) 3) (@is_dom_back_edge $1 two g2)
+                                    (== (.0 (.5 (get_or $1 (.0 (get_or (.2 t2) 0 absent)) (@default_blk)))) 0)
+                                    (@rank_inst defs (.1 t2) 70 (list Opd data last))
+                                    (@rank_inst defs last 22 (list Opd x (tup 2 1)))
+                                    (>= g6 0) (== (.0 t6) 3) (@is_dom_back_edge $1 six g6)
+                                    (== (.0 (.5 (get_or $1 (.0 (get_or (.2 t6) 0 absent)) (@default_blk)))) 0)
+                                    (@rank_inst defs index 22 (list Opd x (tup 2 5)))
+                                    (@rank_inst defs (.1 t6) 96 (list Opd read)) (== (.2 nibble) 0)
+                                    ; The called decoder must send zero to variant 0. Check
+                                    ; the actual false path of its three range tests.
+                                    (.0 (.9 decoder)) (== (.0 first) 2) (== (.0 second) 2) (== (.0 third) 2)
+                                    (@rank_inst hd (@rank_arg hd (.1 first) 39 0) 37 (list Opd arg0 (tup 2 48)))
+                                    (@rank_inst hd (@rank_arg hd (.1 second) 39 0) 37 (list Opd arg0 (tup 2 97)))
+                                    (@rank_inst hd (@rank_arg hd (.1 third) 39 0) 37 (list Opd arg0 (tup 2 65)))
+                                    (== (.0 failed) 0) (== (.1 tag) 50) (== (.2 tag) 0))))))))))))))
+            (if valid (@total_ssa_blks_ok $0 $1 (+ $2 1) $3) false))))))
+; Collect all predecessor blocks. An unsupported multiway match inserts a
+; sentinel, so that checking only the first two targets can never earn proof.
+fn cursor_sources([I] I Blk I)->[I]
+ ! (== $ret (let ((targets (@term_targets (.5 $2))))
+   (if (> (list_len targets) 2) (list_push $0 -1)
+     (if (| (== (get_or targets 0 -1) $3) (== (get_or targets 1 -1) $3))
+       (list_push $0 $1) $0)))):
+ (let ((edges (.2 (.5 $2))) (absent (tup -1 (list Opd))))
+   (if (> (list_len edges) 2) (list_push $0 -1)
+     (if (| (== (.0 (get_or edges 0 absent)) $3) (== (.0 (get_or edges 1 absent)) $3))
+       (list_push $0 $1) $0)))
+; The SSA checker establishes type, dominance, reachability and a DAG after
+; removing dominating back edges. The facts below are about those edges only.
+type RankDefs = {I (* I Inst)}
+; header, rank slot, counter, bound, rank operand, countdown, blocks reached
+; without header from entry and exit respectively, definitions, forwarded body,
+; digit/countdown mode, digit operand and stride.
+type RankFacts = (* I I Opd Opd Opd B {I B} {I B} RankDefs I I Opd I)
+fn rank_def(RankDefs Opd)->(* I Inst)
+ ! (== $ret (if (== (.0 $1) 6) (get_or $0 (.1 $1) (tup -1 (@default_inst))) (tup -1 (@default_inst)))):
+ (if (!= (.0 $1) 6) (tup -1 (@default_inst))
+   (match (map_get $0 (.1 $1)) ((_) (tup -1 (@default_inst))) ((d) d)))
+fn rank_inst(RankDefs Opd I [Opd])->B
+ ! (== $ret (& (>= (.0 (@rank_def $0 $1)) 0) (== (.1 (.1 (@rank_def $0 $1))) $2) (== (.6 (.1 (@rank_def $0 $1))) $3))):
+ (let ((d (@rank_def $0 $1)))
+   (if (< (.0 d) 0) false (& (== (.1 (.1 d)) $2) (== (.6 (.1 d)) $3))))
+; If the bound is smaller than the literal start, the exit is mandatory.
+; Only a taken back edge requires 0 <= current < previous.
+fn rank_start(RankDefs Opd Opd Opd)->B
+ ! (== $ret (& (== (.0 $2) 2) (>= (.1 $2) 0)
+       (| (& (== (.1 $2) 0) (== $3 $1))
+          (& (== (.0 $1) 2) (>= (.1 $1) (.1 $2)) (== $3 (tup 2 (w- (.1 $1) (.1 $2)))))
+          (@rank_inst $0 $3 23 (list Opd $1 $2))))):
+ (if (| (!= (.0 $2) 2) (< (.1 $2) 0)) false
+   (if (& (== (.1 $2) 0) (== $3 $1)) true
+     (if (== (.0 $3) 2)
+       (& (== (.0 $1) 2) (<= (.1 $2) (.1 $1)) (== (.1 $3) (w- (.1 $1) (.1 $2))))
+       (@rank_inst $0 $3 23 (list Opd $1 $2)))))
+; The compiler may compute the identical successor twice.
+fn rank_inc(RankFacts Opd)->B
+ ! (== $ret (& (@rank_inst (.8 $0) $1 22 (list Opd (.2 $0) (tup 2 (.12 $0))))
+             (| (< (.9 $0) 0) (== (.0 (@rank_def (.8 $0) $1)) (.9 $0))))):
+ (let ((d (@rank_def (.8 $0) $1)))
+   (& (>= (.0 d) 0) (| (== (.9 $0) (.0 d)) (< (.9 $0) 0))
+      (== (.1 (.1 d)) 22) (== (.6 (.1 d)) (list Opd (.2 $0) (tup 2 (.12 $0))))))
+fn rank_next(RankFacts Opd Opd)->B
+ ! (== $ret (if (.5 $0)
+          (@rank_debit $0 $1 $2)
+          (let ((x (get_or (.6 (.1 (@rank_def (.8 $0) $2))) 1 (tup -1 0))))
+            (& (@rank_inc $0 $1) (@rank_inc $0 x) (@rank_inst (.8 $0) $2 23 (list Opd (.3 $0) x)))))):
+ (let ((r (.1 (@rank_def (.8 $0) $2))) (xs (.6 r)))
+   (if (.5 $0) (@rank_debit $0 $1 $2)
+     (if (| (!= (.1 r) 23) (< (.0 (@rank_def (.8 $0) $2)) 0)) false
+       (& (== (list_len xs) 2) (== (get_or xs 0 (tup -1 0)) (.3 $0))
+          (@rank_inc $0 $1) (@rank_inc $0 (get_or xs 1 (tup -1 0)))))))
+; Fold over all incoming edges, including duplicates and jumps from higher-numbered blocks.
+fn rank_edge(B Edge I I RankFacts)->B
+ ! (== $ret (& $0
+     (| (!= (.0 $1) (.9 $4)) (== $2 (.0 $4)))
+     (| (!= (.0 $1) (.0 $4))
+       (let ((i (get_or (.1 $1) 0 (tup -1 0))) (d (get_or (.1 $1) (.1 $4) (tup -1 0))))
+         (& (| (== $3 1) (== $3 2)) (< (.1 $4) (list_len (.1 $1)))
+           (if (get_or (.6 $4) $2 false)
+             (@rank_seed $4 i d)
+             (& (! (get_or (.7 $4) $2 false)) (@rank_next $4 i d)))))))):
+ (if (| (! $0) (& (== (.0 $1) (.9 $4)) (!= $2 (.0 $4)))) false
+   (if (!= (.0 $1) (.0 $4)) true
+     (if (| (& (!= $3 1) (!= $3 2)) (>= (.1 $4) (list_len (.1 $1)))) false
+       (let ((i (get_or (.1 $1) 0 (tup -1 0))) (d (get_or (.1 $1) (.1 $4) (tup -1 0))))
+         (if (get_or (.6 $4) $2 false)
+           (@rank_seed $4 i d)
+           (if (get_or (.7 $4) $2 false) false (@rank_next $4 i d)))))))
+; Accept max(0,p) as the initial position only when both selections
+; are tied to the same function parameter, position and stable bound.
+fn rank_clamped(RankDefs Opd Opd Opd)->B
+ ! (== $ret (let ((p (@rank_arg $0 $2 41 2)) (c (@rank_arg $0 $3 41 0))
+                  (ds (list Opd $1 $2)) (zero (tup 2 0)))
+        (& (== (.0 p) 3) (== (@rank_arg $0 $2 41 1) zero)
+           (== (list_len (.6 (.1 (@rank_def $0 $2)))) 3)
+           (== (list_len (.6 (.1 (@rank_def $0 $3)))) 3)
+           (== (list_len (.6 (.1 (@rank_def $0 c)))) 2)
+           (@rank_inst $0 (@rank_arg $0 $2 41 0) 34 (list Opd p zero))
+           (== (@rank_arg $0 $3 41 1) zero) (== (@rank_arg $0 c 34 1) zero)
+           (@rank_inst $0 (@rank_arg $0 c 34 0) 23 ds)
+           (@rank_inst $0 (@rank_arg $0 $3 41 2) 23 ds)))):
+ (let ((p (@rank_arg $0 $2 41 2)) (zero (tup 2 0)) (c (@rank_arg $0 $3 41 0))
+       (a (@rank_arg $0 $2 41 0)) (b (@rank_arg $0 c 34 0)) (e (@rank_arg $0 $3 41 2)))
+   (& (== (.0 p) 3) (@rank_inst $0 $2 41 (list Opd a zero p))
+      (@rank_inst $0 a 34 (list Opd p zero))
+      (@rank_inst $0 $3 41 (list Opd c zero e)) (@rank_inst $0 c 34 (list Opd b zero))
+      (@rank_inst $0 b 23 (list Opd $1 $2)) (@rank_inst $0 e 23 (list Opd $1 $2))))
+fn rank_seed(RankFacts Opd Opd)->B
+ ! (== $ret (if (.5 $0) (@rank_budget $0 $1 $2)
+     (if (== (.12 $0) 2) (& (== $1 (tup 2 0)) (== $2 (.3 $0)))
+       (| (@rank_start (.8 $0) (.3 $0) $1 $2) (@rank_clamped (.8 $0) (.3 $0) $1 $2))))):
+ (if (.5 $0) (@rank_budget $0 $1 $2)
+   (if (== (.12 $0) 2) (& (== $1 (tup 2 0)) (== $2 (.3 $0)))
+     (if (== (.0 $1) 2) (@rank_start (.8 $0) (.3 $0) $1 $2)
+       (@rank_clamped (.8 $0) (.3 $0) $1 $2))))
+fn rank_source(B I Blk RankFacts)->B
+ ! (== $ret (& $0 (fold (.2 (.5 $2)) true @rank_edge $1 (.0 (.5 $2)) $3))):
+ (if $0 (fold (.2 (.5 $2)) true @rank_edge $1 (.0 (.5 $2)) $3) false)
+fn rank_arg(RankDefs Opd I I)->Opd
+ ! (== $ret (let ((v (@rank_def $0 $1)))
+      (if (& (>= (.0 v) 0) (== (.1 (.1 v)) $2))
+        (get_or (.6 (.1 v)) $3 (tup -1 0)) (tup -1 0)))):
+ (let ((v (@rank_def $0 $1)))
+   (if (| (< (.0 v) 0) (!= (.1 (.1 v)) $2)) (tup -1 0)
+     (get_or (.6 (.1 v)) $3 (tup -1 0))))
+; Signed digits end when the shifted value agrees with the sign bit.
+fn rank_signed(RankDefs Opd Opd Opd)->B
+ ! (== $ret (let ((a (@rank_arg $0 $1 39 0)) (b (@rank_arg $0 $1 39 1))
+                  (c (@rank_arg $0 $2 39 0)) (e (@rank_arg $0 $2 39 1))
+                  (s (@rank_arg $0 a 32 0)) (bit (@rank_arg $0 b 32 0)))
+      (& (@rank_inst $0 a 32 (list Opd s (tup 2 0))) (@rank_inst $0 b 32 (list Opd bit (tup 2 0)))
+         (@rank_inst $0 c 32 (list Opd s (tup 2 -1))) (@rank_inst $0 e 33 (list Opd bit (tup 2 0)))
+         (@rank_inst $0 s 29 (list Opd $3 (tup 2 7)))
+         (== (@rank_arg $0 bit 25 1) (tup 2 64))
+         (== (list_len (.6 (.1 (@rank_def $0 bit)))) 2)
+         (@rank_inst $0 (@rank_arg $0 bit 25 0) 25 (list Opd $3 (tup 2 127)))))):
+ (let ((s (@rank_arg $0 (@rank_arg $0 $2 39 0) 32 0))
+       (mask (@rank_arg $0 (@rank_arg $0 $2 39 1) 33 0))
+       (low (@rank_arg $0 mask 25 0)))
+   (& (@rank_inst $0 s 29 (list Opd $3 (tup 2 7)))
+      (@rank_inst $0 mask 25 (list Opd low (tup 2 64)))
+      (@rank_inst $0 low 25 (list Opd $3 (tup 2 127)))
+      (@rank_inst $0 (@rank_arg $0 $1 39 0) 32 (list Opd s (tup 2 0)))
+      (@rank_inst $0 (@rank_arg $0 $1 39 1) 32 (list Opd mask (tup 2 0)))
+      (@rank_inst $0 (@rank_arg $0 $2 39 0) 32 (list Opd s (tup 2 -1)))
+      (@rank_inst $0 (@rank_arg $0 $2 39 1) 33 (list Opd mask (tup 2 0)))))
+; 1: nonpositive exit. 2: zero exit from a length. 3: reverse count.
+; Other modes give the minimum budget for a machine integer's digits.
+fn rank_budget(RankFacts Opd Opd)->B
+ ! (== $ret (let ((m (.10 $0)) (defs (.8 $0)))
+     (| (== m 1)
+        (& (| (== m 2) (== m 3)) (== (.1 (.1 (@rank_def defs $2))) 82)
+           (| (== m 2) (@rank_inst defs $1 23 (list Opd $2 (tup 2 1)))))
+        (& (>= m 5) (== (.0 $2) 2) (>= (.1 $2) m)
+           (| (!= m 5) (== (@rank_arg defs $1 25 1) (tup 2 4294967295))))))):
+ (let ((m (.10 $0)))
+   (if (== m 1) true
+     (if (| (== m 2) (== m 3))
+       (& (== (.1 (.1 (@rank_def (.8 $0) $2))) 82)
+          (if (== m 2) true (@rank_inst (.8 $0) $1 23 (list Opd $2 (tup 2 1)))))
+       (& (>= m 5) (== (.0 $2) 2) (>= (.1 $2) m)
+          (if (== m 5) (== (@rank_arg (.8 $0) $1 25 1) (tup 2 4294967295)) true)))))
+fn rank_debit(RankFacts Opd Opd)->B
+ ! (== $ret (let ((m (.10 $0)) (defs (.8 $0)) (x (.11 $0)) (sub (list Opd (.4 $0) (tup 2 1))))
+    (if (== m 3) (& (== $2 x) (@rank_inst defs $1 23 (list Opd x (tup 2 1))))
+     (& (| (@rank_inst defs $2 23 sub)
+           (& (== m 2) (== (@rank_arg defs $2 41 1) (tup 2 0)) (@rank_inst defs (@rank_arg defs $2 41 2) 23 sub)))
+        (| (== m 1) (== m 2)
+           (& (== m 19) (@rank_inst defs $1 19 (list Opd x (tup 2 10))))
+           (& (== m 10) (@rank_inst defs $1 29 (list Opd x (tup 2 7))))
+           (& (== m 5) (@rank_inst defs $1 30 (list Opd x (tup 2 7))))))))):
+ (let ((defs (.8 $0)) (m (.10 $0)) (sub (list Opd (.4 $0) (tup 2 1)))
+       (next (if (& (== m 2) (== (@rank_arg defs $2 41 1) (tup 2 0))) (@rank_arg defs $2 41 2) $2)))
+   (if (== m 3) (& (== $2 (.11 $0)) (@rank_inst defs $1 23 (list Opd $2 (tup 2 1))))
+    (& (@rank_inst defs next 23 sub)
+      (if (| (== m 1) (== m 2)) true
+        (& (| (== m 5) (== m 10) (== m 19))
+           (@rank_inst defs $1 (if (== m 19) 19 (if (== m 5) 30 29))
+             (list Opd (.11 $0) (tup 2 (if (== m 19) 10 7)))))))))
 
+; The only return of this four-block loop is its counter at the upper bound.
+; The safety pass checks the entry, every latch, every operation and all callees.
 fn try_prove_by_total_ssa_composition(ModRec NodeRec)->B:
-  (if (| (!= (.1 $1) 0)
-         (| (!= (.4 $1) 0)
-            (| (@node_is_recursive $1)
-               (| (.0 (.6 $1))
-                  (| (.0 (.7 $1))
-                     (| (.0 (.8 $1))
-                        (| (@node_has_holes $1)
-                           (== (.0 (.9 $1)) false))))))))
-    false
-    (let ((bs (.1 (.9 $1))))
-      (if (@blks_have_back_edge bs 0) false
-        (@total_ssa_blks_ok $0 bs 0))))
+  (if (| (!= (.1 $1) 0) (!= (.4 $1) 0) (> (list_len (.5 $1)) 0)
+         (.0 (.7 $1)) (@node_has_holes $1) (! (.0 (.9 $1)))) false
+    (let ((bs (.1 (.9 $1))) (ps (.1 (.8 $1))) (ds (.1 (.6 $1))))
+      (if (.0 (.6 $1))
+        ; A one-block clamped measure. No postcondition is inferred from
+        ; termination. With a post, require the precise exhausted return.
+        (let ((d (get_or ds 0 (@default_blk))) (di (.4 d))
+              (cmp (get_or di 0 (@default_inst))) (sel (get_or di 1 (@default_inst)))
+              (p (get_or (.6 cmp) 0 (tup -1 0))) (z (tup 2 0)))
+          (& (== (list_len ds) 1) (! (.1 d)) (! (.0 (.2 d))) (! (.0 (.3 d)))
+             (== (list_len di) 2) (== (.1 cmp) 34) (== (.0 p) 3)
+             (== (.6 cmp) (list Opd p z)) (== (.1 sel) 41)
+             (== (.6 sel) (list Opd (tup 6 (.0 cmp)) z p))
+             (== (.0 (.5 d)) 0) (== (.1 (.5 d)) (tup 6 (.0 sel)))
+             (if (! (.0 (.8 $1))) true
+               (let ((a (get_or bs 0 (@default_blk))) (f (get_or bs 1 (@default_blk)))
+                     (x (get_or ps 0 (@default_blk))) (y (get_or ps 1 (@default_blk))) (t (get_or ps 2 (@default_blk)))
+                     (u (get_or (.4 a) 0 (@default_inst))) (v (get_or (.4 x) 0 (@default_inst)))
+                     (c (get_or (.4 f) 0 (@default_inst))) (e (get_or (.4 f) 1 (@default_inst)))
+                     (j (get_or (.4 y) 0 (@default_inst))) (m (get_or (.4 y) 1 (@default_inst)))
+                     (q (get_or (.4 y) 2 (@default_inst))) (no (tup -1 (list Opd))))
+                 (& (== (list_len ps) 3)
+                    (! (| (.1 x) (.1 y) (.1 t) (.0 (.2 x)) (.0 (.2 y)) (.0 (.2 t))
+                          (.0 (.3 x)) (.0 (.3 y)) (.0 (.3 t))))
+                    (== (list_len (.4 a)) 1) (== (list_len (.4 x)) 1)
+                    (== (.1 u) 35) (== (.1 v) 35) (== (.6 u) (list Opd p z)) (== (.6 u) (.6 v))
+                    (== (.0 (.5 a)) 2) (== (.0 (.5 x)) 2)
+                    (== (.1 (.5 a)) (tup 6 (.0 u))) (== (.1 (.5 x)) (tup 6 (.0 v)))
+                    (== (.0 (get_or (.2 (.5 a)) 0 no)) 1)
+                    (== (.0 (get_or (.2 (.5 x)) 0 no)) 1) (== (.0 (get_or (.2 (.5 x)) 1 no)) 2)
+                    (== (list_len (.4 f)) 2) (== (list_len (.4 y)) 3)
+                    (== (.1 c) 1) (== (.1 j) 1) (== (.4 c) (.4 j))
+                    (== (.1 e) 50) (== (.1 m) 50) (== (.2 e) (.2 m)) (== (.3 e) (.3 m))
+                    (== (.6 e) (list Opd (tup 6 (.0 c)))) (== (.6 m) (list Opd (tup 6 (.0 j))))
+                    (== (.0 (.5 f)) 0) (== (.1 (.5 f)) (tup 6 (.0 e)))
+                    (== (.1 q) 32) (== (.6 q) (list Opd (tup 4 0) (tup 6 (.0 m))))
+                    (== (.0 (.5 y)) 0) (== (.1 (.5 y)) (tup 6 (.0 q)))
+                    (== (list_len (.4 t)) 0) (== (.0 (.5 t)) 0) (== (.1 (.5 t)) (tup 1 1)))))
+             (@total_ssa_blks_ok $0 bs 0 (.1 p))))
+        (if (@node_is_recursive $1) false
+      (if (! (.0 (.8 $1))) (@total_ssa_blks_ok $0 bs 0 -1)
+        (if (& (== (list_len bs) 1) (== (list_len ps) 1))
+          (let ((a (get_or bs 0 (@default_blk))) (p (get_or ps 0 (@default_blk)))
+                (n (list_len (.4 a))) (eq (get_or (.4 p) n (@default_inst))))
+            (& (! (.1 p)) (! (.0 (.2 p))) (! (.0 (.3 p)))
+               (== (.0 (.5 a)) 0) (== (.0 (.5 p)) 0)
+               (== (.1 eq) 32) (== (.6 eq) (list Opd (tup 4 0) (.1 (.5 a))))
+               (== (.1 (.5 p)) (tup 6 (.0 eq)))
+               (== (.4 p) (list_push (.4 a) eq))
+               (@total_ssa_blks_ok $0 bs 0 -1)))
+        (if (| (!= (list_len bs) 4) (!= (list_len ps) 1)) false
+          (let ((p (get_or ps 0 (@default_blk))) (pi (.4 p))
+                (length (get_or pi 0 (@default_inst))) (eq (get_or pi 1 (@default_inst)))
+                (entry (.5 (get_or bs 0 (@default_blk))))
+                (h (get_or bs 1 (@default_blk))) (guard (.5 h))
+                (exit (.5 (get_or bs 2 (@default_blk)))) (latch (.5 (get_or bs 3 (@default_blk))))
+                (empty (tup -1 (list Opd))) (start (get_or (.2 entry) 0 empty))
+                (idx (.1 exit)) (defs (@build_reg_defs bs))
+                (end (@rank_arg defs (.1 guard) 37 1)))
+            (& (! (.1 p)) (! (.0 (.2 p))) (! (.0 (.3 p))) (== (list_len pi) 2)
+               (| (== (.1 length) 82) (== (.1 length) 65))
+               (== (.0 (get_or (.6 length) 0 (tup -1 0))) 3)
+               (== (.1 eq) 32) (== (.6 eq) (list Opd (tup 4 0) (tup 6 (.0 length))))
+               (== (.0 (.5 p)) 0) (== (.1 (.5 p)) (tup 6 (.0 eq)))
+               (== (.0 entry) 1) (== (.0 start) 1) (== (get_or (.1 start) 0 (tup -1 0)) (tup 2 0))
+               (.1 h) (== (.0 guard) 2)
+               (== (.0 (get_or (.2 guard) 0 empty)) 2) (== (.0 (get_or (.2 guard) 1 empty)) 3)
+               (== (.0 exit) 0) (== (.0 latch) 1) (== (.0 (get_or (.2 latch) 0 empty)) 1)
+               (@rank_inst defs idx 3 (list Opd (tup 5 0))) (== (.0 (@rank_def defs idx)) 1)
+               (@rank_inst defs (.1 guard) 37 (list Opd idx end))
+               (@rank_inst defs end (.1 length) (.6 length))
+               (@total_ssa_blks_ok $0 bs 0 -1))))))))))
 
 ; 7B. `try_prove_structural_combinator` (`src/verify.rs:5149-5355`)
 fn tabulate_args_ok([Opd] I I)->B ? (>= $1 0) ~ (ssub $2 $1):
@@ -5580,8 +6028,47 @@ fn try_prove_by_measure_induction(ModRec NodeRec)->I:
             (| (| (@blks_call_kind (.1 dec) 0 1 1) (| (@blks_call_kind (.1 pre) 0 1 1) (@blks_call_kind (.1 post) 0 1 1)))
                (& (@node_is_recursive $1) (== (.0 dec) false)))))
           0
-          (let ((p (@prove_by_induction_with $0 $1 acts false)))
+          ; A successful list_get guards every recursive call. Outside the
+          ; list no recursive edge is allowed, even for a wrapped initial rank.
+          (let ((ds (.1 dec)) (bs (.1 body))
+                (walk
+                  (if (| acts (.0 pre) (.0 post) (! (.0 body)) (! (.0 dec)) (!= (list_len ds) 1)) false
+                    (let ((measure (get_or ds 0 (@default_blk))) (end (.5 measure))
+                          (dd (@build_reg_defs ds)) (sub (.1 end))
+                          (n (@rank_arg dd sub 23 0)) (i (@rank_arg dd sub 23 1))
+                          (xs (@rank_arg dd n 82 0))
+                          (entry (.5 (get_or bs 0 (@default_blk)))) (defs (@build_reg_defs bs))
+                          (empty (tup -1 (list Opd)))
+                          (miss (.0 (get_or (.2 entry) 0 empty))) (hit (.0 (get_or (.2 entry) 1 empty))))
+                      (if (! (& (== (list_len (.4 measure)) 2) (== (.0 end) 0)
+                               (== (.0 xs) 3) (== (.0 i) 3)
+                               (@rank_inst dd n 82 (list Opd xs))
+                               (@rank_inst dd sub 23 (list Opd n i))
+                               (== (.0 entry) 3) (> hit 0) (> miss 0) (!= miss hit)
+                               (@rank_inst defs (.1 entry) 84 (list Opd xs i)))) false
+                        (let ((absent (@bfs_cfg bs (list I miss) 0 (map_put (map_new I B) miss true) -1)))
+                          (foldi bs true @list_walk_block defs xs i absent))))))
+                (p (if walk 1 (@prove_by_induction_with $0 $1 acts false))))
             (if (| (!= p 0) (! (& (.0 dec) (@blks_halve (.1 body) 0)))) p (@prove_by_induction_with $0 $1 acts true)))))))
+; Pure SSA without further calls, effects, traps, assertions or inner loops.
+; A self call must use the very same list and its next index.
+fn list_walk_step(B Inst RankDefs Opd Opd B)->B
+ ! (== $ret (& $0
+      (if (== (.1 $1) 96)
+        (& $5 (== (.2 $1) 1) (== (get_or (.6 $1) (.1 $3) (tup -1 0)) $3)
+           (@rank_inst $2 (get_or (.6 $1) (.1 $4) (tup -1 0)) 22 (list Opd $4 (tup 2 1))))
+        (& (< (.1 $1) 96) (| (< (.1 $1) 16) (> (.1 $1) 21)))))):
+ (if (! $0) false
+   (let ((op (.1 $1)))
+     (if (!= op 96) (& (< op 96) (| (< op 16) (> op 21)))
+       (if (| (! $5) (!= (.2 $1) 1)) false
+         (let ((args (.6 $1)) (bad (tup -1 0)) (next (get_or args (.1 $4) bad)))
+           (& (== (get_or args (.1 $3) bad) $3) (@rank_inst $2 next 22 (list Opd $4 (tup 2 1)))))))))
+fn list_walk_block(B I Blk RankDefs Opd Opd {I B})->B
+ ! (== $ret (& $0 (!= (.0 (.5 $2)) 4)
+       (fold (.4 $2) true @list_walk_step $3 $4 $5 (& (> $1 0) (! (get_or $6 $1 false)))))):
+ (if (| (! $0) (== (.0 (.5 $2)) 4)) false
+   (fold (.4 $2) true @list_walk_step $3 $4 $5 (& (> $1 0) (! (get_or $6 $1 false)))))
 
 fn prove_by_induction_with(ModRec NodeRec B B)->I:
   (let ((p (@prove_flat $0 $1 $2 true true 1 $3)))
@@ -6528,22 +7015,321 @@ fn deductive_proof(ModRec NodeRec {S B} B)->(* I S):
   (if (if (get_or $2 "tactic.structural_induction" false) (@try_prove_structural_combinator $0 $1) false)
     (tup 1 "native-structural-induction")
     (if $3 (tup 0 "")
+      ; Compose larger call graphs before expanding their branches. Keep
+      ; the canonical tactic order for leaves and small fan-outs. No
+      ; input or result assumptions are added, and the VM still checks it.
+      (let ((has_adt (get_or $2 "tactic.adt_scalarize" false))
+            (early (& has_adt (! (.0 (.8 $1))) (> (list_len (.1 (.9 $1))) 1)
+                      (> (list_len (@node_dependencies $1)) 2))))
+      (if (if early
+            (@try_prove_by_total_ssa_composition $0 $1) false)
+        (tup 1 "native-total-ssa-composition")
       (let ((p_dbm (@try_prove_with_dbm $1)))
         (if (!= p_dbm 0) (tup p_dbm "native-dbm-zone")
           (let ((p_tup (if (get_or $2 "tactic.tuple_scalarize" false) (@try_prove_with_tuple_scalarize $0 $1) 0)))
             (if (!= p_tup 0) (tup p_tup "native-dbm-zone+tactic.tuple_scalarize")
-              (let ((has_adt (get_or $2 "tactic.adt_scalarize" false))
-                    (p_adt (if has_adt
+              (let ((p_adt (if has_adt
                              (@try_prove_with_adt_cfg_scalarizer_ext $0 $1 false true) 0)))
                 (if (!= p_adt 0) (tup p_adt "native-dbm-zone+tactic.adt_scalarize")
-                  (if (if has_adt (@try_prove_by_total_ssa_composition $0 $1) false)
+                  (if (if (& has_adt (! early)) (@try_prove_by_total_ssa_composition $0 $1) false)
                     (tup 1 "native-total-ssa-composition")
                     (let ((p_join (if (get_or $2 "tactic.acyclic_select_join_coalescing" false)
                                     (@try_prove_with_dbm_ext $1 true) 0)))
                       (if (!= p_join 0) (tup p_join "native-dbm-zone+tactic.acyclic_select_join_coalescing")
                         (let ((p_ind (if (get_or $2 "tactic.measure_induction" false)
                                        (@try_prove_by_measure_induction $0 $1) 0)))
-                          (tup p_ind (if (== p_ind 0) "" "native-measure-induction"))))))))))))))
+                          (if (if (& has_adt (== p_ind 0)) (@try_result_equivalence $0 $1) false)
+                            (tup 1 "native-result-equivalence")
+                            (tup p_ind (if (== p_ind 0) "" "native-measure-induction")))))))))))))))))
+; Equality of pure acyclic result expressions. Term identity uses a full
+; structural key, including callee identity and all arguments. Negative tags
+; are reserved for Booleans, integers, parameters, unit, tags and payloads.
+type QTerm = (* I I Bytes [I])
+type QArena = (* [QTerm] {QTerm I} I)
+type QResult = (* QArena I)
+type QArgs = (* QArena [I])
+type QEnv = (* [I] I [I] {I I})
+fn q_failure(QArena)->QResult
+ ! (& (< (.2 (.0 $ret)) 0) (== (.1 $ret) -1)):
+ (tup (tup (.0 $0) (.1 $0) -1) -1)
+fn q_intern(QArena QTerm)->QResult
+ ! (| (< (.2 (.0 $ret)) 0) (== (list_get (.0 (.0 $ret)) (.1 $ret)) (some O<QTerm> $1))):
+ (let ((n (list_len (.0 $0))) (k (get_or (.1 $0) $1 -1)))
+   (if (| (<= (.2 $0) 0) (> n 2048)) (@q_failure $0)
+     (if (< k 0)
+       (tup (tup (list_push (.0 $0) $1) (map_put (.1 $0) $1 n) (w- (.2 $0) 1)) n)
+       (if (== (list_get (.0 $0) k) (some O<QTerm> $1))
+         (tup (tup (.0 $0) (.1 $0) (w- (.2 $0) 1)) k) (@q_failure $0)))))
+fn q_term(QArena I I [I])->QResult
+ ! (| (< (.2 (.0 $ret)) 0)
+       (== (list_get (.0 (.0 $ret)) (.1 $ret)) (some O<QTerm> (tup $1 $2 (@empty_bytes) $3)))):
+ (@q_intern $0 (tup $1 $2 (@empty_bytes) $3))
+fn q_initial()->QArena
+ ! (& (== (list_len (.0 $ret)) 2) (== (.2 $ret) 10000)):
+ (.0 (@q_term (.0 (@q_term (tup (list QTerm) (map_new QTerm I) 10002) -1 0 (list I))) -1 1 (list I)))
+fn q_ref(QArena I)->QResult
+ ! (| (< (.2 (.0 $ret)) 0) (& (== (.1 $ret) $1) (>= $1 0) (< $1 (list_len (.0 $0))))):
+ (if (| (< $1 0) (>= $1 (list_len (.0 $0)))) (@q_failure $0) (tup $0 $1))
+fn q_read(QArena Opd QEnv)->QResult
+ ! (| (< (.2 (.0 $ret)) 0) (& (>= (.1 $ret) 0) (< (.1 $ret) (list_len (.0 (.0 $ret)))))):
+ (let ((k (.0 $1)) (i (.1 $1)))
+   (if (== k 0) (@q_term $0 -4 0 (list I))
+   (if (== k 1) (@q_ref $0 (if (== i 0) 0 1))
+   (if (== k 2) (@q_term $0 -2 i (list I))
+   (@q_ref $0 (if (== k 3) (get_or (.0 $2) i -1)
+              (if (== k 4) (.1 $2)
+              (if (== k 5) (get_or (.2 $2) i -1)
+              (if (== k 6) (get_or (.3 $2) i -1) -1)))))))))
+fn q_operand(QArgs Opd QEnv)->QArgs
+ ! (== (.1 $ret) (list_push (.1 $0) (.1 (@q_read (.0 $0) $1 $2)))):
+ (let ((r (@q_read (.0 $0) $1 $2))) (tup (.0 r) (list_push (.1 $0) (.1 r))))
+fn q_input(QArgs I)->QArgs
+ ! (== (list_len (.1 $ret)) (sadd (list_len (.1 $0)) 1)):
+ (let ((r (@q_term (.0 $0) -3 (list_len (.1 $0)) (list I $1))))
+   (tup (.0 r) (list_push (.1 $0) (.1 r))))
+fn q_primitive(QArena Inst [I])->QResult
+ ! (| (< (.2 (.0 $ret)) 0) (& (>= (.1 $ret) 0) (< (.1 $ret) (list_len (.0 (.0 $ret)))))):
+ (let ((k (.1 $1)))
+  (if (== k 3) (@q_ref $0 (get_or $2 0 -1))
+   (if (& (== k 96) (== (.2 $1) 0)) (@q_intern $0 (tup 96 0 (.5 $1) $2))
+    (if (| (== k 23) (& (>= k 32) (<= k 41)) (== k 48) (== k 49)
+           (== k 81) (== k 82) (== k 84) (== k 88))
+       (@q_term $0 k (if (| (== k 49) (== k 81)) (.2 $1) 0) $2)
+       (@q_failure $0)))))
+; The lowerer also refuses a cyclic path by exhausting its depth bound.
+fn q_straight(B Blk)->B
+ ! (== $ret (& $0 (! (.1 $1)))):
+ (if (.1 $1) false $0)
+fn q_safe(ModRec NodeRec)->B
+ ! (| (! $ret) (& (== (.1 $1) 0) (== (.4 $1) 0) (! (.0 (.7 $1))) (.0 (.9 $1)))):
+ (if (| (!= (.1 $1) 0) (!= (.4 $1) 0) (@node_is_recursive $1)
+        (.0 (.6 $1)) (.0 (.7 $1)) (@node_has_holes $1) (! (.0 (.9 $1))) (! (.0 (.8 $1)))) false
+   (let ((bs (.1 (.9 $1))) (ps (.1 (.8 $1))))
+    (if (| (> (list_len bs) 40) (> (list_len ps) 40)) false
+     (if (& (fold bs true @q_straight) (fold ps true @q_straight))
+       (& (@total_ssa_blks_ok $0 bs 0 -1) (@total_ssa_blks_ok $0 ps 0 -1)) false))))
+; Split pure control flow at branches and join by symbolic selection. Unlike
+; a merge of abstract states this retains the correlation with the guard.
+fn q_lower(I ModRec QArena [Blk] I I QEnv I)->QResult ~ (clamp $0 0 384)
+ ! (| (< (.2 (.0 $ret)) 0) (& (>= (.1 $ret) 0) (< (.1 $ret) (list_len (.0 (.0 $ret)))))):
+ (if (| (<= $0 0) (> $0 384) (<= (.2 $2) 0) (< $4 0) (>= $4 (list_len $3))) (@q_failure $2)
+  (let ((b (get_or $3 $4 (@default_blk))) (is (.4 b)) (d (w- $0 1))
+        (ar (tup (.0 $2) (.1 $2) (w- (.2 $2) 1))))
+   (if (< $5 (list_len is))
+    (let ((i (get_or is $5 (@default_inst))) (a (fold (.6 i) (tup ar (list I)) @q_operand $6))
+          (cal (get_or (.3 $1) (.5 i) (@default_node)))
+          (inline (if (& (> $7 0) (== (.1 i) 96) (== (.2 i) 0)
+                       (| (> $7 2) (& (<= (list_len (.1 (.9 cal))) 6) (| (> $7 1) (> (list_len (.1 (.9 cal))) 1))))) (@q_safe $1 cal) false))
+          (r (if inline (@q_lower d $1 (.0 a) (.1 (.9 cal)) 0 0 (tup (.1 a) -1 (list I) (map_new I I)) $7)
+                        (@q_primitive (.0 a) i (.1 a))))
+          (env (tup (.0 $6) (.1 $6) (.2 $6) (map_put (.3 $6) (.0 i) (.1 r)))))
+      (@q_lower d $1 (.0 r) $3 $4 (w+ $5 1) env $7))
+    (let ((t (.5 b)) (k (.0 t)) (es (.2 t)) (e (get_or es 0 (tup -1 (list Opd))))
+          (f (get_or es 1 (tup -1 (list Opd)))))
+     (if (== k 0) (@q_read ar (.1 t) $6)
+     (if (== k 1)
+        (let ((a (fold (.1 e) (tup ar (list I)) @q_operand $6)))
+          (@q_lower d $1 (.0 a) $3 (.0 e) 0 (tup (.0 $6) (.1 $6) (.1 a) (.3 $6)) $7))
+     (if (| (& (!= k 2) (!= k 3)) (!= (list_len es) 2)
+            (!= (list_len (.1 e)) 0) (!= (list_len (.1 f)) 0)) (@q_failure ar)
+       (let ((c (@q_read ar (.1 t) $6)) (sum (== k 3))
+             (p (if sum (@q_term (.0 c) -5 0 (list I (.1 c))) c))
+             (x (if sum (@q_term (.0 p) -6 0 (list I (.1 c))) p))
+             (a (@q_lower d $1 (.0 x) $3 (.0 e) 0
+                   (tup (.0 $6) (.1 $6) (if sum (list I (.1 x)) (list I)) (.3 $6)) $7))
+             (y (if sum (@q_term (.0 a) -6 1 (list I (.1 c))) a))
+             (z (@q_lower d $1 (.0 y) $3 (.0 f) 0
+                   (tup (.0 $6) (.1 $6) (if sum (list I (.1 y)) (list I)) (.3 $6)) $7)))
+         (@q_term (.0 z) 41 0 (if sum (list I (.1 p) (.1 z) (.1 a)) (list I (.1 p) (.1 a) (.1 z))))))))))))
+fn q_at(QArena I)->QTerm
+ ! (== $ret (get_or (.0 $0) $1 (tup -10 0 (@empty_bytes) (list I)))):
+ (get_or (.0 $0) $1 (tup -10 0 (@empty_bytes) (list I)))
+fn q_not(QArena I)->QResult
+ ! (| (> $1 1) (== (.1 $ret) (if (== $1 0) 1 0))):
+ (if (<= $1 1) (tup $0 (if (== $1 0) 1 0))
+   (let ((t (@q_at $0 $1)))
+     (if (== (.0 t) 38) (@q_ref $0 (get_or (.3 t) 0 -1))
+       (@q_term $0 38 0 (list I $1)))))
+fn q_join(QArena I I I)->QResult
+ ! (| (!= $2 $3) (== (.1 $ret) $2)):
+ (let ((stop (if (== $1 39) 0 1)))
+   (if (== $2 $3) (tup $0 $2)
+   (if (| (== $2 stop) (== $3 stop)) (tup $0 stop)
+   (if (<= $2 1) (tup $0 $3)
+   (if (<= $3 1) (tup $0 $2)
+     (@q_term $0 $1 0 (if (< $2 $3) (list I $2 $3) (list I $3 $2))))))))
+fn q_compare(QArena I I I)->QResult
+ ! (| (!= $2 $3) (== (.1 $ret) (if (== $1 32) 1 0))):
+ (let ((a (@q_at $0 $2)) (b (@q_at $0 $3)) (eq (== $1 32)))
+   (if (== $2 $3) (tup $0 (if eq 1 0))
+   (if (& (== (.0 a) -2) (== (.0 b) -2))
+     (tup $0 (if (if eq (== (.1 a) (.1 b)) (< (.1 a) (.1 b))) 1 0))
+   (if (& eq (== $2 1)) (tup $0 $3)
+   (if (& eq (== $3 1)) (tup $0 $2)
+   (if (& eq (== $2 0)) (@q_not $0 $3)
+   (if (& eq (== $3 0)) (@q_not $0 $2)
+     (@q_term $0 $1 0 (if (& eq (> $2 $3)) (list I $3 $2) (list I $2 $3))))))))))
+; Equality with a concrete product is equality at every slot. Equality with
+; a finite list constructor additionally requires the exact length. Payloads
+; may be arbitrary outside the range, where length equality already fails.
+fn q_slot(QResult I I I I)->QResult
+ ! (| (!= (.1 $0) 0) (== (.1 $ret) 0)):
+ (if (== (.1 $0) 0) $0
+   (let ((a (.0 $0))
+         (field (if (== $4 48)
+                  (let ((v (@q_at a $3)))
+                    (if (== (.0 v) 48) (@q_ref a (get_or (.3 v) $1 -1))
+                      (@q_term a 49 $1 (list I $3))))
+                  (let ((idx (@q_term a -2 $1 (list I)))
+                        (g (@q_term (.0 idx) 84 0 (list I $3 (.1 idx)))))
+                    (@q_term (.0 g) -6 1 (list I (.1 g))))))
+         (eq (@q_compare (.0 field) 32 (.1 field) $2)))
+     (@q_join (.0 eq) 39 (.1 $0) (.1 eq))))
+fn q_ext(QArena QTerm I)->QResult
+ ! (| (< (.2 (.0 $ret)) 0) (& (>= (.1 $ret) 0) (< (.1 $ret) (list_len (.0 (.0 $ret)))))):
+ (let ((k (.0 $1)) (xs (.3 $1))
+       (init (if (== k 48) (tup $0 1)
+                (let ((n (@q_term $0 82 0 (list I $2)))
+                      (len (@q_term (.0 n) -2 (list_len xs) (list I))))
+                  (@q_compare (.0 len) 32 (.1 n) (.1 len))))))
+    (let ((r (foldi xs init @q_slot $2 k))) (@q_ref (.0 r) (.1 r))))
+; Distribute constructor equality through a conditional before introducing
+; projections, retaining the very same payload term on both sides.
+fn q_product(QArena QTerm I I)->QResult
+ ! (| (< (.2 (.0 $ret)) 0) (& (>= (.1 $ret) 0) (< (.1 $ret) (list_len (.0 (.0 $ret)))))):
+ (let ((v (@q_at $0 $3)))
+   (if (!= (.0 v) 41) (@q_ext $0 $1 $3)
+      (let ((args (.3 v)) (x (get_or args 0 -1))
+            (yes (@q_compare $0 32 (get_or args 1 -1) $2))
+            (no (@q_compare (.0 yes) 32 (get_or args 2 -1) $2)))
+        (@q_term (.0 no) 41 0 (list I x (.1 yes) (.1 no))))))
+fn q_equality(QArena I I)->QResult
+ ! (| (!= $1 $2) (== (.1 $ret) 1)):
+ (let ((a (@q_at $0 $1)) (b (@q_at $0 $2)))
+    (if (== $1 $2) (tup $0 1)
+    (if (| (== (.0 b) 48) (== (.0 b) 81)) (@q_product $0 b $2 $1)
+    (if (| (== (.0 a) 48) (== (.0 a) 81)) (@q_product $0 a $1 $2)
+      (@q_compare $0 32 $1 $2)))))
+; Every rewrite is local. Case assumptions only replace the chosen Boolean
+; and, in an equality's true case, one operand by the equal operand.
+fn q_reduce(QArena QTerm)->QResult
+ ! (| (< (.2 (.0 $ret)) 0) (& (>= (.1 $ret) 0) (< (.1 $ret) (list_len (.0 (.0 $ret)))))):
+ (let ((k (.0 $1)) (s (.1 $1)) (args (.3 $1))
+       (x (get_or args 0 -1)) (y (get_or args 1 -1)) (z (get_or args 2 -1))
+       (a (@q_at $0 x)))
+   (let ((r
+   (if (== k -8)
+      (if (| (== x 0) (== y 1) (== x y)) (tup $0 1)
+        (if (== x 1) (@q_ref $0 y) (@q_intern $0 $1)))
+   (if (== k 41)
+     (if (| (== x 1) (== y z)) (@q_ref $0 y)
+     (if (== x 0) (@q_ref $0 z)
+     (if (& (== y 1) (== z 0)) (@q_ref $0 x)
+     (if (& (== y 0) (== z 1)) (@q_not $0 x)
+     (if (== y 0) (let ((nx (@q_not $0 x))) (@q_join (.0 nx) 39 (.1 nx) z))
+     (if (== z 0) (@q_join $0 39 x y)
+        (@q_intern $0 $1)))))))
+   (if (== k 38) (@q_not $0 x)
+   (if (| (== k 39) (== k 40)) (@q_join $0 k x y)
+   (if (& (>= k 32) (<= k 37))
+     (let ((swap (| (== k 35) (== k 36)))
+           (r (if (< k 34) (@q_equality $0 x y) (@q_compare $0 34 (if swap y x) (if swap x y)))))
+       (if (| (== k 33) (== k 35) (== k 37)) (@q_not (.0 r) (.1 r)) r))
+   (if (& (== k 49) (== (.0 a) 48)) (@q_ref $0 (get_or (.3 a) s -1))
+   (if (& (== k 82) (== (.0 a) 81)) (@q_term $0 -2 (list_len (.3 a)) (list I))
+   (if (& (== k -5) (== (.0 a) 84))
+     (let ((xs (get_or (.3 a) 0 -1)) (idx (get_or (.3 a) 1 -1)) (it (@q_at $0 idx)))
+       (if (== (.0 it) -2)
+         (if (< (.1 it) 0) (tup $0 0)
+           (let ((n (@q_term $0 82 0 (list I xs)))) (@q_compare (.0 n) 34 idx (.1 n))))
+         (@q_intern $0 $1)))
+     (@q_intern $0 $1)))))))))))
+     (@q_ref (.0 r) (.1 r))))
+type QCase = (* I I I I QTerm)
+fn q_index(I [I])->I
+ ! (== $ret (get_or $1 $0 -1)):
+ (get_or $1 $0 -1)
+fn q_step(QArgs I QTerm QCase)->QArgs
+ ! (== (list_len (.1 $ret)) (sadd (list_len (.1 $0)) 1)):
+ (let ((a (.0 $0)) (ids (.1 $0))
+       (r (if (== $1 (.0 $3)) (@q_ref a (.1 $3))
+           (if (== $1 (.2 $3))
+             (if (< (.3 $3) $1) (@q_ref a (get_or ids (.3 $3) -1))
+                 (if (== (.0 (.4 $3)) -2) (@q_intern a (.4 $3)) (@q_failure a)))
+             (if (== (.0 $2) -3) (@q_intern a $2)
+               (@q_reduce a (tup (.0 $2) (.1 $2) (.2 $2) (map (.3 $2) @q_index ids))))))))
+   (tup (.0 r) (list_push ids (.1 r))))
+fn q_rebuild(QResult I I)->QResult
+ ! (| (< (.2 (.0 $ret)) 0) (& (>= (.1 $ret) 0) (< (.1 $ret) (list_len (.0 (.0 $ret)))))):
+ (let ((a (.0 $0)) (p (@q_at a $1))
+       (eq (& (== (.0 p) 32) (== $2 1)))
+       (x (if eq (get_or (.3 p) 0 -1) -1)) (y (if eq (get_or (.3 p) 1 -1) -1))
+       (swap (== (.0 (@q_at a y)) -2)) (v (if swap y x))
+       (rule (tup $1 $2 (if swap x y) v (@q_at a v)))
+       (r (foldi (.0 a) (tup (@q_initial) (list I)) @q_step rule)))
+    (if (< (.2 a) 0) (@q_failure a) (@q_ref (.0 r) (get_or (.1 r) (.1 $0) -1))))
+fn q_first(I I [I])->I
+ ! (== $ret (if (> $0 1) $0 (get_or $2 $1 -1))):
+ (if (> $0 1) $0 (get_or $2 $1 -1))
+fn q_choice([I] I QTerm)->[I]
+ ! (== (list_len $ret) (sadd (list_len $0) 1)):
+ (let ((k (.0 $2)) (args (.3 $2)) (x (get_or args 0 -1))
+       (child (if (== k -3) -1 (fold args -1 @q_first $0)))
+       (pick (if (& (>= k 38) (<= k 41)) (let ((c (get_or $0 x -1))) (if (> c 1) c x))
+         (if (> child 1) child (if (| (== k 32) (== k 34) (== k -5)) $1 -1)))))
+    (list_push $0 pick))
+; An antecedent conjunction supplies facts without needing to enumerate
+; the tests buried inside each fact's operands.
+fn q_premise(I QArena I I)->I ~ (clamp $0 0 96)
+ ! (| (== $ret -1) (> $ret 1)):
+ (if (| (<= $0 0) (> $0 96) (<= $2 1)) -1
+   (let ((v (@q_at $1 $2)) (k (.0 v)) (x (get_or (.3 v) 0 -1)))
+      (if (== k 39)
+        (@q_premise (w- $0 1) $1 (if (== $3 0) (get_or (.3 v) 1 -1) x) $3)
+      (if (| (== k 38) (== k 40)) (@q_premise (w- $0 1) $1 x $3)
+        (if (== k 41) -1 $2)))))
+; Prefer a known length comparison over splitting individual bounds on
+; that length. This is a choice of Boolean case, never an assumed bound.
+fn q_length(I I QTerm I QArena)->I
+ ! (| (== $ret $0) (& (== $ret $1) (== (.0 $2) 32))):
+ (if (| (> $0 1) (!= (.0 $2) 32)) $0
+   (let ((x (get_or (.3 $2) 0 -1)) (y (get_or (.3 $2) 1 -1)))
+     (if (| (& (== x $3) (== (.0 (@q_at $4 y)) -2)) (& (== y $3) (== (.0 (@q_at $4 x)) -2))) $1 $0)))
+fn q_select(QArena I)->I
+ ! (| (== $ret $1) (== (.0 (@q_at $0 $ret)) 32)):
+ (let ((p (@q_at $0 $1)) (y (get_or (.3 p) 1 -1)))
+   (if (& (== (.0 p) 34) (== (.0 (@q_at $0 y)) 82))
+      (let ((i (foldi (.0 $0) -1 @q_length y $0))) (if (> i 1) i $1)) $1))
+; Both subtrees must close. Budget exhaustion, an unknown term or a false
+; leaf is a refusal. The budget threads through siblings as well as depth.
+fn q_prove(I I QResult)->I ~ (clamp $0 0 96)
+ ! (& (>= $ret -1) (| (== $ret -1) (< $ret $1))):
+ (let ((a (.0 $2)) (r (.1 $2)))
+  (if (| (<= $0 0) (> $0 96) (<= $1 0) (< (.2 a) 0) (<= r 0)) -1
+   (if (== r 1) (w- $1 1)
+     (let ((goal (@q_at a r))
+           (fact (if (== (.0 goal) -8) (@q_premise 96 a (get_or (.3 goal) 0 -1) (.1 goal)) -1))
+           (p (if (> fact 1) fact (@q_select a (get_or (foldi (.0 a) (list I) @q_choice) r -1)))) (d (w- $0 1)))
+       (if (<= p 1) -1
+         (let ((left (@q_prove d (w- $1 1) (@q_rebuild $2 p 0))))
+           (if (< left 0) -1 (@q_prove d left (@q_rebuild $2 p 1)))))))))
+fn q_both(QResult)->B
+ ! (| (! $ret) (>= (.2 (.0 $0)) 0)):
+ (let ((a (.0 $0)) (t (@q_at a (.1 $0))) (x (get_or (.3 t) 0 -1)) (y (get_or (.3 t) 1 -1)))
+  (if (| (< (.2 a) 0) (!= (.0 t) 32) (!= (.0 (@q_at a x)) 39) (!= (.0 (@q_at a y)) 39)) false
+     (if (< (@q_prove 96 256 (@q_term a -8 0 (list I x y))) 0) false
+       (>= (@q_prove 96 256 (@q_term a -8 1 (list I y x))) 0))))
+fn q_attempt(ModRec NodeRec I)->B
+ ! (| (! $ret) (& (.0 (.8 $1)) (.0 (.9 $1)))):
+ (let ((args (fold (.2 $1) (tup (@q_initial) (list I)) @q_input))
+       (b (@q_lower 384 $0 (.0 args) (.1 (.9 $1)) 0 0 (tup (.1 args) -1 (list I) (map_new I I)) $2))
+       (p (@q_lower 384 $0 (.0 b) (.1 (.8 $1)) 0 0 (tup (.1 args) (.1 b) (list I) (map_new I I)) $2)))
+   (if (| (! (.0 (.8 $1))) (! (.0 (.9 $1))) (< (.2 (.0 p)) 0)) false
+     (let ((r (@q_rebuild p -1 -1))) (if (@q_both (@q_rebuild (@q_rebuild (@q_rebuild r -1 -1) -1 -1) -1 -1)) true (>= (@q_prove 96 640 r) 0)))))
+fn try_result_equivalence(ModRec NodeRec)->B
+ ! (| (! $ret) (& (@q_safe $0 $1) (.0 (.8 $1)))):
+ (if (! (@q_safe $0 $1)) false
+   (if (@q_attempt $0 $1 0) true (if (@q_attempt $0 $1 1) true (if (@q_attempt $0 $1 2) true (@q_attempt $0 $1 3)))))
 
 ; Whether the precondition can be shown to admit no input, whatever the function does with one. Only worth asking when no sample met it.
 fn excludes_every_input(ModRec NodeRec)->B:

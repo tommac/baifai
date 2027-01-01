@@ -1,0 +1,52 @@
+!bf2 arena
+!use "rebuilt.bf" (@wire.parse_type @wire.parse_type_walk @type_pool.init)
+type JNode = (* I I S [I] {S I})
+type Answer = (+ S (* I [(* I [I])] {(* I [I]) I}))
+
+; The same entry appears in two fields. The first visit cannot poison its sibling.
+test shared:
+ (let ((p (@type_pool.init)) (nil (map_new S I)) (empty (list_new I))
+       (root (tup 5 0 "" empty (map_put nil "tuple" 1)))
+       (pair (tup 4 0 "" (list I 2 2) nil))
+       (box (tup 5 0 "" empty (map_put nil "list" 3)))
+       (leaf (tup 3 0 "i64" empty nil))
+       (x (tup 18 (list I 2))) (y (tup 16 (list I 5 5))))
+  (assert (== (@wire.parse_type (list JNode root pair box leaf) 0 (.0 p) (.1 p))
+              (ok Answer (tup 6 (list_push (list_push (.0 p) x) y)
+                                (map_put (map_put (.1 p) x 5) y 6))))))
+
+test map_order:
+ (let ((p (@type_pool.init)) (nil (map_new S I)) (empty (list_new I))
+       (root (tup 5 0 "" empty (map_put nil "map" 2)))
+       (leaf (tup 3 0 "bool" empty nil))
+       (pair (tup 4 0 "" (list I 3 1) nil))
+       (key (tup 3 0 "String" empty nil)) (x (tup 19 (list I 4 1))))
+  (assert (== (@wire.parse_type (list JNode root leaf pair key) 0 (.0 p) (.1 p))
+              (ok Answer (tup 5 (list_push (.0 p) x) (map_put (.1 p) x 5))))))
+
+test sum_order:
+ (let ((p (@type_pool.init)) (nil (map_new S I)) (empty (list_new I))
+       (root (tup 5 0 "" empty (map_put nil "sum" 2)))
+       (leaf (tup 3 0 "bytes" empty nil)) (pair (tup 4 0 "" (list I 1 3) nil))
+       (key (tup 3 0 "unit" empty nil)) (x (tup 17 (list I 3 0))))
+  (assert (== (@wire.parse_type (list JNode root leaf pair key) 0 (.0 p) (.1 p))
+              (ok Answer (tup 5 (list_push (.0 p) x) (map_put (.1 p) x 5))))))
+
+test indirect:
+ (let ((p (@type_pool.init)) (nil (map_new S I)) (empty (list_new I))
+       (a (tup 5 0 "" empty (map_put nil "list" 1)))
+       (b (tup 5 0 "" empty (map_put nil "list" 0)))
+       (leaf (tup 3 0 "i64" empty nil)))
+  (assert (== (@wire.parse_type (list JNode a b leaf) 0 (.0 p) (.1 p))
+              (err Answer "E_WIRE: cyclic type specification"))))
+
+test bad_link:
+ (let ((p (@type_pool.init)) (nil (map_new S I)) (empty (list_new I))
+       (a (tup 5 0 "" empty (map_put nil "list" 9223372036854775807)))
+       (leaf (tup 3 0 "i64" empty nil))
+       (bad (err Answer "E_WIRE: invalid type specification")))
+  (assert (& (== (@wire.parse_type (list JNode a leaf) 0 (.0 p) (.1 p)) bad)
+             (== (@wire.parse_type (list_new JNode) 0 (.0 p) (.1 p)) bad)
+             (== (@wire.parse_type (list JNode leaf) -1 (.0 p) (.1 p)) bad)
+             (== (@wire.parse_type_walk (list JNode leaf) 0 (.0 p) (.1 p)
+                  -9223372036854775808 (map_new I I)) bad))))
