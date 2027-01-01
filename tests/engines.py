@@ -491,6 +491,7 @@ class Make:
             new = E("I")
             if new.op == "const": new.a &= (1 << wide) - 1   # a written number that doesn't fit is refused, also behind a `let`
             elif new.op == "let": new = op("band", new, number((1 << wide) - 1))
+            elif new.op == "var" and new.a.startswith("v"): new = op("w+", new, number(0))   # and behind a name; of a computed one the low bits count
             return op("putbits", old, number(low), number(wide), new)
         if t == "B":
             way = r.random()
@@ -1537,7 +1538,7 @@ def main():
         late_proof()
         # Keep the byte list hidden behind a local name and the inlined calls
         # whose literal remainders made the two safety checks disagree.
-        for case in ("238608f343/243", "small-guard-check/11", "3eb40b30fb/244", "d1fa5b35db/145", "2a9ba3e1a2/386", "141130f531/159", "3d777068b2/236"):
+        for case in ("238608f343/243", "small-guard-check/11", "3eb40b30fb/244", "d1fa5b35db/145", "2a9ba3e1a2/386", "141130f531/159", "3d777068b2/236", "e8a643e2e4/306"):
             seed, wrong, count, _ = one((case, False, ""))
             if wrong or count.get("refused") or count.get("proofs without an end"): sys.exit(f"{seed}: {wrong or dict(count)}")
     if a.linux and subprocess.run(["docker", "image", "inspect", gate.IMAGE], stdin=subprocess.DEVNULL, capture_output=True).returncode: return print("no container here, only GitHub's machines run this")
