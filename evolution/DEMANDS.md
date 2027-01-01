@@ -14,7 +14,7 @@ Each demand stands here once. Its state is what its small programs did when this
 |---|---|---|---|---|---|---|---|
 | closing-brackets | A closing bracket that closes nothing is taken out when only one deletion compiles | language | 329 | 297 (343) |  | 14 | open |
 | loops | A loop is said where it is used, can stop early and needs no written measure | language | 93 | 0 (7) | 8287 in 671 | 11 | open |
-| what-a-verdict-rests-on | A verdict is never given over nothing or by mistake, and it says what it took as given and who made it | proof | 76 |  |  | 76 | open |
+| what-a-verdict-rests-on | A verdict is never given over nothing or by mistake, and it says what it took as given and who made it | proof | 77 |  |  | 77 | open |
 | arithmetic-in-proofs | Safe arithmetic is one step for the prover, and ways that meet again are followed once | proof | 71 | 52 (134) | 175 in 113 | 18 | open |
 | type-from-place | none, (some x), (ok x) and (err e) take their type from the place they stand in | language | 58 | 20 (12) | 3541 in 251 | 3 | open |
 | free-names | A word is refused as a name only where it could be read in two ways | language | 47 | 46 (0) |  | 1 | open |

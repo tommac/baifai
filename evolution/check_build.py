@@ -25,6 +25,23 @@ def require(condition, msg):
         raise ValueError(msg)
 
 
+def check_beacon_certificates(proof, image):
+    """Catch a search-order change before the standalone VM compares the two builds."""
+    pins = json.loads((ROOT / "native/standalone/beacon.json").read_bytes())
+    require(proof["program_id"] == pins["program"] and proof["guest"]["sha256"] == pins["guest_sha256"],
+            "Beacon program or uncertified guest differs from standalone")
+    expected = pins["certificates"]
+    rows = proof["verification"]
+    require(len(rows) == len(expected) == 11 and {r["node_id"] for r in rows} == set(expected),
+            "Beacon certificate coverage differs from standalone")
+    for row in rows:
+        prior, current = expected[row["node_id"]], row["certificate"]
+        require(current == prior and current["status"] == "proven",
+                f"Beacon certificate changed for {row['alias']} from {prior} to {current}")
+    require(hashlib.sha256(image).hexdigest() == pins["certified_sha256"],
+            "Beacon certified image differs from standalone")
+
+
 def env():
     return dict(os.environ, BAIFAI_COMPILER=str(GUEST))
 
@@ -469,6 +486,7 @@ def main():
                 require({t["name"] for t in result["tests"]} == {"rollback", "generations"},
                         "missing recovery feature tests")
             if source == "baifaiWbServer/server.bfc":
+                check_beacon_certificates(proof, (OUT / binary).read_bytes())
                 web = web_evidence(iterations, result, guest)
         modules[source] = dict(program=proof["program_id"],
                                binary_sha256=hashlib.sha256((OUT / binary).read_bytes()).hexdigest(),
