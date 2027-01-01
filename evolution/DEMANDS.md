@@ -1,6 +1,6 @@
 # What the language is asked for
 
-<!-- `make demands` writes this file. Change evolution/demands, not this. -->
+<!-- `make demands` writes this file. Change evolution/demands, not this. After a merge conflict in here, run it again. -->
 
 Each demand stands here once. Its state is what its small programs did when this list was made, and the demand with the most evidence comes first: **the top of the first table is what to build next.** Every row of the [record](ITERATIONS.md) and its [ledger](ledger) belongs to one demand. Rows that ask nothing of the language belong to `demands/none.txt`.
 
@@ -13,7 +13,7 @@ Each demand stands here once. Its state is what its small programs did when this
 | Demand | What will be true | Area | Cost | Refused | Places in programs | Rows | State |
 |---|---|---|---|---|---|---|---|
 | closing-brackets | A closing bracket that closes nothing is taken out when only one deletion compiles | language | 329 | 297 (343) |  | 14 | open |
-| loops | A loop is said where it is used, can stop early and needs no written measure | language | 93 |  | 8287 in 671 | 11 | open |
+| loops | A loop is said where it is used, can stop early and needs no written measure | language | 93 | 0 (7) | 8287 in 671 | 11 | open |
 | arithmetic-in-proofs | Safe arithmetic is one step for the prover, and ways that meet again are followed once | proof | 65 | 52 (134) | 175 in 113 | 12 | open |
 | type-from-place | none, (some x), (ok x) and (err e) take their type from the place they stand in | language | 58 | 20 (12) | 3541 in 251 | 3 | open |
 | free-names | A word is refused as a name only where it could be read in two ways | language | 47 | 46 (0) |  | 1 | open |
@@ -21,6 +21,7 @@ Each demand stands here once. Its state is what its small programs did when this
 | records | The fields of a value have names, and one of them is changed without writing the others | language | 34 |  | 2916 in 109 | 5 | open |
 | sealed-types | Only the functions named in its declaration make a value of a sealed type | language | 24 |  |  | 24 | open |
 | everyday-operations | Sort, compare, split, find, slice, take, drop and repeat come with the language, for every type | language | 22 |  | 647 in 187 | 16 | open |
+| proof-within-a-budget | Each function is proven once within a budget in steps, and the reply names the one that used it up | proof | 22 | 11 (44) |  | 11 | open |
 | short-form-replies | The short form says where a check failed and with what, tries calls that nobody wrote, and ends calls that don't | short | 19 |  |  | 19 | partly, 1 of 2 |
 | and-or-that-stop | "And" and "or" stop at the first argument that decides, and the prover knows it behind them | language | 18 |  | 1511 in 74 | 3 | open |
 | what-a-verdict-rests-on | A verdict is never given over nothing or by mistake, and it says what it took as given and who made it | proof | 18 |  |  | 18 | open |
@@ -31,7 +32,6 @@ Each demand stands here once. Its state is what its small programs did when this
 | tree-in-a-list | An adt may hold itself anywhere, also in a list | language | 14 | 12 (31) |  | 2 | open |
 | decode-by-type | A declared type reads and writes its own text and JSON, and every fault is named with its place | language | 13 |  |  | 13 | open |
 | bare-machine | A function for a kernel takes booleans and bytes, runs in bounded stack and registers, and its machine code is checked | machine | 12 |  |  | 12 | open |
-| proof-within-a-budget | Each function is proven once within a budget in steps, and the reply names the one that used it up | proof | 11 |  |  | 11 | open |
 | types-of-one-base | Two types over the same base are different types, at no cost when running | language | 11 |  |  | 11 | open |
 | where-a-fault-is | Every fault has the line and the function that the author wrote, in generated helpers, in a stop at run time and in a native program too | reply | 11 |  |  | 11 | open |
 | edit-in-parts | An agent reads and changes one declaration of a file, with as much around it as it asks for | tool | 9 |  |  | 9 | partly, 1 of 3 |
