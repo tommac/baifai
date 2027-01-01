@@ -652,8 +652,8 @@ class Late(BaseException): pass
 MARK = "== the end of call "
 
 
-def ordered_fields(namespace):
-    """Only in a second Python run, give generated dataclasses the short form's ascending integer sets."""
+def ordered_fields(namespace, text):
+    """Only in a second Python run, show integer sets in generated fields in ascending order."""
     import dataclasses, inspect
 
     class Ascending(set):
@@ -680,6 +680,28 @@ def ordered_fields(namespace):
         if names and inspect.isfunction(native) and inspect.unwrap(native).__code__.co_filename == "<string>":
             cls.__repr__ = display(native, names)
 
+    # Program.signs also prints fields in plain classes. Only wrap its single
+    # return f'C1({self.a2!r}, {self.a3})' shape. Never parse rendered text.
+    for node in ast.parse(text).body:
+        if not isinstance(node, ast.ClassDef) or not re.fullmatch(r"C\d+", node.name): continue
+        cls = namespace.get(node.name)
+        if type(cls) is not type or cls.__module__ != "p" or dataclasses.is_dataclass(cls): continue
+        for fn in node.body:
+            if not isinstance(fn, ast.FunctionDef) or fn.name not in ("__str__", "__repr__"): continue
+            if fn.decorator_list or ast.unparse(fn.args) != "self" or len(fn.body) != 1 or not isinstance(fn.body[0], ast.Return): continue
+            value = fn.body[0].value
+            if not isinstance(value, ast.JoinedStr): continue
+            fields = value.values[1::2]
+            if not 1 <= len(fields) <= 3: continue
+            literals = [node.name + "(", *([", "] * (len(fields) - 1)), ")"]
+            if [getattr(v, "value", None) for v in value.values[::2]] != literals: continue
+            if not all(isinstance(v, ast.FormattedValue) and v.conversion in (-1, ord("r")) and v.format_spec is None
+                       and isinstance(v.value, ast.Attribute) and isinstance(v.value.value, ast.Name)
+                       and v.value.value.id == "self" and re.fullmatch(r"[an]\d+", v.value.attr) for v in fields): continue
+            native = cls.__dict__.get(fn.name)
+            if inspect.isfunction(native) and native.__code__.co_firstlineno == fn.lineno:
+                setattr(cls, fn.name, display(native, [v.value.attr for v in fields]))
+
 
 def python(text, calls, seconds=2, *, ascending=False):
     """What Python prints: a line for each call, `fails: KIND: TEXT` for a failure, and what the functions print themselves. None if it takes too long."""
@@ -689,7 +711,7 @@ def python(text, calls, seconds=2, *, ascending=False):
     try:
         with contextlib.redirect_stdout(out):
             exec(compile(text, "p.b", "exec"), g)
-            if ascending: ordered_fields(g)
+            if ascending: ordered_fields(g, text)
             for i, c in enumerate(calls):
                 try: print(shown(eval(c, g)))
                 except RecursionError: return None
@@ -805,7 +827,7 @@ def first_other(want, got, calls, way, text="", ordered=None, *, d=None):
             if not end: raise AssertionError(("missing ascending set reference", i))
             if exact != w:
                 if not there or exact != g: return (i, exact, g), met
-                met.append("ascending integer set in a dataclass")
+                met.append("ascending integer set in a generated field")
                 continue
         if way == "free" and d is not None and "fails: " in w:
             a, b = FAILS.fullmatch(w.removesuffix("\n")), FAILS.fullmatch(g.removesuffix("\n"))
@@ -845,9 +867,9 @@ def judge(d, text, calls, ways=("free", "typed"), sheet=False):
     want = python(text, calls); faults, became = [], {}
     if want is None or len(want) > 200000: return [], {"free": "too long"}
     if "free" in ways:
-        # Only Program.klass generates dataclasses, in programs without types.
+        # Both Program.klass and Program.signs can render an integer set.
         ordered = None
-        if "@dataclasses.dataclass" in text and ": set" in text:
+        if ("@dataclasses.dataclass" in text and ": set" in text) or "def __repr__(" in text or "def __str__(" in text:
             ordered = python(text, calls, ascending=True)
             if ordered is None: raise AssertionError("ascending set reference did not finish")
         code, got = free(d, text, calls)
@@ -1062,6 +1084,38 @@ def set_rendering():
     print("5 set displays and 6 wrong answers checked")
 
 
+def class_set_rendering():
+    """f42c3d3bc4/151. A generated method can display an integer set inherited from an ordinary class."""
+    text = """class C3:
+    def __init__(self, p):
+        self.a4 = p
+class C27(C3):
+    def __repr__(self):
+        return f'C27({self.a4!r}, {self.a4})'
+    def __str__(self):
+        return f'C27({self.a4})'
+"""
+    calls = ["repr(C27({x for x in [12, 4722366482869645213697]}))", "str(C27({1, -7, 1000}))",
+             "repr(C27('{1000, 1}'))", "str(C27([5, 0]))"]
+    pair = "{12, 4722366482869645213697}"
+    expected = [f"C27({pair}, {pair})", "C27({-7, 1, 1000})", "C27('{1000, 1}', {1000, 1})", "C27([5, 0])"]
+    exact = "".join(f'{quoted(s)}\n"{MARK}{i}"\n' for i, s in enumerate(expected))
+    raw = python(text, calls)
+    with tempfile.TemporaryDirectory() as td:
+        code, got = free(Path(td), text, calls)
+    if not raw or python(text, calls, ascending=True) != exact or code or got != exact:
+        raise AssertionError(("class set display", raw, code, got, exact))
+    for before, after in [(pair, "{4722366482869645213697, 12}"), (pair, "{12}"), (pair, "{12, 12}"),
+                          (pair, "{12, 13}"), ("[5, 0]", "[0, 5]"), ("{1000, 1}", "{1, 1000}")]:
+        if not first_other(raw, exact.replace(before, after, 1), calls, "free", text, exact)[0]:
+            raise AssertionError(("accepted wrong class display", before, after))
+    # A method doing work must still see the original set, even in the second run.
+    custom = text.replace("return f'C27({self.a4})'", "return type(self.a4).__name__")
+    if python(custom, ["str(C27({1, 1000}))"], ascending=True) != f'"set"\n"{MARK}0"\n':
+        raise AssertionError("changed a custom method")
+    print("4 class displays, a custom method and 6 wrong answers checked")
+
+
 def json_quoting():
     """A top-level string needs quoting before any attempt to expand indent."""
     # 1c54b156b4, python_calls. Keep the original size, signs and surrounding failures.
@@ -1229,6 +1283,7 @@ def main():
         for i in which: p = Program(f"{seed}/{i}"); print(source(p.text, p.calls))
         return 0
     set_rendering()
+    class_set_rendering()
     failure_rendering()
     list_index_failures()
     json_quoting()
