@@ -133,9 +133,20 @@ For declarations with a postcondition the guest verifier tracks integer equality
 
 The verifier selects this reasoning from the original declaration. Internal transformations can move a postcondition into a body or produce a synthetic result check for safety alone. Neither changes which obligations the operator requested. At a direct guard the verifier can also use a complete comparison, including a single negated equality. It must never substitute one operand of a compound guard for the full condition.
 
-For a safety check without a declared result, a comparison on the caller's own arguments may justify a callee precondition. An equality lowered from an inlined body does not get to add a direct guard fact to the caller this way. The verifier tags the temporary comparison in the proof graph. A query checks for a contradiction on a copy and leaves the original path unchanged. Declared results keep their input comparisons. The tag is internal to verification and diagnostic replay.
+### Who judges the prover
 
-In engine case `1c54b156b4/6`, both calls to a pure function have the same arguments. Their difference is zero. The safety check can still report an unproven subtraction when it cannot exclude a pair of branches. This is a conservative loss of proof strength compared with 2.3.0. Distinguish it from a counterexample. Setting the denominator to zero or changing the argument so the subtraction actually overflows must produce a witness and no artifact. The comparison with the frozen checker is a regression test. It does not prove soundness.
+The random programs of [engines.py](../tests/engines.py) need somebody who says whether a proof is true. Up to 2.3.0 that was the frozen command of 2.2.0, and both had to accept the same functions. It shares its ideas with the prover, and a true proof that it cannot follow counted as a fault. Two restrictions were added to the prover for that reason alone (`eb96f9d5`, `91368d83`), and they are gone again.
+
+Now [judge.py](../tests/judge.py) decides. It turns a small function into a Boolean circuit over all 2^64 values of each number, written from what the operators mean, and CaDiCaL looks for an input that stops the function or breaks its contract. No input means that the claim is true. An input counts only if the language's model in engines.py confirms it. The frozen command keeps two roles: what it accepted must still be accepted, and it has the say where the judge has no answer. The run fails if the judge leaves more than one in twenty accepted functions open.
+
+- **Property.** A function never stops and keeps its contract. Calls of itself, other recursions and loops are known only by their contracts and measures, so the judge takes the principle of induction for granted, as the prover does.
+- **Values.** Numbers, truth values, tuples, sums and lists that are written out. Of other lists, maps, texts and bytes it knows only that the same question has the same answer. Such a function stays open when its safety depends on more.
+- **Not covered.** Time, memory, native code, the interpreters and the bytes of the artifact. It trusts CaDiCaL when that finds no input.
+- **Controls.** `python3 -B tests/judge.py` compares it with the model at single points and repeats the cases that it once judged wrong. In every run of engines.py it must not call a function true that the model breaks.
+
+A judge of random programs only sees the mistakes that random programs reach. So `make wrong-provers` builds 20 provers, each with one rule broken, such as "the next measure may equal this one" or "all inputs are tried but the last". A [stored control](../evolution/proof_controls.json) has to expose each of them, and the unchanged prover has to refuse every such control by itself, without help from a sample. The gate runs it. A rule that is rewritten or added brings its own wrong versions. It shows that these 20 mistakes would be noticed, not that there are no others.
+
+It also counts what the prover refuses although it is true. That is no fault, but a list of what to teach it next. The judge is a test harness. The small checker written in BAIFAI that is to be proven itself is [separate work](#phase-3-connect-proofs-to-execution).
 
 ### What the evidence covers
 
