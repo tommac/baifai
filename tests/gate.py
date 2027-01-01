@@ -106,7 +106,8 @@ def gate(only):
 
 
 def library(program, record=False):
-    """Every program of the code library, at the commit that the site shows: the ids and proofs of tests/library.txt."""
+    """Every program of the code library, at the commit that the site shows: the ids and proofs of tests/library.txt. That is what 2.2.0 says, and it stays.
+    What our prover proves beyond it stands in tests/library_newer.txt, so that no program becomes proven without being read."""
     here = pathlib.Path(os.environ.get("BAIFAI_LIBRARY_REPO") or next((p / "baifai-library" for p in ROOT.parents if (p / "baifai-library/.git").exists()), "nowhere"))
     if not (here / ".git").exists(): sys.exit("the code library is missing: clone tommac/baifai-library beside this repository, or name it in BAIFAI_LIBRARY_REPO")
     place = LOGS / ("library-" + pathlib.Path(program).parent.name); shutil.rmtree(place, ignore_errors=True); place.mkdir(parents=True)
@@ -115,15 +116,20 @@ def library(program, record=False):
     done = subprocess.run([sys.executable, "-B", "tools/verify.py"], cwd=place, stdin=subprocess.DEVNULL,
                           env={**os.environ, "BAIFAI_ROOT": str(ROOT), "BAIFAI": str(ROOT / program), "BAIFAI_COMPILER": str(ROOT / GUEST), "PATH": "/usr/bin:/bin"})
     rows = {p["path"]: f'{p["program_id"]} {p["tier"]}' for p in json.loads((place / "verified.json").read_text())["programs"]}
-    known = ROOT / "tests/library.txt"
-    if record: known.write_text(f"{LIBRARY}\n" + "".join(f"{path} {row}\n" for path, row in sorted(rows.items())))
+    known, newer, ours = ROOT / "tests/library.txt", ROOT / "tests/library_newer.txt", (ROOT / program).resolve() == (ROOT / FREE).resolve()
+    if record and not ours: known.write_text(f"{LIBRARY}\n" + "".join(f"{path} {row}\n" for path, row in sorted(rows.items())))
     first, *lines = known.read_text().splitlines(); old = dict(line.split(" ", 1) for line in lines)
     if first != LIBRARY: sys.exit(f"tests/library.txt is about another commit of the library, {first}: `python3 -B tests/gate.py --library {RUST} --record`")
+    if ours:
+        if record: newer.write_text("".join(f"{path} {row}\n" for path, row in sorted(rows.items()) if old.get(path) != row))
+        more = dict(line.split(" ", 1) for line in newer.read_text().splitlines())
+        if odd := [path for path, row in more.items() if not row.endswith(" proven") or old.get(path) != row[:-len("proven")] + "tested"]: sys.exit(f"{newer.name} may only name programs that were tested and are proven now: {odd}")
+        old.update(more)
     differ = sorted(p for p in old.keys() | rows.keys() if old.get(p) != rows.get(p))
     print(f"{program}: {len(rows)} programs, {sum(row.endswith(' proven') for row in rows.values())} proven, {len(differ)} other than recorded")
     for path in differ[:20]: print("  ", path, "| recorded:", old.get(path), "| now:", rows.get(path))
     if done.returncode or differ or not rows: sys.exit(1)
-    if not record and (ROOT / program).resolve() == (ROOT / FREE).resolve():
+    if not record and ours:
         subprocess.run([sys.executable, "-B", "tests/guarantee_coverage.py", FREE, GUEST],
                        cwd=ROOT, check=True)
 

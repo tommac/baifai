@@ -92,6 +92,10 @@ def twice(rust, free, source):
     return m[2] == name or any(re.search("@" + re.escape(m[2]) + r"\b", lines[i - 1]) for i in places)
 
 
+# The one sentence that names what 2.2.0 doesn't have: ours, and the old one.
+LISTS = ("('type', 'sealed', 'message', 'packed', 'bitstruct', 'adt', 'fn', 'op', 'test', or 'alias')", "('type', 'packed', 'bitstruct', 'adt', 'fn', 'test', or 'alias')")
+
+
 def main():
     ap = argparse.ArgumentParser(); ap.add_argument("free"); ap.add_argument("rust"); ap.add_argument("-n", type=int, default=2000)
     ap.add_argument("-s", type=int, default=1); ap.add_argument("--show", action="store_true"); ap.add_argument("--jobs", type=int, default=8); a = ap.parse_args()
@@ -104,7 +108,7 @@ def main():
                 pathlib.Path(here, name).write_text(text)
                 try: done = subprocess.run([os.path.abspath(command), "assemble", name, "x.bf", "--json", "--no-cache", *full], cwd=here, env=env, stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=120)
                 except subprocess.TimeoutExpired: return {"stopped": "after 120 seconds"}
-                try: said = json.loads(done.stdout or done.stderr)
+                try: said = json.loads((done.stdout or done.stderr).replace(*LISTS))
                 except ValueError: return {"no JSON": (done.stdout + done.stderr)[:300], "exit": done.returncode}
                 made = pathlib.Path(here, "x.bf")
                 return {"exit": done.returncode, "made": hashlib.sha256(made.read_bytes()).hexdigest() if made.exists() else None, **plain(said)}

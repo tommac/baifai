@@ -1520,7 +1520,7 @@ def prove(left, here, seed):
     left = functions([(f, ()) for f in left]); old, ours = accepted(RUST, "b", left, here), accepted(FREE, "a", left, here); count = collections.Counter(proven=len(ours))
     def never(f): g = Fn("never", f.params, "B"); g.body, g.pre, g.post = Node("const", "B", a=False), f.pre, Node("var", "B", a="$ret"); return bool(f.pre) and judge.decide(g)[0] == "holds"
     gone = [f for f in old if f not in ours]; empty = [f for f in gone if any(map(never, functions([(f, ())])))]; count["refused, and no input is allowed"] += len(empty)
-    if empty: print(f"{seed}: 2.2.0 accepted {', '.join(empty)}. Refused now, and no input is allowed there", flush=True)
+    if empty: print(f"{seed}: 2.2.0 accepted {', '.join(f.name for f in empty)}. Refused now, and no input is allowed there", flush=True)
     if lost := [f.name for f in gone if f not in empty]: raise Wrong(f"build-total: refused only by the BAIFAI prover: {lost}")
     for f in ours:
         if found := refute(f, seed): raise Wrong(f"FALSE PROOF of {f.name}: {told((f, found[0]))} gives {found[1]}")

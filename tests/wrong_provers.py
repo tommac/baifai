@@ -4,7 +4,7 @@ expose it: the wrong prover accepts the control, or only the samples after the p
 
     python3 -B tests/wrong_provers.py COMMAND COMPILER.bf NATIVE NATIVE_RT.bf [NAME...] [--jobs N]
 
-`make wrong-provers` runs it, in about a minute, and the gate does. A text that isn't there exactly once ends the run, so whoever rewrites a rule also says here how it can be wrong. New rules come with two wrong versions of their own. A test harness, not part of the product.
+`make wrong-provers` runs it, in some minutes, and the gate does. A text that isn't there exactly once ends the run, so whoever rewrites a rule also says here how it can be wrong. New rules come with two wrong versions of their own. A test harness, not part of the product.
 """
 import argparse, concurrent.futures as cf, json, os, pathlib, shutil, subprocess, sys, tempfile
 

@@ -4,8 +4,9 @@
     python3 -B tests/refusals.py FREE RUST [--record] [--only TEXT] [--shard 1/3] [--jobs N]
 
 Each version is built again by both commands. They must give the same verdict, the one in tests/refusals.txt: `refused CODE`; `repaired ID`, when the
-repairs that the reply proposes, each with one candidate, give a program that the strict gate accepts; `repaired, then CODE`; or `accepted ID`. So a
-wrong program can't pass one day because a rule was lost, and a repair can't start to give another program. A test harness, not part of the product.
+repairs that the reply proposes, each with one candidate, give a program that the strict gate accepts; `repaired, then CODE`; or `accepted ID`. RUST no
+longer changes and proves less. Where that alone makes a difference, both verdicts stand in the file, `OURS | ITS`, and its own can only be that it found no
+proof. If it knows an input that breaks the program, the two disagree and the run fails. So a wrong program can't pass one day because a rule was lost, and a repair can't start to give another program. A test harness, not part of the product.
 """
 import argparse, collections, concurrent.futures as cf, functools, glob, hashlib, json, os, pathlib, re, subprocess, sys, tempfile, threading, time
 
@@ -13,6 +14,7 @@ ROOT = pathlib.Path(__file__).resolve().parent.parent
 RUNS, KNOWN = ROOT / "bench/replies/runs/held", ROOT / "tests/refusals.txt"
 CHECKS = ("build-total", "assemble", "check", "verify", "run", "self-build", "test")
 HUNK = re.compile(r"@@ -(\d+)(?:,(\d+))? \+(\d+)(?:,(\d+))? @@\n")
+UNPROVEN = re.compile(r"(refused|repaired, then) E_TOTAL_UNPROVEN(_EFFECT_FN)?")
 SECONDS = 1200  # of processor time for one build, only so that none runs for ever: a verdict must not depend on how fast a computer is
 
 
@@ -99,10 +101,10 @@ def main():
     with cf.ThreadPoolExecutor(a.jobs) as pool: said = list(pool.map(lambda x: verdict(x[1], texts[x[0]]), [(n, c) for n in texts for c in commands]))
     bad, now = [], {}
     for i, name in enumerate(texts):
-        each = said[i * len(commands):(i + 1) * len(commands)]; now[name] = each[0]
-        if len(set(each)) > 1: bad.append(f"{name}: the commands disagree: {' | '.join(each)}")
+        each = said[i * len(commands):(i + 1) * len(commands)]; now[name] = each[0] if len(set(each)) == 1 else " | ".join(each)
+        if len(set(each)) > 1 and not all(UNPROVEN.fullmatch(x) for x in each[1:] if x != each[0]): bad.append(f"{name}: the commands disagree: {' | '.join(each)}")
         elif "ended with" in each[0]: bad.append(f"{name}: {each[0]}")
-        elif not a.record and known.get(name) != each[0]: bad.append(f"{name}: {each[0]}, but recorded: {known.get(name)}")
+        elif not a.record and known.get(name) != now[name]: bad.append(f"{name}: {now[name]}, but recorded: {known.get(name)}")
     if whole and not a.record: bad += [f"{name}: recorded, but no such version" for name in known.keys() - now.keys()]
     if a.record and whole: KNOWN.write_text("".join(f"{n} {v}\n" for n, v in now.items()))
     print(len(texts), "refused versions:", ", ".join(f"{n} {w}" for w, n in collections.Counter(re.sub(r" [0-9a-f]{64}$", "", v) for v in now.values()).most_common()))
