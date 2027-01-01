@@ -76,6 +76,7 @@ On Apple silicon, `make start && make rebuild` builds `target/cli/baifai` from s
 | `fn name 2:body` | Short for `(I I)->I`. Any digit from 0 to 8. |
 | `fn name[A B](A B)->A:body` | Generic. `'0` and `'1` in the types do the same without the list of names. |
 | `type Name = T` | Another name for a type. |
+| `sealed Name = T by f` | A type whose values only `@f` makes. |
 | `packed Name(field u8 flag B)` | Bit fields of one word, from the lowest bit up. |
 | `bitstruct Name((field lo width) ...)` | Bit fields at places you choose. |
 | `test name:body` | Test without parameters. |
@@ -138,6 +139,20 @@ test literals:(do
   (assert (== (@parse "x") (err R<S,I> "not a number: x")))
   (assert (== (list I 1 2) (list_push (list I 1) 2))))
 ```
+
+## Sealed types: values from a maker
+
+`type Au = (* I I)` is a name: every pair of numbers is an `Au`. With `sealed` a value of the type has to come from a maker, so a function that takes one knows that the maker has checked it:
+
+```bfc
+!bf2 ports
+sealed Port = I by port
+fn port(I)->O<Port>:(if (& (> $0 0) (< $0 65536)) (some $0) none)
+fn host(S Port)->S:(str_concat $0 (str_concat ":" (i64_to_str $1)))
+fn go(S I)->S:(match (@port $1) ((_) "no port") ((p) (@host $0 p)))
+```
+
+`(@host $0 $1)` in `go` is refused (`E_SEALED`), and so is a list, an option or a variant with such a number in it. `by (f g)` names several makers, functions of the same module without type parameters. In them a plain value becomes sealed where the result says so, everywhere else a `Port` can only be passed on. Everybody reads it as the `I` that it is, but `(sadd p 1)` is an `I` again. Two sealed types with the same inside are two types, as for metres and seconds. The program is the same as with `type`: nothing is checked while it runs, and a value from outside, as in `run --call`, is taken as it is. `!use` brings the type along with the functions that name it: don't declare it again. Change such a module in its source: a patch and a printed module no longer say what is sealed.
 
 ## Expressions
 
@@ -690,6 +705,7 @@ test large:(do
 | `E_RESERVED_NAME` | Avoid `true`, `none`, `$0`, numbers, function `self`, operator variants and types `I`, `str`, `P [T]`. Use `@` only on calls. Put success second for `Ok`, `?`, `try`, `ok`, `err`, `some`, `none` or match explicitly by variant. |
 | `E_MATCH_CTOR` | a pattern that names no variant of this value, one with only names for the payload where the type has names for its variants (write `((Circle r) ...)`), `error` in the arm for `ok`, or a variant that has different places in two types |
 | `E_TYPE_FIELD_UNKNOWN` | in prefix form: a field that the record doesn't have, or a value whose type isn't known at this place |
+| `E_SEALED` | a value of a `sealed` type that none of its makers gave: call the maker that the message names, or pass on what it gave. See "Sealed types". |
 | `E_DUPLICATE` | one name for two functions, tests or types; in a patch, a name given twice or a block changed twice |
 | `E_WIRE` `E_PATCH` | in JSON: a field that isn't known or stands twice, an operand too many, a number that no `I` holds, a block that no jump reaches, a measure that nothing compares, or a name that `.bfc` can't write |
 | `E_DIVERGE` | recursion without `~` |

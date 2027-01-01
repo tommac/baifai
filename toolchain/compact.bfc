@@ -16,7 +16,8 @@ type Budget = (* I I)
 type TPool = (* [(* I [I])] {S I} [I] I Budget Budget)
 type CTyNode = (* I S [I])
 type PField = (* I I I I)            ; offset, width, 0 unsigned 1 signed 2 bool, its number in the declaration
-type AliasDef = (* [S] I Span)
+; its type parameters, its type, the place, and for a `sealed` type who may make its values: a function here, or `#` and the id of an imported one
+type AliasDef = (* [S] I Span [S])
 type AdtDef = (* S [S] [(* S I)] Span)
 type RecShape = (* I B [(* B I)])
 type RecAdt = (* S [(* S RecShape)] I I)
@@ -619,7 +620,8 @@ fn compute_program_id([S] {S S})->S:
 ; ============================================================================
 ; 2. Interned Structural Type Pool (`TPool`: O(1) Integer Type IDs)
 ;    0=Unknown, 1=Unit, 2=Bool, 3=I64, 4=Bytes, 5=Str, 6+idx=Compound
-;    Compound tags: 10=Tuple, 11=Sum, 12=List, 13=Map
+;    Compound tags: 10=Tuple, 11=Sum, 12=List, 13=Map, 17=Sealed: the type inside, then the bytes of its name.
+;    `tp_tag` and `tp_args` look through a seal, because anybody may read such a value. Only `check_seals` tells it from the type inside.
 ; ============================================================================
 
 fn MAX_TYPE_PARTS()->I:16384
@@ -669,7 +671,7 @@ fn tp_intern(TPool I [I])->(* TPool I):
           (let ((id (+ 6 (list_len (.0 $0))))
                 (nodes1 (list_push (.0 $0) (tup $1 $2)))
                 (idx1 (map_put (.1 $0) k id))
-                (parts1 (list_push (.2 $0) (fold $2 1 @add_parts $0))))
+                (parts1 (list_push (.2 $0) (if (== $1 17) (@tp_parts $0 (get_or $2 0 1)) (fold $2 1 @add_parts $0)))))
             (tup (tup nodes1 idx1 parts1 (.3 $0) (.4 $0) (.5 $0)) id)))
         ((existing) (tup $0 existing)))))
 
@@ -683,11 +685,22 @@ fn tp_node(TPool I)->(* I [I]):
   (if (< $1 6) (tup $1 (list I))
     (get_or (.0 $0) (- $1 6) (tup 0 (list I))))
 
+fn tp_sealed(TPool I S)->(* TPool I):(@tp_intern $0 17 (fold (str_to_bytes $2) (list I $1) @push_type))
+fn is_seal(TPool I)->B:(== (.0 (@tp_node $0 $1)) 17)
+; the type inside of a sealed one, which can be sealed itself
+fn inside(TPool I)->I ~ $1 ? (>= $1 0):
+  (let ((nd (@tp_node $0 $1)) (in (get_or (.1 nd) 0 0)))
+    (if (& (== (.0 nd) 17) (>= in 0) (< in $1)) (@inside $0 in) $1))
+; the first number is the type inside
+fn name_byte((* Bytes B) I)->(* Bytes B):(tup (if (.1 $0) (bytes_concat (.0 $0) (u8_list_to_bytes (list I $1))) b"") true)
+fn seal_name(TPool I)->S:
+  (match (bytes_to_str (.0 (fold (.1 (@tp_node $0 $1)) (tup b"" false) @name_byte))) ((_) "") ((s) s))
+
 fn tp_tag(TPool I)->I:
-  (if (< $1 6) $1 (.0 (@tp_node $0 $1)))
+  (let ((ty (@inside $0 (if (< $1 0) 0 $1)))) (if (< ty 6) ty (.0 (@tp_node $0 ty))))
 
 fn tp_args(TPool I)->[I]:
-  (if (< $1 6) (list I) (.1 (@tp_node $0 $1)))
+  (let ((ty (@inside $0 (if (< $1 0) 0 $1)))) (if (< ty 6) (list I) (.1 (@tp_node $0 ty))))
 
 ; The walks over types and forms count down from here, one step for each level and each element. The number bounds nothing that a source can hold.
 ; A walk that still runs out stops the program, because what it has by then is another type.
@@ -705,6 +718,7 @@ fn tp_mangle(TPool I I)->S ~ (if (> $2 0) $2 0):
       (_ (let ((nd (@tp_node $0 $1))
                (tg (.0 nd))
                (as (.1 nd)))
+           (if (== tg 17) (@cat4 "Q" (i64_to_str (ssub (list_len as) 1)) (@seal_name $0 $1) "_")
            (if (== tg 12)
              (@cat3 "L_" (@tp_mangle $0 (get_or as 0 1) (- $2 1)) "_")
              (if (== tg 13)
@@ -712,7 +726,7 @@ fn tp_mangle(TPool I I)->S ~ (if (> $2 0) $2 0):
                  "_" (@tp_mangle $0 (get_or as 1 1) (- $2 1)) "_")
                (let ((ms (@tp_mangle_list $0 as 0 (list S) (- $2 1)))
                      (pre (if (== tg 10) "T" "S")))
-                 (@cat5 pre (i64_to_str (list_len ms)) "_" (@join_strs ms 0 "_" "") "_"))))))))
+                 (@cat5 pre (i64_to_str (list_len ms)) "_" (@join_strs ms 0 "_" "") "_")))))))))
 
 fn tp_fmt_compact_list(TPool [I] I [S] I)->[S] ~ (if (> $4 0) $4 0):
   (if (| (@spent $4) (>= $2 (list_len $1))) $3
@@ -726,6 +740,7 @@ fn tp_fmt_compact(TPool I I)->S ~ (if (> $2 0) $2 0):
       (_ (let ((nd (@tp_node $0 $1))
                (tg (.0 nd))
                (as (.1 nd)))
+           (if (== tg 17) (@seal_name $0 $1)
            (if (== tg 12)
              (@cat3 "[" (@tp_fmt_compact $0 (get_or as 0 1) (- $2 1)) "]")
              (if (== tg 13)
@@ -733,7 +748,7 @@ fn tp_fmt_compact(TPool I I)->S ~ (if (> $2 0) $2 0):
                  " " (@tp_fmt_compact $0 (get_or as 1 1) (- $2 1)) "}")
                (let ((ps (@tp_fmt_compact_list $0 as 0 (list S) (- $2 1)))
                      (hd (if (== tg 10) "(* " "(+ ")))
-                 (@cat3 hd (@join_strs ps 0 " " "") ")"))))))))
+                 (@cat3 hd (@join_strs ps 0 " " "") ")")))))))))
 
 fn tp_display_list(TPool [I] I [S] I)->[S] ~ (if (> $4 0) $4 0):
   (if (| (@spent $4) (>= $2 (list_len $1))) $3
@@ -747,6 +762,7 @@ fn tp_display(TPool I I)->S ~ (if (> $2 0) $2 0):
       (_ (let ((nd (@tp_node $0 $1))
                (tg (.0 nd))
                (as (.1 nd)))
+           (if (== tg 17) (@seal_name $0 $1)
            (if (== tg 12)
              (@cat3 "list(" (@tp_display $0 (get_or as 0 1) (- $2 1)) ")")
              (if (== tg 13)
@@ -755,7 +771,7 @@ fn tp_display(TPool I I)->S ~ (if (> $2 0) $2 0):
                (let ((ps (@tp_display_list $0 as 0 (list S) (- $2 1))))
                  (if (== tg 10)
                    (@cat3 "tuple(" (@join_strs ps 0 ", " "") ")")
-                   (@cat3 "sum(" (@join_strs ps 0 " | " "") ")")))))))))
+                   (@cat3 "sum(" (@join_strs ps 0 " | " "") ")"))))))))))
 
 fn tp_to_json_list(TPool [I] I [S] I)->[S] ~ (if (> $4 0) $4 0):
   (if (| (@spent $4) (>= $2 (list_len $1))) $3
@@ -771,6 +787,7 @@ fn tp_to_json(TPool I I)->S ~ (if (> $2 0) $2 0):
       (_ (let ((nd (@tp_node $0 $1))
                (tg (.0 nd))
                (as (.1 nd)))
+           (if (== tg 17) (@tp_to_json $0 (get_or as 0 1) (- $2 1))
            (if (== tg 12)
              (@cat3 "{\"list\":" (@tp_to_json $0 (get_or as 0 1) (- $2 1)) "}")
              (if (== tg 13)
@@ -778,7 +795,7 @@ fn tp_to_json(TPool I I)->S ~ (if (> $2 0) $2 0):
                  "," (@tp_to_json $0 (get_or as 1 1) (- $2 1)) "]}")
                (let ((ps (@tp_to_json_list $0 as 0 (list S) (- $2 1)))
                      (hd (if (== tg 10) "{\"tuple\":[" "{\"sum\":[")))
-                 (@cat3 hd (@join_strs ps 0 "," "") "]}"))))))))
+                 (@cat3 hd (@join_strs ps 0 "," "") "]}")))))))))
 
 ; ============================================================================
 ; 3. Complete `.bf` v2 Binary Decoder (`decode_bf_module` + Dependency Cone)
@@ -1629,13 +1646,13 @@ fn code_in_comment(Bytes I I B)->S:
         (code (case word
                 ("fn" (| open (& (== sign 40) (@has_arrow $0 next hi)) (== short 58) (== short 61)))
                 ("test" (& closed (| (== (@b_at $0 is) 40) (== sign 58) (@stands_at $0 next "eff(") (@stands_at $0 next "mocks("))))
-                (("adt" "type" "alias") (< is hi))
+                (("adt" "type" "alias" "sealed") (< is hi))
                 (("packed" "bitstruct") (& open closed (fold (@b_slice $0 past hi) false @is_byte 32)))
                 ; `post (see below)` is a remark: a clause reads a parameter or the result
                 (("pre" "post" "dec" "emit") (& (< rest hi) (@one_of "($%<>=!&|\"" (@b_at $0 rest))
                                                 (| (! $3) (== word "emit") (fold (@b_slice $0 rest hi) false @is_byte 36))))
                 (("req" "ret") (& (! $3) (< rest hi)))
-                (("!fn" "!test" "!rec" "!tbl" "!tag" "!use" "!type" "!adt" "!codec" "!fsm" "!packed" "!bitstruct" "!alias") (< rest hi))
+                (("!fn" "!test" "!rec" "!tbl" "!tag" "!use" "!type" "!adt" "!codec" "!fsm" "!packed" "!bitstruct" "!alias" "!sealed") (< rest hi))
                 (_ (& (! $3) (== first 37) (> (- we lo) 1) (< (+ rest 1) hi) (== (@b_at $0 rest) 61) (== (@b_at $0 (+ rest 1)) 32))))))
     (if (| (! (@is_ws_byte (@b_at $0 (- $1 1)))) (& (< lo hi) (@one_of "([{" first))) word
       (if (& clause (> hi lo)) (match (bytes_to_str (@b_slice $0 lo (+ lo 1))) ((_) "") ((c) c))
@@ -1922,7 +1939,7 @@ type Split = (* [Tok] I B)
 fn split_word(Split I [Tok] I)->Split:
   (let ((tk (@tok_get $2 $1)) (word (.1 tk)))
     (if (| (< $1 $3) (!= (.0 tk) 6) (> (.1 $0) 0) (< (str_len word) 2)) (tup (list_push (.0 $0) tk) (@depth_behind (.1 $0) (.0 tk)) (.2 $0))
-      (let ((adt (case word ("adt" true) (("type" "packed" "bitstruct" "fn" "test" "alias") false) (_ (.2 $0)))))
+      (let ((adt (case word ("adt" true) (("type" "sealed" "packed" "bitstruct" "fn" "test" "alias") false) (_ (.2 $0)))))
         (if (@stays_whole word (.1 (@tok_get $2 (- $1 1))) (@tok_get $2 (+ $1 1))) (tup (list_push (.0 $0) tk) 0 adt)
           (let ((bs (str_to_bytes word)) (n (bytes_len bs)) (cut (fold (range 0 n) (tup (.0 $0) 0) @cut_sign bs adt tk)))
             (tup (if (< (.1 cut) n) (list_push (.0 cut) (@sign_part tk (.1 cut) n)) (.0 cut)) 0 adt))))))
@@ -2316,7 +2333,9 @@ fn resolve_ctype(TPool TEnv I Span I I)->(+ S (* TPool TEnv I)) ~ (if (> $5 0) $
                          ((al)
                            (if (> (list_len (.0 al)) 0)
                              (err (@syntax_err $3 (@cat5 "parametric type alias '" nm "' expects " (i64_to_str (list_len (.0 al))) " type argument(s)")))
-                             (@resolve_ctype tp $1 (.1 al) $3 (+ $4 1) (- $5 1))))))
+                             (let ((ri (@resolve_ctype tp $1 (.1 al) $3 (+ $4 1) (- $5 1))?)
+                                   (it (if (== (list_len (.3 al)) 0) (tup (.0 ri) (.2 ri)) (@tp_sealed (.0 ri) (.2 ri) nm))))
+                               (ok (tup (.0 it) (.1 ri) (.1 it))))))))
                      ; `open` tells `store_open` that the type isn't stored yet
                      ((rm) (if (== (.3 rm) 0) (err "open") (ok (tup tp $1 (.3 rm)))))))
                (16 (match (map_get (.2 $1) nm)
@@ -2475,7 +2494,7 @@ fn register_packed(TEnv [FNode] S I Span)->(+ S TEnv):
               (let ((lay (@reg_packed_pairs $1 items 0 $4 0 (map_new S PField))?))
                 (ok (tup (.0 $0)
                          (map_put (.1 $0) $2 lay)
-                         (map_put (.2 $0) $2 (tup (list S) 2 $4))
+                         (map_put (.2 $0) $2 (tup (list S) 2 $4 (list S)))
                          (.3 $0) (.4 $0) (.5 $0) (.6 $0))))))))))
 
 fn reg_bitstruct_loop([FNode] [I] I S I {S PField})->(+ S {S PField}) ~ (if (> (list_len $1) $2) (ssub (list_len $1) $2) 0):
@@ -2550,7 +2569,7 @@ fn register_bitstruct_specs(TEnv [FNode] S [I] Span)->(+ S TEnv):
         (let ((lay (@reg_bitstruct_loop $1 $3 0 $2 0 (map_new S PField))?))
           (ok (tup (.0 $0)
                    (map_put (.1 $0) $2 lay)
-                   (map_put (.2 $0) $2 (tup (list S) 2 $4))
+                   (map_put (.2 $0) $2 (tup (list S) 2 $4 (list S)))
                    (.3 $0) (.4 $0) (.5 $0) (.6 $0)))))))
 
 fn lookup_packed_field(TEnv [FNode] I I)->(+ S PField):
@@ -2775,10 +2794,11 @@ fn concrete_ty_to_cty(TPool [CTyNode] I I I)->(* [CTyNode] I) ~ (if (> $3 0) $3 
     (case $2
       (0 (tup $1 0)) (1 (tup $1 0)) (2 (tup $1 1)) (3 (tup $1 2)) (4 (tup $1 3)) (5 (tup $1 4))
       (_ (let ((nd (@tp_node $0 $2))
-               (tg (.0 nd))
-               (rl (@concrete_ty_to_cty_list $0 $1 (.1 nd) 0 (list I) (- $3 1) $4))
+               (tg (.0 nd)))
+         (if (== tg 17) (@cty_push $1 (tup 10 (@seal_name $0 $2) (list I)))
+           (let ((rl (@concrete_ty_to_cty_list $0 $1 (.1 nd) 0 (list I) (- $3 1) $4))
                (ck (case tg (10 14) (11 $4) (12 12) (_ 13))))
-           (@cty_push (.0 rl) (tup ck "" (.1 rl)))))))
+           (@cty_push (.0 rl) (tup ck "" (.1 rl)))))))))
 
 ; ============================================================================
 ; 7. Region Builder, Synthesized Total Combinators, & Expression/CFG Lowering
@@ -2897,6 +2917,9 @@ fn rs_op_ty(RegState Op)->I:
       (5 (let ((bm (get_or (.7 $0) (.11 $0) (tup (list I) false (tup false (@op_unit)) (tup false (@op_unit))))))
            (get_or (.0 bm) v 0)))
       (_ (get_or (.10 $0) v 0))))
+
+; the type that a reader sees: what is inside of a sealed one
+fn rs_read_ty(RegState Op)->I:(let ((ty (@rs_op_ty $0 $1))) (@inside (.0 (.0 $0)) (if (< ty 0) 0 ty)))
 
 fn group_insts_by_block([(* I RInst)] I {I [RInst]})->{I [RInst]} ~ (if (> (list_len $0) $1) (ssub (list_len $0) $1) 0):
   (if (>= $1 (list_len $0)) $2
@@ -3198,7 +3221,7 @@ fn emit_replace_field(RegState PField Op Op)->(* RegState Op):
     (@rs_emit (.0 ins) "bit_or" (list Op (.1 keep) (.1 ins)) 3))
 
 fn emit_checked_field_val(RegState PField Op Op Span)->(+ S (* RegState Op Op)):
-  (if (!= (@rs_op_ty $0 $2) (@pf_ty $1))
+  (if (!= (@rs_read_ty $0 $2) (@pf_ty $1))
     (err (@syntax_err $4 "transaction field type mismatch"))
     (if (== (.2 $1) 2)
       (let ((s (@rs_emit $0 "sel" (list Op $2 (@op_i64 1) (@op_i64 0)) 3)))
@@ -4377,7 +4400,7 @@ fn put_written(TEnv S [I] I)->TEnv:
   (if (== (map_len (.3 $0)) 0) $0
     (let ((all (@cty_push (.0 $0) (tup 14 "" $2)))
           (sp (tup 1 1 0)))
-      (tup (.0 all) (.1 $0) (map_put (map_put (.2 $0) (str_concat $1 " takes") (tup (list S) (.1 all) sp)) (str_concat $1 " gives") (tup (list S) $3 sp))
+      (tup (.0 all) (.1 $0) (map_put (map_put (.2 $0) (str_concat $1 " takes") (tup (list S) (.1 all) sp (list S))) (str_concat $1 " gives") (tup (list S) $3 sp (list S)))
         (.3 $0) (.4 $0) (.5 $0) (.6 $0))))
 fn written_for(TEnv S S)->I:(match (map_get (.2 $0) (str_concat $1 $2)) ((_) -1) ((al) (.1 al)))
 ; A written type without the aliases that name it.
@@ -4630,7 +4653,7 @@ fn lower_case(RegState [I] Span {S Op} I)->(+ S (* RegState Op)) ~ (if (> $4 0) 
     (if (< (list_len $1) 4)
       (err (@syntax_err $2 "case requires a selector, literal arms and (_ default)"))
       (let ((rk (@lower_expr $0 (get_or $1 1 0) $3 (- $4 1))?)
-            (kty (@rs_op_ty (.0 rk) (.1 rk)))
+            (kty (@rs_read_ty (.0 rk) (.1 rk)))
             (ra (@lower_case_arms (.0 rk) (.1 rk) kty $1 2 $3 (map_new S B) (list (* I Op)) (- $4 1))?)
             (rs1 (.0 ra))
             (exits (.1 ra))
@@ -4995,7 +5018,7 @@ fn loop_course(RegState [I] {S Op} I)->(+ S (* RegState Course)) ~ (if (> $3 0) 
           (name (@loop_name fa (get_or $1 0 -1) (list S))?)
           (r1 (@lower_expr $0 (get_or $1 1 0) $2 (- $3 1))?)
           (rs1 (.0 r1))
-          (ty (@rs_op_ty rs1 (.1 r1)))
+          (ty (@rs_read_ty rs1 (.1 r1)))
           (tp (.0 (.0 rs1)))
           (elt (@seq_elem tp ty))
           (third (get_or $1 2 0)))
@@ -5009,7 +5032,7 @@ fn loop_course(RegState [I] {S Op} I)->(+ S (* RegState Course)) ~ (if (> $3 0) 
           (if (< n 3) (err (@syntax_err (@fa_span fa (get_or $1 1 0)) "a loop over numbers needs its end: '(i FROM TO)' runs while i < TO"))
             (let ((r2 (@lower_expr rs1 third $2 (- $3 1))?)
                   (step (@loop_step fa $1)?))
-              (if (!= (@rs_op_ty (.0 r2) (.1 r2)) 3) (err (@syntax_err (@fa_span fa third) "the end of a loop over numbers is a number"))
+              (if (!= (@rs_read_ty (.0 r2) (.1 r2)) 3) (err (@syntax_err (@fa_span fa third) "the end of a loop over numbers is a number"))
                 (ok (tup (.0 r2) (tup false (.1 r1) (.1 r2) step name "_" (@op_unit) 1))))))))))
 fn loop_step([FNode] [I])->(+ S I):
   (if (< (list_len $1) 4) (ok 1)
@@ -5093,7 +5116,7 @@ fn lower_loop(RegState [I] Span {S Op} I)->(+ S (* RegState Op)) ~ (if (> $4 0) 
           (b_end (.11 (.0 rb)))
           (bty (@rs_op_ty (.0 rb) (.1 rb)))
           (tp (.0 (.0 (.0 rb)))))
-      (if (!= bty rty)
+      (if (! (@one_but_seals tp bty rty 1000))
         (err (@syntax_err (@fa_span fa body)
           (@cat5 "the body of this loop gives " (@tp_display tp bty 10000000) " and its END gives " (@tp_display tp rty 10000000) ": both have to be of one type")))
         (let ((ag (@agreed_type (.0 rb) rty (list Op (.1 re) (.1 rb))))
@@ -5118,7 +5141,7 @@ fn loop_element(RegState Op Op I Op I I)->RegState:
               (let ((some_ (@rs_emit r0 "gt" (list Op $4 (@op_i64 0)) 2))
                     (gb (@rs_alloc_block (.0 some_) (list I))))
                 (@rs_set_cur (@rs_set_term (.0 gb) (.11 (.0 gb)) (@tm_br (.1 some_) (.1 gb) (list Op) $5 (list Op (@op_unit)))) (.1 gb)))))
-        (it (@rs_emit r1 (if (== (@rs_op_ty r1 $1) 4) "byte_at" "list_get") (list Op $1 $2) (.1 ro))))
+        (it (@rs_emit r1 (if (== (@rs_read_ty r1 $1) 4) "byte_at" "list_get") (list Op $1 $2) (.1 ro))))
     (@rs_set_term (.0 it) (.11 (.0 it)) (@tm_match (.1 it) (list BrTgt (tup $5 (list Op)) (tup $6 (list Op))))))
 ; the element of $1 that the current block gets
 fn loop_item(RegState Op I)->(* RegState Op):
@@ -5137,7 +5160,7 @@ fn check_turn(RegState LoopAt [I] [I] I Span)->(+ S U):
         (fold (range 0 want) (ok (+ S U) ()) @check_turn_type $0 $1 $2 $3 far))))
 fn check_turn_type((+ S U) I RegState LoopAt [I] [I] I)->(+ S U):
   (let ((_ $0?) (ty (get_or $5 (+ $1 $6) 1)) (first (get_or (.5 $3) $1 1)) (tp (.0 (.0 $2))))
-    (if (== ty first) (ok ())
+    (if (@one_but_seals tp ty first 1000) (ok ())
       (err (@syntax_err (@fa_span (.2 (.0 $2)) (get_or $4 (+ (+ $1 $6) 1) 0))
         (@cat7 "'" (get_or (.4 $3) $1 "") "' starts as " (@tp_display tp first 10000000) ", so the loop can't go on with " (@tp_display tp ty 10000000) "")))))
 
@@ -5260,7 +5283,7 @@ fn lower_putfield_pairs(RegState I [I] I Op {I B} {S Op} I)->(+ S (* RegState Op
           (let ((rv (@lower_expr $0 vf $6 (- $7 1))?)
                 (rs1 (.0 rv))
                 (v0 (.1 rv))
-                (vty (@rs_op_ty rs1 v0))
+                (vty (@rs_read_ty rs1 v0))
                 (vr (if (& (== (.2 pf) 2) (== vty 2))
                       (ok (+ S (* RegState Op)) (@rs_emit rs1 "sel" (list Op v0 (@op_i64 1) (@op_i64 0)) 3))
                       (if (!= vty 3)
@@ -5315,7 +5338,7 @@ fn lower_cas(RegState [I] {S Op} I)->(+ S (* RegState Op)) ~ (if (> $3 0) $3 0):
                           (idx  (.1 r_idx))
                           (expv (.1 r_exp))
                           (repv (.1 r_rep)))
-                      (if (| (!= (@rs_op_ty rs1 orig) 3) (!= (@rs_op_ty rs1 idx) 3) (!= (@rs_op_ty rs1 expv) (@pf_ty pf)))
+                      (if (| (!= (@rs_read_ty rs1 orig) 3) (!= (@rs_read_ty rs1 idx) 3) (!= (@rs_read_ty rs1 expv) (@pf_ty pf)))
                         (err (@syntax_err (@fa_span (.2 (.0 rs1)) (get_or $1 2 0)) "cas expects i64 word, i64 index and typed field values"))
                         (let ((_ (@check_field_number (.1 ls) fmap idx (@fa_span (.2 (.0 rs1)) (get_or $1 3 0)))?)
                               (_ (@check_field_literal pf expv (@fa_span (.2 (.0 rs1)) (get_or $1 4 0)))?)
@@ -5367,7 +5390,7 @@ fn lower_txn(RegState [I] Span {S Op} I I)->(+ S (* RegState Op)) ~ (if (> $5 0)
             (rs1 (.0 rg))
             (orig (.1 ro))
             (guard (.1 rg)))
-        (if (| (!= (@rs_op_ty rs1 orig) 3) (!= (@rs_op_ty rs1 guard) 2))
+        (if (| (!= (@rs_read_ty rs1 orig) 3) (!= (@rs_read_ty rs1 guard) 2))
           (err (@syntax_err $2 "txn requires an i64 word and a boolean guard"))
           (let ((rp (@lower_txn_pairs rs1 (get_or $1 1 0) $1 4 $2 $4 guard orig (@op_i64 0) (map_new I B) $3 (- $5 1))?)
                 (rs2 (.0 rp))
@@ -5746,7 +5769,7 @@ fn lower_call_target(RegState S [I] I Span {S Op} I)->(+ S (* RegState Op)) ~ (i
 fn lower_variadic_bool(RegState S [I] I {S Op} Op I)->(+ S (* RegState Op)) ~ (if (> $6 0) $6 0):
   (if (<= $6 0) (err (@diag_raw "E_COMPACT_SYNTAX" "fuel exhausted"))
     ; one operand alone meets no operator that would check its type
-    (if (>= $3 (list_len $2)) (ok (if (== (@rs_op_ty $0 $5) 2) (tup $0 $5) (@rs_emit $0 $1 (list Op $5 (@op_bool (== $1 "and"))) 2)))
+    (if (>= $3 (list_len $2)) (ok (if (== (@rs_read_ty $0 $5) 2) (tup $0 $5) (@rs_emit $0 $1 (list Op $5 (@op_bool (== $1 "and"))) 2)))
       (let ((rr (@lower_expr $0 (get_or $2 $3 0) $4 (- $6 1))?)
             (em (@rs_emit (.0 rr) $1 (list Op $5 (.1 rr)) 2)))
         (@lower_variadic_bool (.0 em) $1 $2 (+ $3 1) $4 (.1 em) (- $6 1)))))
@@ -5852,7 +5875,7 @@ fn lower_compound(RegState S [I] Span {S Op} I)->(+ S (* RegState Op)) ~ (if (> 
                     (if (!= (@tp_tag tp rty) 11)
                       (err (@syntax_err $3 (str_concat "enclosing function return type must be Option/Result Sum to use '?', got " (@tp_display tp rty 10000000))))
                       (let ((rvtys (@tp_args tp rty)))
-                        (if (| (!= (list_len rvtys) 2) (!= (get_or rvtys 0 0) (get_or vtys 0 1)))
+                        (if (| (!= (list_len rvtys) 2) (! (@one_but_seals tp (get_or rvtys 0 0) (get_or vtys 0 1) 1000)))
                           (err (@syntax_err $3 (@cat4 "'?' error/none variant mismatch: scrutinee has "
                                  (@tp_display tp (get_or vtys 0 0) 10000000) ", enclosing return expects "
                                  (@tp_display tp (get_or rvtys 0 0) 10000000))))
@@ -6045,7 +6068,7 @@ fn lower_compound(RegState S [I] Span {S Op} I)->(+ S (* RegState Op)) ~ (if (> 
                 (tb (@fraction_bits fa (get_or $2 2 0) "to_bits")?)
                 (rv (@lower_expr $0 (get_or $2 3 0) $4 f1)?))
             ; a value of another type goes on to the check of an operator that takes numbers
-            (if (& (== fb tb) (== (@rs_op_ty (.0 rv) (.1 rv)) 3)) (ok rv)
+            (if (& (== fb tb) (== (@rs_read_ty (.0 rv) (.1 rv)) 3)) (ok rv)
               (if (>= fb tb)
                 (ok (@rs_emit (.0 rv) "shr" (list Op (.1 rv) (@op_i64 (- fb tb))) 3))
                 (ok (@emit_smul (.0 rv) (.1 rv) (@op_i64 (<< 1 (- tb fb)))))))))
@@ -6152,7 +6175,7 @@ fn lower_compound(RegState S [I] Span {S Op} I)->(+ S (* RegState Op)) ~ (if (> 
             (err (@syntax_err $3 "'scan' expects '(scan xs init @fn ...env)'"))
             (let ((rxs (@lower_expr $0 (get_or $2 1 0) $4 f1)?)
                   (rs1 (.0 rxs))
-                  (xsty (@rs_op_ty rs1 (.1 rxs)))
+                  (xsty (@rs_read_ty rs1 (.1 rxs)))
                   (elty (@seq_elem (.0 (.0 rs1)) xsty)))
               (if (== elty -1)
                 (err (@not_a_seq "scan" (@fa_span (.2 (.0 rs1)) (get_or $2 1 0))))
@@ -6176,7 +6199,7 @@ fn lower_compound(RegState S [I] Span {S Op} I)->(+ S (* RegState Op)) ~ (if (> 
             (let ((is_f (| (== $1 "filter") (== $1 "list_filter")))
                   (rxs (@lower_expr $0 (get_or $2 1 0) $4 f1)?)
                   (rs1 (.0 rxs))
-                  (xsty (@rs_op_ty rs1 (.1 rxs)))
+                  (xsty (@rs_read_ty rs1 (.1 rxs)))
                   (elty (@seq_elem (.0 (.0 rs1)) xsty)))
               (if (== elty -1)
                 (err (@not_a_seq $1 (@fa_span (.2 (.0 rs1)) (get_or $2 1 0))))
@@ -6202,7 +6225,7 @@ fn lower_compound(RegState S [I] Span {S Op} I)->(+ S (* RegState Op)) ~ (if (> 
                   (kind (if ix "foldi" "fold"))
                   (rxs (@lower_expr $0 (get_or $2 1 0) $4 f1)?)
                   (rs1 (.0 rxs))
-                  (xsty (@rs_op_ty rs1 (.1 rxs)))
+                  (xsty (@rs_read_ty rs1 (.1 rxs)))
                   (elty (@seq_elem (.0 (.0 rs1)) xsty)))
               (if (== elty -1)
                 (err (@not_a_seq kind (@fa_span (.2 (.0 rs1)) (get_or $2 1 0))))
@@ -6246,7 +6269,7 @@ fn lower_compound(RegState S [I] Span {S Op} I)->(+ S (* RegState Op)) ~ (if (> 
           (let ((_c (@check_arity $1 ac 3 $3)?)
                 (pf (@lookup_packed_field (.1 (.0 $0)) fa (get_or $2 1 0) (get_or $2 2 0))?)
                 (rw (@lower_expr $0 (get_or $2 3 0) $4 f1)?))
-            (if (!= (@rs_op_ty (.0 rw) (.1 rw)) 3)
+            (if (!= (@rs_read_ty (.0 rw) (.1 rw)) 3)
               (err (@syntax_err (@fa_span (.2 (.0 (.0 rw))) (get_or $2 3 0)) "field requires an i64 word"))
               (ok (@emit_read_field (.0 rw) pf (.1 rw))))))
         ("field_offset"
@@ -6257,7 +6280,7 @@ fn lower_compound(RegState S [I] Span {S Op} I)->(+ S (* RegState Op)) ~ (if (> 
           (if (| (< ac 4) (!= (band ac 1) 0))
             (err (@syntax_err $3 "expected (putfield Layout word field value ...)"))
             (let ((rw (@lower_expr $0 (get_or $2 2 0) $4 f1)?))
-              (if (!= (@rs_op_ty (.0 rw) (.1 rw)) 3)
+              (if (!= (@rs_read_ty (.0 rw) (.1 rw)) 3)
                 (err (@syntax_err (@fa_span (.2 (.0 (.0 rw))) (get_or $2 2 0)) "putfield requires an i64 word"))
                 (@lower_putfield_pairs (.0 rw) (get_or $2 1 0) $2 3 (.1 rw) (map_new I B) $4 f1)))))
         ("cas"
@@ -6274,7 +6297,7 @@ fn lower_compound(RegState S [I] Span {S Op} I)->(+ S (* RegState Op)) ~ (if (> 
               (let ((rc (@lower_expr $0 (get_or $2 1 0) $4 f1)?)
                     (rr (@lower_expr (.0 rc) (get_or $2 2 0) $4 f1)?)
                     (rs1 (.0 rr)))
-                (if (| (!= (@rs_op_ty rs1 (.1 rc)) 3) (!= (@rs_op_ty rs1 (.1 rr)) 3))
+                (if (| (!= (@rs_read_ty rs1 (.1 rc)) 3) (!= (@rs_read_ty rs1 (.1 rr)) 3))
                   (err (@syntax_err $3 "newer requires two i64 counters"))
                   (let ((dl (@rs_emit rs1 "wsub" (list Op (.1 rc) (.1 rr)) 3))
                         (al (@rs_emit (.0 dl) "shl" (list Op (.1 dl) (@op_i64 (- 64 w))) 3)))
@@ -6298,7 +6321,7 @@ fn lower_compound(RegState S [I] Span {S Op} I)->(+ S (* RegState Op)) ~ (if (> 
         ("b2i"
           (let ((_c (@check_arity $1 ac 1 $3)?)
                 (rc (@lower_expr $0 (get_or $2 1 0) $4 f1)?))
-            (if (!= (@rs_op_ty (.0 rc) (.1 rc)) 2)
+            (if (!= (@rs_read_ty (.0 rc) (.1 rc)) 2)
               (err (@diag_at "E_TYPE" $3 "'b2i' requires a bool operand"))
               (ok (@rs_emit (.0 rc) "sel" (list Op (.1 rc) (@op_i64 1) (@op_i64 0)) 3)))))
         ("sel"
@@ -6942,7 +6965,7 @@ fn filter_bf_fn_aliases([S] I {S S} {S RNode} [S])->[S] ~ (if (> (list_len $0) $
     (let ((al (get_or $0 $1 ""))
           (nid (get_or $2 al ""))
           (nd (get_or $3 nid (tup false "" 1 (list I) 1 0 (list S) (@no_reg) (@no_reg) (@no_reg) (@no_reg) (@empty_mocks)))))
-      (if (== (.2 nd) 0)
+      (if (& (== (.2 nd) 0) (!= al (@SEAL_TABLE)))
         (@filter_bf_fn_aliases $0 (+ $1 1) $2 $3 (list_push $4 al))
         (@filter_bf_fn_aliases $0 (+ $1 1) $2 $3 $4))))
 
@@ -6975,6 +6998,9 @@ fn merge_node_maps([S] I {S RNode} {S RNode})->{S RNode} ~ (if (> (list_len $0) 
     (let ((k (get_or $0 $1 ""))
           (nd (get_or $2 k (tup false "" 0 (list I) 1 0 (list S) (@no_reg) (@no_reg) (@no_reg) (@no_reg) (@empty_mocks)))))
       (@merge_node_maps $0 (+ $1 1) $2 (map_put $3 k nd))))
+
+; the table of an imported module stands under a name that no source can write, until `with_tables` has read it
+fn with_table({S S} S S)->{S S}:(if (== $2 "") $0 (map_put $0 (str_concat "\0seal\0" $1) $2))
 
 fn parse_top_use([Tok] I Span [FNode] TPool {S Bytes} {S RNode} {S S})->(+ S (* [FNode] TPool {S RNode} {S S} I)):
   (if (>= $1 (list_len $0))
@@ -7015,7 +7041,7 @@ fn parse_top_use([Tok] I Span [FNode] TPool {S Bytes} {S RNode} {S S})->(+ S (* 
                                 ((e) (err (+ S {S RNode}) (@syntax_err $2 e)))
                                 ((c) (ok (+ S {S RNode}) c)))?)
                         (pnodes1 (@merge_node_maps (map_keys cone) 0 cone $6)))
-                    (ok (tup (.0 sr) tp1 pnodes1 (fold (map_keys cone) (.0 cr) @add_peers cone amap) (.2 sr))))))))))))
+                    (ok (tup (.0 sr) tp1 pnodes1 (fold (map_keys cone) (@with_table (.0 cr) path (@table_of nmap amap)) @add_peers cone amap) (.2 sr))))))))))))
 
 ; One name for each function of the group $0: the first one behind that of the function before it, if there is one. This order is all that tells functions
 ; with the same text apart. $1: what the names stand for, $2: those that don't count.
@@ -7122,6 +7148,23 @@ fn is_t_interned_header(S)->B:
 
 type ParsedTop = (* S TPool TEnv [FNode] [FnTmpl] {S FnTmpl} [TestDecl] [(* S S Span)] {S RNode} {S S} (* B (* S Span Span)))
 
+; `sealed Au = (* I I) by grant`: only `grant` can make an `Au`. Several functions stand in brackets. $3: where the declaration starts
+fn parse_sealed([Tok] S I Span TEnv [FNode])->(+ S (* TEnv [FNode] I)):
+  (if (! (@is_tok_sym $0 $2 "=")) (err (@syntax_err $3 (@cat3 "expected 'sealed " $1 " = TYPE by FUNCTION'")))
+    (let ((rf (@parse_form_at $0 (+ $2 1) $5 10000000)?)
+          (pc (@parse_ctype (.0 $4) (.0 rf) (.1 rf) 10000000)?)
+          (at (.2 rf))
+          (_ (if (@is_tok_sym $0 at "by") (ok (+ S U) ()) (err (+ S U) (@syntax_err $3 (@cat5 "expected 'by' and the function that makes each '" $1 "', as in 'sealed " $1 " = (* I I) by grant'"))))?)
+          (rm (@parse_form_at $0 (+ at 1) (.0 rf) 10000000)?)
+          (who (@fa_get (.0 rm) (.1 rm)))
+          (makers (if (== (.0 who) 3) (fold (.3 who) (list S) @add_word (.0 rm)) (@add_word (list S) (.1 rm) (.0 rm))))
+          (_ (if (& (> (list_len makers) 0) (! (@list_has_str makers 0 ""))) (ok (+ S U) ()) (err (+ S U) (@syntax_err $3 "behind 'by' stands the name of a function, or several in brackets")))?)
+          (te (@register_alias (@tenv_with_cty $4 (.0 pc)) $1 (tup (list S) (.1 pc) $3 makers) $3)?))
+      (ok (tup te (.0 rm) (.2 rm)))))
+; the word at $1, without the `@` that it may have; empty if it is none
+fn add_word([S] I [FNode])->[S]:
+  (let ((w (@fa_sym $2 $1))) (list_push $0 (if (.0 w) (@s_slice (.1 w) (if (@str_starts_with (.1 w) "@") 1 0) (str_len (.1 w))) "")))
+
 fn parse_top_loop([Tok] I S S TPool TEnv [FNode] [FnTmpl] {S FnTmpl} [TestDecl] [(* S S Span)] {S Bytes} {S RNode} {S S})->(+ S ParsedTop) ~ (if (> (list_len $0) $1) (ssub (list_len $0) $1) 0):
   (if (>= $1 (list_len $0))
     (ok (tup $2 $4 $5 $6 $7 $8 $9 $10 $12 $13 (tup false (tup "" (tup 1 1 0) (tup 1 1 0)))))
@@ -7140,7 +7183,7 @@ fn parse_top_loop([Tok] I S S TPool TEnv [FNode] [FnTmpl] {S FnTmpl} [TestDecl] 
                       (te1 (@register_bitstruct_specs $5 fa1 (.1 ns) specs psp)?))
                   (@parse_top_loop $0 (.2 rf) $2 $3 $4 te1 fa1 $7 $8 $9 $10 $11 $12 $13))))
             (err (@syntax_err psp "unexpected top-level '(...)' form (only '(bitstruct Name ...)' is supported)"))))
-        (let ((rk (@expect_tok_sym $0 $1 "top-level declaration ('type', 'packed', 'bitstruct', 'adt', 'fn', 'test', or 'alias')")?)
+        (let ((rk (@expect_tok_sym $0 $1 "top-level declaration ('type', 'sealed', 'packed', 'bitstruct', 'adt', 'fn', 'test', or 'alias')")?)
               (kw (.0 rk))
               (sp (.1 rk))
               (p1 (.2 rk)))
@@ -7175,8 +7218,12 @@ fn parse_top_loop([Tok] I S S TPool TEnv [FNode] [FnTmpl] {S FnTmpl} [TestDecl] 
                           (tps (if (== (list_len (.1 rtp)) 0)
                                  (@infer_debruijn_tparams (.0 pc) (list I (.1 pc)))
                                  (.1 rtp)))
-                          (te1 (@register_alias (@tenv_with_cty $5 (.0 pc)) tname (tup tps (.1 pc) sp) sp)?))
+                          (te1 (@register_alias (@tenv_with_cty $5 (.0 pc)) tname (tup tps (.1 pc) sp (list S)) sp)?))
                       (@parse_top_loop $0 (.2 rf) $2 $3 $4 te1 (.0 rf) $7 $8 $9 $10 $11 $12 $13))))))
+            ("sealed"
+              (let ((rn (@expect_tok_sym $0 p1 "name of the sealed type")?)
+                    (rs (@parse_sealed $0 (.0 rn) (.2 rn) sp $5 $6)?))
+                (@parse_top_loop $0 (.2 rs) $2 $3 $4 (.0 rs) (.1 rs) $7 $8 $9 $10 $11 $12 $13)))
             ("adt"
               (let ((rn (@expect_tok_sym $0 p1 "ADT name")?)
                     (aname (.0 rn))
@@ -7281,7 +7328,7 @@ fn parse_top_loop([Tok] I S S TPool TEnv [FNode] [FnTmpl] {S FnTmpl} [TestDecl] 
                            (tps (if (== (list_len (.1 rtp)) 0)
                                   (@infer_debruijn_tparams (.0 pc) (list I (.1 pc)))
                                   (.1 rtp)))
-                           (te1 (@register_alias (@tenv_with_cty $5 (.0 pc)) kw (tup tps (.1 pc) sp) sp)?))
+                           (te1 (@register_alias (@tenv_with_cty $5 (.0 pc)) kw (tup tps (.1 pc) sp (list S)) sp)?))
                        (@parse_top_loop $0 (.2 rf) $2 $3 $4 te1 (.0 rf) $7 $8 $9 $10 $11 $12 $13))))
                  (err (@syntax_err sp (@cat3 "unexpected top-level token '" kw "'"))))))))))
 
@@ -8083,7 +8130,7 @@ fn check_declared(TPool TEnv)->(+ S (* TPool TEnv)):
 fn check_alias((+ S U) S TPool TEnv)->(+ S U):
   (match $0
     ((e) (err e))
-    ((_) (let ((al (get_or (.2 $3) $1 (tup (list S) 2 (tup 1 1 0))))) (@check_type $2 $3 $1 (list_len (.0 al)) (.2 al)))))
+    ((_) (let ((al (get_or (.2 $3) $1 (tup (list S) 2 (tup 1 1 0) (list S))))) (@check_type $2 $3 $1 (list_len (.0 al)) (.2 al)))))
 fn check_adt((+ S U) S TPool TEnv)->(+ S U):
   (match $0
     ((e) (err e))
@@ -8132,15 +8179,389 @@ fn names_a_type(TPool TEnv S Span)->B:
 
 ; Lower a candidate without offering another repair. A nonempty $4 keeps the
 ; historical target checks; it never changes or accepts the original source.
+; ============================================================================
+; Sealed types: `sealed Au = (* I I) by grant`. Anybody reads an `Au` as what is inside. A value becomes one only in `grant`, or by passing on one
+; that is one. The front end keeps the seals in its types until this check is done, then takes them out, so they cost nothing and the program is the
+; one without them. A module that gives or takes such values carries a table of them, and whoever imports it is checked as well.
+; Every value without a known seal counts as unsealed, so an operation that isn't named below can only lead to a refusal.
+; ============================================================================
+
+fn SEAL_TABLE()->S:"__seal.table"
+fn is_seal_key(S)->B:(@str_starts_with $0 "\0seal\0")
+fn is_no_seal_key(S)->B:(! (@is_seal_key $0))
+fn same_str(B S S)->B:(| $0 (== $1 $2))
+
+; --- What a type says about seals ---
+
+; For each type of the pool, by its number less 6, the type without the seals of $1, or without all if that is empty.
+fn opened_types(TPool {S B})->(* TPool [I]):(fold (range 0 (list_len (.0 $0))) (tup $0 (list I)) @open_type $1)
+fn opened(I [I])->I:(if (< $0 6) $0 (get_or $1 (- $0 6) $0))
+fn open_type((* TPool [I]) I {S B})->(* TPool [I]):
+  (let ((pool (.0 $0)) (done (.1 $0)) (ty (w+ $1 6)) (nd (@tp_node pool ty)) (in (@opened (get_or (.1 nd) 0 0) done)) (name (@seal_name pool ty)))
+    (if (!= (.0 nd) 17)
+      (let ((it (@tp_intern pool (.0 nd) (map (.1 nd) @opened done)))) (tup (.0 it) (list_push done (.1 it))))
+      (if (| (== (map_len $2) 0) (get_or $2 name false)) (tup pool (list_push done in))
+        (let ((it (@tp_sealed pool in name))) (tup (.0 it) (list_push done (.1 it)))))))
+
+fn has_seal(TPool I I)->B ~ (if (> $2 0) $2 0):
+  (if (| (@spent $2) (< $1 6)) false
+    (if (@is_seal $0 $1) true (@has_seals $0 (@tp_args $0 $1) 0 (- $2 1))))
+fn has_seals(TPool [I] I I)->B ~ (if (> $3 0) $3 0):
+  (if (| (@spent $3) (>= $2 (list_len $1))) false
+    (if (@has_seal $0 (get_or $1 $2 0) (- $3 1)) true (@has_seals $0 $1 (+ $2 1) (- $3 1))))
+fn sealed_sig((* [I] I) TPool)->B:(| (@has_seal $1 (.1 $0) 10000000) (@has_seals $1 (.0 $0) 0 10000000))
+
+; The name of a seal that a value of type $2 needs and doesn't have where a $1 is due. Empty if there is none. Values never change, so a list of sealed
+; values also is a list of what is inside.
+fn lacks(TPool I I I)->S ~ (if (> $3 0) $3 0):
+  (if (| (@spent $3) (== $1 $2)) ""
+    (if (@is_seal $0 $1) (if (@is_seal $0 $2) (@lacks $0 $1 (get_or (.1 (@tp_node $0 $2)) 0 0) (- $3 1)) (@seal_name $0 $1))
+      (if (! (@has_seal $0 $1 10000000)) ""
+        (let ((due (@tp_args $0 $1)) (is (@tp_args $0 $2)) (fits (& (== (@tp_tag $0 $1) (@tp_tag $0 $2)) (== (list_len due) (list_len is)))))
+          (@lacks_part $0 due (if fits is (list I)) 0 (- $3 1))))))
+fn lacks_part(TPool [I] [I] I I)->S ~ (if (> $4 0) $4 0):
+  (if (| (@spent $4) (>= $3 (list_len $1))) ""
+    (let ((one (@lacks $0 (get_or $1 $3 0) (get_or $2 $3 0) (- $4 1))))
+      (if (!= one "") one (@lacks_part $0 $1 $2 (+ $3 1) (- $4 1)))))
+fn either(TPool I I)->I:(if (== (@lacks $0 $2 $1 10000000) "") $2 (if (== (@lacks $0 $1 $2 10000000) "") $1 0))
+
+; Are the two one type but for seals?
+fn one_but_seals(TPool I I I)->B ~ (if (> $3 0) $3 0):
+  (let ((a (@inside $0 (if (< $1 0) 0 $1))) (b (@inside $0 (if (< $2 0) 0 $2))) (pa (@tp_args $0 a)) (pb (@tp_args $0 b)))
+    (if (== a b) true
+      (if (| (| (<= $3 0) (< a 6)) (| (< b 6) (| (!= (@tp_tag $0 a) (@tp_tag $0 b)) (!= (list_len pa) (list_len pb))))) false
+        (@all_but_seals $0 pa pb 0 (- $3 1)))))
+fn all_but_seals(TPool [I] [I] I I)->B ~ (if (> $4 0) $4 0):
+  (if (>= $3 (list_len $1)) true
+    (if (<= $4 0) false
+      (if (@one_but_seals $0 (get_or $1 $3 0) (get_or $2 $3 0) (- $4 1)) (@all_but_seals $0 $1 $2 (+ $3 1) (- $4 1)) false)))
+
+; --- The values of a region ---
+
+; the signatures, the function with its types as it may see them, and the types as it may see them
+type SealEnv = (* {S (* [I] I)} RNode [I])
+; the pool, the types of the registers, and what is wrong: the name of the seal and where, empty if nothing is
+type SealAt = (* TPool {I I} S S)
+
+fn seal_op(Op {I I} [I] RNode)->I:
+  (case (.0 $0)
+    (0 1) (1 2) (2 3) (3 (get_or (.3 $3) (.1 $0) 0)) (4 (.4 $3)) (5 (get_or $2 (.1 $0) 0)) (_ (get_or $1 (.1 $0) 0)))
+fn seal_sig(S SealEnv)->(* [I] I):
+  (let ((name (if (@str_starts_with $0 "@") (@s_slice $0 1 (str_len $0)) $0)) (own (.1 $1))
+        (sig (if (== name "self") (tup (.3 own) (.4 own)) (get_or (.0 $1) name (tup (list I) 0)))))
+    (tup (map (.0 sig) @opened (.2 $1)) (@opened (.1 sig) (.2 $1))))
+; the type of what an instruction gives
+fn seal_result(TPool RInst [I] SealEnv)->(* TPool I):
+  (let ((a (get_or $2 0 0)) (as (@tp_args $0 a)) (elem (get_or as 0 0)) (val (get_or as 1 0)))
+    (case (.1 $1)
+      ("copy" (tup $0 a))
+      ("sel" (tup $0 (@either $0 (get_or $2 1 0) (get_or $2 2 0))))
+      ("tup" (@tp_tuple $0 $2))
+      ("proj" (tup $0 (get_or as (.2 $1) 0)))
+      (("inj" "hole") (tup $0 (.3 $1)))
+      (("list_new" "list_of") (@tp_list $0 (.3 $1)))
+      ("map_new" (@tp_map $0 (.3 $1) (.4 $1)))
+      ("list_get" (@tp_opt $0 elem))
+      ("list_push" (@tp_list $0 (@either $0 elem (get_or $2 1 0))))
+      ("list_set" (let ((l (@tp_list $0 (@either $0 elem (get_or $2 2 0))))) (@tp_opt (.0 l) (.1 l))))
+      ("map_get" (@tp_opt $0 val))
+      ("map_put" (@tp_map $0 (@either $0 elem (get_or $2 1 0)) (@either $0 val (get_or $2 2 0))))
+      ("map_del" (@tp_map $0 elem val))
+      ("map_keys" (@tp_list $0 elem))
+      ("call" (tup $0 (.1 (@seal_sig (.5 $1) $3))))
+      ("call_self" (tup $0 (.4 (.1 $3))))
+      (_ (tup $0 0))))
+fn seal_ops([Op] {I I} [I] RNode)->[I]:(map $0 @seal_op $1 $2 $3)
+fn type_inst(SealAt RInst [I] SealEnv)->SealAt:
+  (let ((it (@seal_result (.0 $0) $1 (@seal_ops (.7 $1) (.1 $0) $2 (.1 $3)) $3)))
+    (tup (.0 it) (map_put (.1 $0) (.0 $1) (.1 it)) (.2 $0) (.3 $0)))
+fn type_block(SealAt RBlock SealEnv)->SealAt:(fold (.4 $1) $0 @type_inst (.0 $1) $2)
+; Blocks can stand before those that give them their values, so this is repeated until nothing changes.
+fn type_region(SealAt [RBlock] SealEnv I)->SealAt ~ (if (> $3 0) $3 0):
+  (let ((next (fold $1 $0 @type_block $2)))
+    (if (| (<= $3 0) (== (.1 next) (.1 $0))) next (@type_region next $1 $2 (- $3 1))))
+
+; --- The places where a value has to have its seal ---
+
+fn seal_due(SealAt I I S)->SealAt:
+  (if (!= (.2 $0) "") $0
+    (let ((name (@lacks (.0 $0) $1 $2 10000000)))
+      (if (== name "") $0 (tup (.0 $0) (.1 $0) name (@cat3 $3 " is " (if (== $2 0) "a new value" (str_concat "of type " (@tp_fmt_compact (.0 $0) $2 10000000))))))))
+fn arg_due(SealAt I [I] [I] S)->SealAt:(@seal_due $0 (get_or $2 $1 0) (get_or $3 $1 0) (@cat4 "argument $" (i64_to_str $1) " for " $4))
+fn args_due(SealAt [I] [I] S)->SealAt:(fold (range 0 (list_len $1)) $0 @arg_due $1 $2 $3)
+fn elem_due(SealAt I I S)->SealAt:(@seal_due $0 $2 $1 $3)
+fn inst_due(SealAt RInst [I] SealEnv)->SealAt:
+  (let ((is (@seal_ops (.7 $1) (.1 $0) $2 (.1 $3))) (ty (.3 $1)) (pool (.0 $0)))
+    (case (.1 $1)
+      ("call" (if (== (.1 (@seal_sig (.5 $1) $3)) 0) (tup pool (.1 $0) "?" (.5 $1)) (@args_due $0 (.0 (@seal_sig (.5 $1) $3)) is (.5 $1))))
+      ("call_self" (@args_due $0 (.3 (.1 $3)) is (str_concat "@" (.1 (.1 $3)))))
+      ("inj" (if (@is_seal pool ty) (@seal_due $0 ty 0 "what this variant makes")
+               (@seal_due $0 (get_or (@tp_args pool ty) (.2 $1) 0) (get_or is 0 0) "what a variant holds")))
+      ("list_of" (fold is $0 @elem_due ty "an element of a list"))
+      (_ $0)))
+; the values that go to the block of $1: the first parameter of a `match` arm is the part of the variant, $3
+fn edge_due(SealAt BrTgt [RBlock] O<I> {I I} [I] RNode)->SealAt:
+  (let ((ps (.0 (get_or $2 (.0 $1) (tup (list I) false (tup false (@op_unit)) (tup false (@op_unit)) (list RInst) (@empty_term)))))
+        (is (@seal_ops (.1 $1) $4 $5 $6))
+        (all (match $3 ((_) is) ((part) (fold is (list I part) @push_type)))))
+    (fold (range 0 (list_len ps)) $0 @join_due ps all))
+fn join_due(SealAt I [I] [I])->SealAt:(@seal_due $0 (get_or $2 $1 0) (get_or $3 $1 0) "one of the values that meet behind a branch")
+fn arm_due(SealAt I RTerm [RBlock] [I] [I] RNode)->SealAt:
+  (@edge_due $0 (get_or (.4 $2) $1 (@empty_br)) $3 (some O<I> (get_or $4 $1 0)) (.1 $0) $5 $6)
+fn term_due(SealAt RTerm [RBlock] [I] SealEnv I)->SealAt:
+  (let ((nd (.1 $4)) (regs (.1 $0)) (is (@seal_op (.1 $1) regs $3 nd)) (none_in (none O<I>)))
+    (case (.0 $1)
+      (0 (@seal_due $0 $5 is "the result"))
+      (1 (@edge_due $0 (.2 $1) $2 none_in regs $3 nd))
+      (2 (@edge_due (@edge_due $0 (.2 $1) $2 none_in regs $3 nd) (.3 $1) $2 none_in regs $3 nd))
+      (3 (fold (range 0 (list_len (.4 $1))) $0 @arm_due $1 $2 (@tp_args (.0 $0) is) $3 nd))
+      (_ $0)))
+fn block_due(SealAt RBlock [RBlock] SealEnv I)->SealAt:
+  (@term_due (fold (.4 $1) $0 @inst_due (.0 $1) $3) (.5 $1) $2 (.0 $1) $3 $4)
+; A block takes what all that lead to it can give: where a value without the seal meets one with it, the parameter has none. $1 to $7 as in `edge_due`.
+fn edge_meet({I I} BrTgt [RBlock] O<I> SealAt [I] RNode)->{I I}:
+  (let ((ps (.0 (get_or $2 (.0 $1) (tup (list I) false (tup false (@op_unit)) (tup false (@op_unit)) (list RInst) (@empty_term)))))
+        (is (@seal_ops (.1 $1) (.1 $4) $5 $6))
+        (all (match $3 ((_) is) ((part) (fold is (list I part) @push_type)))))
+    (fold (range 0 (list_len ps)) $0 @join_meet ps all (.0 $4) (.0 $1)))
+fn join_meet({I I} I [I] [I] TPool I)->{I I}:
+  (let ((at (w+ (w* $5 65536) $1)) (have (get_or $0 at (get_or $2 $1 0))) (both (@either $4 have (get_or $3 $1 0))))
+    (if (| (== both 0) (== both have)) $0 (map_put $0 at both)))
+fn arm_meet({I I} I RTerm [RBlock] [I] SealAt [I] RNode)->{I I}:
+  (@edge_meet $0 (get_or (.4 $2) $1 (@empty_br)) $3 (some O<I> (get_or $4 $1 0)) $5 $6 $7)
+fn block_meet({I I} RBlock [RBlock] SealAt RNode)->{I I}:
+  (let ((t (.5 $1)) (ps (.0 $1)) (none_in (none O<I>)))
+    (case (.0 t)
+      (1 (@edge_meet $0 (.2 t) $2 none_in $3 ps $4))
+      (2 (@edge_meet (@edge_meet $0 (.2 t) $2 none_in $3 ps $4) (.3 t) $2 none_in $3 ps $4))
+      (3 (fold (range 0 (list_len (.4 t))) $0 @arm_meet t $2 (@tp_args (.0 $3) (@seal_op (.1 t) (.1 $3) ps $4)) $3 ps $4))
+      (_ $0)))
+fn met_block(I [RBlock] {I I})->RBlock:
+  (let ((b (get_or $1 $0 (tup (list I) false (tup false (@op_unit)) (tup false (@op_unit)) (list RInst) (@empty_term)))))
+    (tup (map (range 0 (list_len (.0 b))) @met_type (.0 b) $2 $0) (.1 b) (.2 b) (.3 b) (.4 b) (.5 b)))
+fn met_type(I [I] {I I} I)->I:(get_or $2 (w+ (w* $3 65536) $0) (get_or $1 $0 0))
+; the blocks with the parameters that they can have, and the types of the registers
+fn typed_region(SealAt [RBlock] SealEnv I)->(* SealAt [RBlock]) ~ (if (> $3 0) $3 0):
+  (let ((at (@type_region (tup (.0 $0) (map_new I I) (.2 $0) (.3 $0)) $1 $2 (+ (clamp (list_len $1) 0 1000000) 2)))
+        (met (fold $1 (map_new I I) @block_meet $1 at (.1 $2))))
+    (if (| (<= $3 0) (== (map_len met) 0)) (tup at $1)
+      (@typed_region at (map (range 0 (list_len $1)) @met_block $1 met) $2 (- $3 1))))
+; $3: the type of the result, 0 for a contract or a measure
+fn region_due(SealAt OptReg SealEnv I)->SealAt:
+  (if (! (.0 $1)) $0
+    (let ((typed (@typed_region $0 (.1 $1) $2 50)) (blocks (.1 typed)))
+      (fold blocks (.0 typed) @block_due blocks $2 $3)))
+
+; --- A function, and a module ---
+
+fn retype_inst(RInst [I])->RInst:(tup (.0 $0) (.1 $0) (.2 $0) (@opened (.3 $0) $1) (@opened (.4 $0) $1) (.5 $0) (.6 $0) (.7 $0))
+fn retype_block(RBlock [I])->RBlock:(tup (map (.0 $0) @opened $1) (.1 $0) (.2 $0) (.3 $0) (map (.4 $0) @retype_inst $1) (.5 $0))
+fn retype_reg(OptReg [I])->OptReg:(tup (.0 $0) (map (.1 $0) @retype_block $1))
+fn retype_node(RNode [I])->RNode:
+  (tup (.0 $0) (.1 $0) (.2 $0) (map (.3 $0) @opened $1) (@opened (.4 $0) $1) (.5 $0) (.6 $0)
+       (@retype_reg (.7 $0) $1) (@retype_reg (.8 $0) $1) (@retype_reg (.9 $0) $1) (@retype_reg (.10 $0) $1) (.11 $0))
+
+fn is_made_up(S)->B:(& (@str_starts_with $0 "__") (fold (str_to_bytes $0) false @is_byte 46))
+; The names of the seals that the function $2 may set: those made by it. The arms of a `cata` stand in a function of their own and may do what the one
+; around them may.
+fn sets_seal({S B} S {S AliasDef} [S])->{S B}:
+  (let ((makers (.3 (get_or $2 $1 (tup (list S) 0 (tup 1 1 0) (list S))))))
+    (if (& (> (list_len $3) 0) (fold $3 true @is_among makers)) (map_put $0 $1 true) $0))
+fn is_among(B S [S])->B:(& $0 (@list_has_str $2 0 $1))
+fn who_calls([S] RNode S)->[S]:(if (fold (@calls_of $1) false @same_str $2) (list_push $0 (.1 $1)) $0)
+; the functions of the source that lead to the function $0, over at most $2 that the front end made
+fn written_in(S [RNode] I)->[S]:(fold (range 0 $2) (list S $0) @step_up $1)
+fn step_up([S] I [RNode])->[S]:(fold $0 (list S) @one_up $2)
+fn one_up([S] S [RNode])->[S]:(if (@is_made_up $1) (fold (fold $2 (list S) @who_calls (str_concat "@" $1)) $0 @add_once) (@add_once $0 $1))
+fn add_once([S] S)->[S]:(if (@list_has_str $0 0 $1) $0 (list_push $0 $1))
+
+; the pool, and what is wrong: a place in the source each and what to say
+type SealSum = (* TPool [(* S S)])
+fn node_due(SealSum RNode {S (* [I] I)} {S AliasDef} [RNode])->SealSum:
+  (let ((name (.1 $1))
+        (cata (@str_starts_with name "__cata."))
+        (sets (if (& (@is_made_up name) (! cata)) (map_new S B) (fold (map_keys $3) (map_new S B) @sets_seal $3 (if cata (@written_in name $4 8) (list S name)))))
+        (view (if (== (map_len sets) 0) (tup (.0 $0) (list I)) (@opened_types (.0 $0) sets)))
+        (env (tup $2 (@retype_node $1 (.1 view)) (.1 view)))
+        (nd (.1 env))
+        (at (fold (list OptReg (.7 nd) (.8 nd) (.9 nd)) (tup (.0 view) (map_new I I) "" "") @region_due env 0))
+        (at (@region_due at (.10 nd) env (.4 nd))))
+    (tup (.0 at) (if (== (.2 at) "") (.1 $0) (list_push (.1 $0) (tup name (@seal_text (.2 at) (.3 at) (.3 (get_or $3 (.2 at) (tup (list S) 0 (tup 1 1 0) (list S))))))))))
+fn maker_word(S)->S:(if (@str_starts_with $0 "#") "the function that makes them in the imported module" (str_concat "@" $0))
+fn seal_text(S S [S])->S:
+  (let ((who (@join_strs (map $2 @maker_word) 0 " or " "")))
+   (if (== $0 "?") (@cat3 "the signature of " $1 " isn't known here, and this module has sealed types: call the function by a name that '!use' brings")
+    (@cat6 $1 " and not a sealed '" $0 "': only " who " makes one. Call it, or pass on a value that it gave")))
+
+fn is_sealed_alias(S {S AliasDef})->B:(> (list_len (.3 (get_or $1 $0 (tup (list S) 0 (tup 1 1 0) (list S))))) 0)
+; A maker has to be a function of this module, with its types, and no generic one.
+fn check_maker((+ S U) S S {S AliasDef} [FnTmpl])->(+ S U):
+  (let ((_ $0?))
+    (if (| (@str_starts_with $1 "#") (fold $4 false @is_template $1)) (ok ())
+      (err (@diag_at "E_SEALED" (.2 (get_or $3 $2 (tup (list S) 0 (tup 1 1 0) (list S))))
+        (@cat5 "'" $1 "' makes the sealed type '" $2 "', so it has to be a function of this module without type parameters")))))
+fn is_template(B FnTmpl S)->B:(| $0 (== (.0 $1) $2))
+fn check_makers((+ S U) S {S AliasDef} [FnTmpl])->(+ S U):
+  (fold (.3 (get_or $2 $1 (tup (list S) 0 (tup 1 1 0) (list S)))) $0 @check_maker $1 $2 $3)
+
+; the message about the first wrong place, with the names of the other functions that have one
+fn test_span(Span TestDecl S)->Span:(if (== (.0 $1) $2) (.4 $1) $0)
+fn seal_error([(* S S)] [RNode] [FnTmpl] {S FnTmpl} [TestDecl])->S:
+  (let ((one (get_or $0 0 (tup "" "")))
+        (name (get_or (@written_in (.0 one) $1 8) 0 (.0 one)))
+        (generic (fold (map_keys $3) "" @longest name))
+        (nothing (tup "" (list S) (list I) 0 0 (tup false 0) (tup false 0) (tup false 0) 0 (tup 1 1 0)))
+        (source (fold $2 (get_or $3 generic nothing) @named_like name))
+        (shown (if (== (.0 source) "") name (.0 source)))
+        (others (fold $0 (list S) @add_place $1))
+        (rest (filter others @is_not shown))
+        (more (if (== (list_len rest) 0) "" (str_concat ". The same holds in " (@join_strs rest 0 ", " ""))))
+        (within (if (@is_made_up (.0 one)) " (in a step)" "")))
+    (@diag_at "E_SEALED" (fold $4 (.9 source) @test_span name) (@cat6 "in '" shown "'" within (str_concat ": " (.1 one)) more)))
+fn add_place([S] (* S S) [RNode])->[S]:(fold (@written_in (.0 $1) $2 8) $0 @add_once)
+fn is_not(S S)->B:(!= $0 $1)
+
+; --- The table of a module ---
+
+; what is known of each function: $3 of this module, $4 of the imported ones
+fn sig_line([S] S TPool {S (* [I] I)})->[S]:
+  (let ((sig (get_or $3 $1 (tup (list I) 0))))
+    (if (| (@is_made_up $1) (! (@sealed_sig sig $2))) $0
+      (list_push $0 (@cat6 "fn " $1 " (" (@join_strs (@tp_fmt_compact_list $2 (.0 sig) 0 (list S) 10000000) 0 " " "") ") -> " (@tp_fmt_compact $2 (.1 sig) 10000000)))))
+fn seal_line([S] S TPool TEnv)->[S]:
+  (let ((al (get_or (.2 $3) $1 (tup (list S) 0 (tup 1 1 0) (list S)))))
+    (if (== (list_len (.3 al)) 0) $0
+      (match (@resolve_type $2 $3 (.1 al) (.2 al))
+        ((_) $0)
+        ((ty) (list_push $0 (@cat6 "sealed " $1 " = " (@tp_fmt_compact (.0 ty) (.2 ty) 10000000) " by (" (str_concat (@join_strs (.3 al) 0 " " "") ")")))))))
+fn sig_by_id({S (* [I] I)} S {S S})->{S (* [I] I)}:
+  (match (map_get $0 $1) ((_) $0) ((sig) (map_put $0 (str_concat "#" (get_or $2 $1 "")) sig)))
+fn own_sig({S (* [I] I)} RNode)->{S (* [I] I)}:(map_put $0 (.1 $1) (tup (.3 $1) (.4 $1)))
+fn alias_sig({S (* [I] I)} (* S S Span) {S S})->{S (* [I] I)}:
+  (let ((to (.1 $1)) (name (if (@str_starts_with to "@") (@s_slice to 1 (str_len to)) (if (@str_starts_with to "#") to (str_concat "#" to)))))
+    (match (map_get $0 name) ((_) $0) ((sig) (map_put $0 (.0 $1) sig))))
+fn table_node(S)->RNode:
+  (tup true (@SEAL_TABLE) 0 (list I) 5 0 (list S) (@no_reg) (@no_reg) (@no_reg)
+    (tup true (list RBlock (tup (list I) false (tup false (@op_unit)) (tup false (@op_unit))
+      (list RInst (tup 0 "const_str" 0 0 0 $0 b"" (list Op))) (@tm_ret (@op_reg 0))))) (@empty_mocks))
+
+; The functions $0 of this module without seals, and with the table if it needs one. $2: the imported names.
+fn without_seals([RNode] ModState {S S} ParsedTop)->(+ S (* TPool [RNode])):
+  (let ((te (.1 $1)) (pool (.0 $1)) (sealed (filter (map_keys (.2 te)) @is_sealed_alias (.2 te))))
+    (if (== (list_len sealed) 0) (ok (tup pool $0))
+      (let ((sigs (fold (.7 $3) (fold $0 (fold (map_keys $2) (.4 $1) @sig_by_id $2) @own_sig) @alias_sig $2))
+            (sum (fold $0 (tup pool (list (* S S))) @node_due sigs (.2 te) $0))
+            (_ (if (== (list_len (.1 sum)) 0) (ok (+ S U) ()) (err (+ S U) (@seal_error (.1 sum) $0 (.4 $3) (.5 $3) (.6 $3))))?)
+            (own (fold $0 (fold (map_keys $2) (map_new S B) @name_taken) @node_taken))
+            (own (fold (.7 $3) own @alias_taken))
+            (lines (fold (map_keys own) (list S) @sig_line pool sigs))
+            (bare (@opened_types (.0 sum) (map_new S B)))
+            (nodes (map $0 @retype_node (.1 bare))))
+        (ok (tup (.0 bare)
+          (if (== (list_len lines) 0) nodes
+            (list_push nodes (@table_node (@join_strs (fold lines (fold sealed (list S) @seal_line pool te) @add_line) 0 "\n" "")))))))))
+fn add_line([S] S)->[S]:(list_push $0 $1)
+fn node_taken({S B} RNode)->{S B}:(if (& (.0 $1) (== (.2 $1) 0)) (map_put $0 (.1 $1) true) $0)
+
+; A text made from a built module has the table of its sealed types, but its functions no longer name them, so nothing could be checked.
+fn printed_seals()->(+ S U):
+  (err (@diag_raw "E_SEALED" "this text was printed from a module with sealed types and no longer says which of its values are sealed: change the source with the 'sealed' declarations and build that"))
+
+; the same for a module in JSON, whatever names its table
+fn names_table(B JNode)->B:(| $0 (== (.3 $1) (@SEAL_TABLE)) (fold (.5 $1) false @key_names_table))
+fn key_names_table(B (* S I))->B:(| $0 (== (.0 $1) (@SEAL_TABLE)))
+fn no_printed_seals(S)->(+ S U):
+  (let ((bs (str_to_bytes $0)))
+    (match (@j_parse_val $0 bs 0 (bytes_len bs) (list JNode) 10000000)
+      ((_) (ok ()))
+      ((v) (if (fold (.0 v) false @names_table) (@printed_seals) (ok ())))))
+
+; --- The tables of the imported modules ---
+
+; the table of the module $0 with its names $1, and the id of each function that it can name. Nothing if it has none
+fn table_of({S RNode} {S S})->S:
+  (match (map_get $1 (@SEAL_TABLE)) ((_) "")
+    ((nid) (match (map_get $0 nid) ((_) "")
+      ((nd) (match (list_get (.1 (.10 nd)) 0) ((_) "")
+        ((b) (match (list_get (.4 b) 0) ((_) "") ((ins) (@join_strs (fold (map_keys $1) (list S (.5 ins)) @id_line $1) 0 "\n" "")))))))))
+fn id_line([S] S {S S})->[S]:(if (| (@is_made_up $1) (@is_peer_key $1)) $0 (list_push $0 (@cat4 "id " $1 " #" (get_or $2 $1 ""))))
+
+; what the tables say: the types, the forms, the signatures as the source writes them, and the text of each sealed type
+type Tables = (* TEnv [FNode] {S (* [I] I)} {S S})
+fn read_table((+ S Tables) S {S S})->(+ S Tables):
+  (let ((st $0?) (toks (@lex_compact (get_or $2 $1 ""))?) (ids (@table_ids toks 0 (map_new S S))))
+    (@read_lines toks 0 st ids $2 (.1 (fold (range 0 (+ 1 (fold toks 0 @count_sealed))) (tup false (map_new S B)) @needed ids $2 toks))))
+; The sealed types that the imported functions name, and those that these are made of: a line counts if it is about one of them.
+fn count_sealed(I Tok)->I:(if (& (== (.1 $1) "sealed") (== (.1 (.3 $1)) 1)) (+ (clamp $0 0 1000000) 1) $0)
+fn needed((* B {S B}) I {S S} {S S} [Tok])->(* B {S B}):(fold (range 0 (list_len $4)) $0 @need_tok $2 $3 $4)
+fn need_tok((* B {S B}) I {S S} {S S} [Tok])->(* B {S B}):
+  (let ((tk (@tok_get $4 $1)) (name (.1 (@tok_get $4 (sadd $1 1)))))
+    (if (== (.1 (.3 tk)) 1)
+      (tup (case (.1 tk) ("fn" (@is_ours name $2 $3)) ("sealed" (get_or (.1 $0) name false)) (_ false)) (.1 $0))
+      (if (& (.0 $0) (== (.0 tk) 6)) (tup true (map_put (.1 $0) (.1 tk) true)) $0)))
+; does the name mean the same function here and in the imported module?
+fn is_ours(S {S S} {S S})->B:(== (str_concat "#" (get_or $2 $0 "")) (get_or $1 $0 ""))
+fn table_ids([Tok] I {S S})->{S S} ~ (ssub (list_len $0) $1):
+  (if (>= $1 (list_len $0)) $2
+    (@table_ids $0 (sadd $1 1) (if (& (@is_tok_sym $0 $1 "id") (== (.1 (.3 (@tok_get $0 $1))) 1)) (map_put $2 (.1 (@tok_get $0 (sadd $1 1))) (.1 (@tok_get $0 (sadd $1 2)))) $2)))
+fn id_of(S {S S})->S:(if (@str_starts_with $0 "#") $0 (get_or $1 $0 "#"))
+; $3: the ids in the imported module, $4: the imported names of this one, $5: the sealed types that count
+fn read_lines([Tok] I Tables {S S} {S S} {S B})->(+ S Tables) ~ (ssub (list_len $0) $1):
+  (let ((name (.1 (@tok_get $0 (sadd $1 1)))) (te (.0 $2)) (fa (.1 $2)))
+    (if (>= $1 (list_len $0)) (ok $2)
+      (case (.1 (@tok_get $0 $1))
+        ("sealed"
+          (let ((rf (@parse_form_at $0 (sadd $1 3) fa 10000000)?)
+                (pc (@parse_ctype (.0 te) (.0 rf) (.1 rf) 10000000)?)
+                (rm (@parse_form_at $0 (sadd (.2 rf) 1) (.0 rf) 10000000)?)
+                (makers (map (fold (.3 (@fa_get (.0 rm) (.1 rm))) (list S) @add_word (.0 rm)) @id_of $3))
+                (text (str_concat (@join_strs makers 0 " " "") (@cat_words "" $0 (sadd $1 3) (.2 rf))))
+                (te1 (@tenv_with_cty te (.0 pc)))
+                (al (tup (list S) (.1 pc) (tup 1 1 0) makers))
+                (te2 (if (! (get_or $5 name false)) (ok (+ S TEnv) te1) (match (map_get (.3 $2) name)
+                       ((_) (if (@is_known_type te1 name) (err (+ S TEnv) (@sealed_twice name te1)) (@register_alias te1 name al (tup 1 1 0))))
+                       ((before) (if (== before text) (ok (+ S TEnv) te1) (err (+ S TEnv) (@diag_raw "E_SEALED" (@cat3 "two imported modules have a different sealed type '" name "'")))))))?)
+                (texts (if (get_or $5 name false) (map_put (.3 $2) name text) (.3 $2))))
+            (@read_lines $0 (clamp (.2 rm) (sadd $1 1) (list_len $0)) (tup te2 (.0 rm) (.2 $2) texts) $3 $4 $5)))
+        ("fn"
+          (let ((rf (@parse_form_at $0 (sadd $1 2) fa 10000000)?)
+                (pl (@parse_ctype_list (.0 te) (.0 rf) (.3 (@fa_get (.0 rf) (.1 rf))) 0 (list I) 10000000)?)
+                (rr (@parse_form_at $0 (sadd (.2 rf) 1) (.0 rf) 10000000)?)
+                (pc (@parse_ctype (.0 pl) (.0 rr) (.1 rr) 10000000)?)
+                (sigs (if (@is_ours name $3 $4) (map_put (.2 $2) name (tup (.1 pl) (.1 pc))) (.2 $2))))
+            (@read_lines $0 (clamp (.2 rr) (sadd $1 1) (list_len $0)) (tup (@tenv_with_cty te (.0 pc)) (.0 rr) sigs (.3 $2)) $3 $4 $5)))
+        (_ (ok $2)))))
+fn cat_words(S [Tok] I I)->S ~ (ssub $3 $2):
+  (if (>= $2 $3) $0 (@cat_words (@cat4 $0 " " (i64_to_str (.0 (@tok_get $1 $2))) (.1 (@tok_get $1 $2))) $1 (sadd $2 1) $3))
+fn sealed_twice(S TEnv)->S:
+  (@diag_at "E_SEALED" (match (map_get (.2 $1) $0) ((_) (tup 1 1 0)) ((al) (.2 al)))
+    (@cat3 "'" $0 "' is a sealed type of an imported module and comes with it: leave this declaration out"))
+
+; The source $0 with the sealed types of the modules that it imports, and the signatures of the imported functions that have them
+fn with_tables(ParsedTop)->(+ S (* ParsedTop {S (* [I] I)})):
+  (let ((keys (map_keys (.9 $0))) (tables (filter keys @is_seal_key)))
+    (if (== (list_len tables) 0) (ok (tup $0 (map_new S (* [I] I))))
+      (let ((names (fold (filter keys @is_no_seal_key) (map_new S S) @copy_name (.9 $0)))
+            (st (fold tables (ok (+ S Tables) (tup (.2 $0) (.3 $0) (map_new S (* [I] I)) (map_new S S))) @read_table (.9 $0))?))
+        (ok (tup (tup (.0 $0) (.1 $0) (.0 st) (.1 st) (.4 $0) (.5 $0) (.6 $0) (.7 $0) (.8 $0) names (.10 $0)) (.2 st))))))
+fn copy_name({S S} S {S S})->{S S}:(map_put $0 $1 (get_or $2 $1 ""))
+fn seed_sealed((+ S (* TPool TEnv {S (* [I] I)})) S {S (* [I] I)})->(+ S (* TPool TEnv {S (* [I] I)})):
+  (let ((st $0?) (sig (get_or $2 $1 (tup (list I) 0)))
+        (rp (@resolve_types (.0 st) (.1 st) (.0 sig) (tup 1 1 0) 0 (list I))?)
+        (rr (@resolve_type (.0 rp) (.1 rp) (.1 sig) (tup 1 1 0))?))
+    (ok (tup (.0 rr) (.1 rr) (map_put (.2 st) $1 (tup (.2 rp) (.2 rr))))))
+
 ; the module as JSON, and its generic functions that nothing calls
 fn lower_compact_plain(S S Needs S)->(+ S (* S [S])):
-  (let ((pt (@parse_compact_top $0 $1 $2 $3)?))
+  (let ((tables (@with_tables (@parse_compact_top $0 $1 $2 $3)?)?) (pt (.0 tables)))
     (if (.0 (.10 pt))
       (let ((tr (.1 (.10 pt))))
         (err (@diag_trailing_paren (.0 tr) (.1 tr) (.2 tr) "")))
       (let ((types (@check_declared (.1 pt) (.2 pt))?)
             (_ (fold (.7 pt) (ok (+ S U) ()) @check_target (.5 pt) (.0 types) (.1 types))?)
             (_ (@check_two_kinds (.4 pt) (.5 pt))?)
+            (_ (if (& (!= $3 (@PRINTED)) (fold (.4 pt) false @is_template (@SEAL_TABLE))) (@printed_seals) (ok (+ S U) ()))?)
+            (_ (fold (map_keys (.2 (.1 types))) (ok (+ S U) ()) @check_makers (.2 (.1 types)) (.4 pt))?)
             (_ (fold (.6 pt) (fold (.4 pt) (ok (+ S {S B}) (map_new S B)) @add_new_fn) @add_new_test)?)
             (pre_g (@load_prelude_bf_genes (.0 $2) 0 (.0 types) (map_new S RNode) (map_new S S))?)
               (tp1 (.0 pre_g))
@@ -8151,7 +8572,8 @@ fn lower_compact_plain(S S Needs S)->(+ S (* S [S])):
               (unsh_pre (@filter_unshadowed_aliases (map_keys p_aliases) 0 p_aliases ub1 (map_new S S)))
               (sigs0 (@seed_imported_sigs (map_keys (.9 pt)) 0 (.9 pt) (.8 pt) (map_new S (* [I] I)) tp1)?)
               (sigs1 (@seed_imported_sigs (map_keys unsh_pre) 0 unsh_pre p_nodes (.1 sigs0) (.0 sigs0))?)
-              (sc (@seed_concrete_sigs (.4 pt) 0 (.0 sigs1) (.1 types) (.1 sigs1))?)
+              (with (fold (map_keys (.1 tables)) (ok (+ S (* TPool TEnv {S (* [I] I)})) (tup (.0 sigs1) (.1 types) (.1 sigs1))) @seed_sealed (.1 tables))?)
+              (sc (@seed_concrete_sigs (.4 pt) 0 (.0 with) (.1 with) (.2 with))?)
               (has_unp (@has_gene_slug (.0 $2) 0 "wire.tuple_unpack"))
               (twins (fold (map_keys (.9 pt)) (map_new S B) @add_twin false (.1 sc) (.3 $2)))
               (twins (fold (map_keys (.5 pt)) (fold (map (.4 pt) @template_name) twins @add_twin true (.1 sc) (.3 $2)) @add_twin true (.1 sc) (.3 $2)))
@@ -8164,7 +8586,8 @@ fn lower_compact_plain(S S Needs S)->(+ S (* S [S])):
               (_steps (@check_indexed_steps (.10 ms_fin) 0 (.1 lm))?)
               (known (fold (.1 lm) (fold (map_keys unsh_pre) (fold (map_keys (.9 pt)) (map_new S I) @add_imported (.9 pt) (.8 pt)) @add_imported unsh_pre p_nodes) @add_effects))
               (_ (fold (.12 ms_fin) (ok (+ S U) ()) @check_step (.7 ms_fin) (tup known (.8 pt)))?)
-              (unodes0 (@append_comb_nodes (map_keys (.7 ms_fin)) 0 (.7 ms_fin) (.1 lm)))
+              (bare (@without_seals (@append_comb_nodes (map_keys (.7 ms_fin)) 0 (.7 ms_fin) (.1 lm)) ms_fin (.9 pt) pt)?)
+              (unodes0 (.1 bare))
               (rw_pre (@rewrite_nodes_calls unodes0 0 unsh_pre (list RNode) (list S)))
               (unodes1 (.0 rw_pre))
               (pre_roots (@filter_known_nids (.1 rw_pre) 0 p_nodes (list S)))
@@ -8174,7 +8597,7 @@ fn lower_compact_plain(S S Needs S)->(+ S (* S [S])):
               (bset (@collect_bound_names unodes1 0 (map_new S B)))
               (imp_b (@assign_imported_binds (@groups_first (.9 pt) (.8 pt) bset) 0 (.9 pt) (.8 pt) bset (.8 pt) (map_new S S)))
               (taken (fold (.7 pt) (fold (map_keys (.9 pt)) bset @name_taken) @alias_taken))
-              (here (tup (map_new S S) (map_new S RNode) (.9 pt) bset (.0 ms_fin) (map_new S B)))
+              (here (tup (map_new S S) (map_new S RNode) (.9 pt) bset (.0 bare) (map_new S B)))
               (peers (filter (map_keys (.9 pt)) @is_peer_key))
               (named (fold peers (tup (.0 imp_b) taken (.1 imp_b) (map_new S B)) @name_peer (.9 pt) (.0 imp_b) (if (== (list_len peers) 0) here (fold unodes1 here @put_here))))
               (imp_nmap (.0 named))
@@ -8189,7 +8612,7 @@ fn lower_compact_plain(S S Needs S)->(+ S (* S [S])):
               (all_known (@merge_node_maps (map_keys pre_cone) 0 pre_cone imp_nmap))
               (sec_al (@resolve_extra_aliases (.7 pt) 0 bset_all all_known sec_al0)?)
               (_ (@check_measures unodes0 (.4 pt) (.5 pt) (.2 ms_fin))?))
-          (ok (tup (@emit_canonical_wire_json (.0 pt) (.0 ms_fin) all_n2 nid_prim sec_al)
+          (ok (tup (@emit_canonical_wire_json (.0 pt) (.0 bare) all_n2 nid_prim sec_al)
                    (fold (map_keys (.3 ms_fin)) (list S) @uncalled (.6 ms_fin)))))))
 
 ; The text $0 with what it needs: the module as JSON, or the closing bracket that is one too many
@@ -9027,6 +9450,10 @@ fn module_to_compact_wire(Bytes)->(+ S S):
 fn lower_bfc_to_wire(S S [(* S Bytes)] {S Bytes})->(+ S S):(let ((r (@lower_source $0 $1 (tup $2 $3 "" (map_new S B)))?)) (ok (.0 r)))
 
 ; the same, and the names of the generic functions that nothing calls
+; The text that `compact` prints for a module, read again to see whether it gives the same program
+fn PRINTED()->S:"\0printed"
+fn lower_printed(S)->(+ S S):(let ((r (@lower_compact_plain $0 "" (tup (list (* S Bytes)) (map_new S Bytes) "" (map_new S B)) (@PRINTED))?)) (ok (.0 r)))
+
 fn lower_source(S S Needs)->(+ S (* S [S])):
   (let ((bs (str_to_bytes $0))
         (p0 (@j_skip_ws bs 0 (bytes_len bs))))

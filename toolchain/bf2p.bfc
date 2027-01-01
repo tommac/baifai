@@ -756,7 +756,7 @@ fn code_behind(Above Bytes I I [PTok])->S:
 ; stay as they are. $3: does only blank space stand before $1 on its line?
 fn is_directive(S)->B:
   (case $0
-    (("!use" "!tag" "!rec" "!tbl" "!codec" "!fsm" "!fn" "!test" "!packed" "!bitstruct" "!adt" "!type") true)
+    (("!use" "!tag" "!rec" "!tbl" "!codec" "!fsm" "!fn" "!test" "!packed" "!bitstruct" "!adt" "!type" "!sealed") true)
     (_ (@str_starts_with $0 "!bf2p")))
 ; the place behind the text that opens at $1, or the end
 fn behind_text(Bytes I I)->I:
@@ -994,7 +994,7 @@ fn is_top_directive(PTok)->B:(& (.2 $0) (@is_top_word (.0 $0)))
 fn is_top_word(S)->B:
   (case $0
     (("!bf2p" "!bf2" "!use" "!tag" "!rec" "!tbl" "!codec" "!fsm"
-      "!fn" "!test" "!packed" "!bitstruct" "!adt" "!type" "!alias") true)
+      "!fn" "!test" "!packed" "!bitstruct" "!adt" "!type" "!sealed" "!alias") true)
     (_ false))
 
 ; A line that starts with a word such as `!struct` is meant to be a declaration, and there is none of this name.
@@ -1576,7 +1576,7 @@ fn note_type(SchemaCtx S [PTok])->(* SchemaCtx [S]):
         (i (+ before 1)))
     (if (<= before 0) (tup $0 (list S))
       (case $1
-        ("type"
+        (("type" "sealed")
           (let ((t (@read_one_type_form $2 i)) (ty (@hide_params (.1 t) hidden)))
             (if (! (.0 t)) (tup $0 (list S))
               (tup (if (== (list_len hidden) 0) (@with_tags $0 (map_put (.2 $0) name ty)) $0) (list S ty)))))
@@ -1826,7 +1826,7 @@ fn filter_fn_aliases([S] I {S Bytes} {Bytes BfFnSig} [S])->[S] ~ (if (> (list_le
     (let ((al (get_or $0 $1 ""))
           (nid (get_or $2 al b""))
           (sig (get_or $3 nid (tup false (list S) "U"))))
-      (if (.0 sig)
+      (if (& (.0 sig) (!= al (@SEAL_TABLE)))
         (@filter_fn_aliases $0 (+ $1 1) $2 $3 (list_push $4 al))
         (@filter_fn_aliases $0 (+ $1 1) $2 $3 $4))))
 
@@ -1869,7 +1869,7 @@ fn nothing_after([PTok] I)->(+ S I):
   (if (>= $1 (list_len $0)) (ok $1)
     (let ((t (@tok_at $0 $1)) (head (@tok_text $0 0))
           (own_line (& (! (.2 t)) (case head (("!use" "!bf2" "!bf2p") true) (_ false))))
-          (declares (| (@str_starts_with (.0 t) "!") (case (.0 t) (("fn" "test" "type" "adt" "alias" "packed" "bitstruct") true) (_ false)))))
+          (declares (| (@str_starts_with (.0 t) "!") (case (.0 t) (("fn" "test" "type" "sealed" "adt" "alias" "packed" "bitstruct") true) (_ false)))))
       (err (@err_at (.1 t)
         (if (& (== head "!use") (== (.0 t) ")")) "'!use' has one ')' too many"
           (@cat4 "'" (.0 t) "' would be left out: "
@@ -2873,7 +2873,7 @@ fn expand_polish_test([PTok] SchemaCtx)->(+ S S):
 fn defined_type([PTok])->S:
   (let ((name (.0 (@tok_at $0 1))))
     (case (if (< (list_len $0) 2) "" (.0 (@tok_at $0 0)))
-      (("!rec" "!tag" "!codec" "!type" "!packed" "!bitstruct" "!adt") name)
+      (("!rec" "!tag" "!codec" "!type" "!sealed" "!packed" "!bitstruct" "!adt") name)
       ("!tbl" (str_concat name "Row"))
       (_ "")))
 ; the types defined here, and a message for each second definition
@@ -2919,7 +2919,7 @@ fn add_type(Declared DeclType SchemaCtx)->Declared:(tup (map_put (.0 $0) (.0 $1)
 
 ; 1: here a type is declared as in a `.bfc` file, 2: something else is, 0: neither
 fn plain_start(PTok)->I:
-  (if (.2 $0) (case (.0 $0) (("type" "adt" "packed" "bitstruct") 1) (("fn" "test" "alias") 2) (_ 0)) 0)
+  (if (.2 $0) (case (.0 $0) (("type" "sealed" "adt" "packed" "bitstruct") 1) (("fn" "test" "alias") 2) (_ 0)) 0)
 fn next_start([PTok] I)->I ~ (if (> (list_len $0) $1) (ssub (list_len $0) $1) 0):
   (if (| (>= $1 (list_len $0)) (!= (@plain_start (@tok_at $0 $1)) 0)) $1 (@next_start $0 (+ $1 1)))
 fn add_plain_type(Declared I [PTok])->Declared:
@@ -2928,11 +2928,13 @@ fn add_plain_type(Declared I [PTok])->Declared:
       (let ((r (@note_type (.2 $0) (.0 t) (@slice_toks $2 from to (list PTok)))))
         (@add_type $0 (tup (@tok_text $2 from) (@cat4 (.0 t) " " (@spaced_toks $2 from to) "\n") (list (* S S)) (.1 r) (.1 t)) (.0 r)))))
 
+; what declares an imported type of the kind $0 again: nothing for a sealed one, which the table of its module brings
+fn brought(S S)->S:(if (== $0 "sealed") "" $1)
 ; The types of the chunk $1: only other names for types, or all others. A declaration with a mistake is left out here, or known by its fields; expanding it
 ; names the mistake.
 fn add_declared(Declared [PTok] B)->Declared:
   (let ((t (@tok_at $1 0)) (head (.0 t)) (ln (.1 t)) (name (@defined_type $1)) (c (.2 $0)))
-    (if (!= (| (== head "!tag") (== head "!type")) $2) $0
+    (if (!= (| (== head "!tag") (== head "!type") (== head "!sealed")) $2) $0
       (if (| (! (@str_starts_with head "!")) (== head "!bf2") (== head "!bf2p"))
         (fold (range 0 (list_len $1)) $0 @add_plain_type $1)
         (if (== name "") $0
@@ -2950,7 +2952,7 @@ fn add_declared(Declared [PTok] B)->Declared:
                       (@add_type $0 (tup name (@record_text name fields) fields (@field_types fields) ln) (@with_recs c (map_put (.0 c) name fields))))))))
             (_
               (let ((kind (@s_slice head 1 (str_len head))) (r (@note_type c kind (@slice_toks $1 1 (list_len $1) (list PTok)))))
-                (@add_type $0 (tup name (@expand_passthrough kind $1 1) (list (* S S)) (.1 r) ln) (.0 r)))))))))
+                (@add_type $0 (tup name (@brought kind (@expand_passthrough kind $1 1)) (list (* S S)) (.1 r) ln) (.0 r)))))))))
 
 ; the types of a source, tags first
 fn declared_types([[PTok]] SchemaCtx)->Declared:
@@ -3185,7 +3187,7 @@ fn expand_chunk([PTok] SchemaCtx)->(+ S S):
       ("!tbl" (@expand_tbl $0 $1))
       ("!codec" (@expand_codec $0))
       ("!fsm" (@expand_fsm $0))
-      (("!packed" "!bitstruct" "!type" "!adt" "!alias") (ok (@expand_passthrough (@s_slice head 1 (str_len head)) $0 1)))
+      (("!packed" "!bitstruct" "!type" "!sealed" "!adt" "!alias") (ok (@expand_passthrough (@s_slice head 1 (str_len head)) $0 1)))
       ("!fn" (@expand_polish_fn $0 $1))
       ("!test" (@expand_polish_test $0 $1))
       (_ (if (@is_no_declaration (@tok_at $0 0)) (err (@no_declaration (@tok_at $0 0)))
@@ -3276,4 +3278,4 @@ test nothing_behind_a_header_is_left_out:
     ((_) (assert false)))
 
 ; `is_builtin_type` needs the last two, which call each other: a recursive group has to be named (ledger, "imports that do not say what they miss")
-!use "compact.bf" (@code_in_comment @field_in_comment @lex_compact @no_call_scc @skip_semicolons @word_end @is_builtin_type @parse_angle_type @parse_angle_list)
+!use "compact.bf" (@code_in_comment @field_in_comment @lex_compact @no_call_scc @SEAL_TABLE @skip_semicolons @word_end @is_builtin_type @parse_angle_type @parse_angle_list)
