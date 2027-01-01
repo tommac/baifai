@@ -1,6 +1,6 @@
 # How to read and write BAIFAI code
 
-BAIFAI 2.3.0 compact syntax (`.bfc`). Start with the sections through Repetition.
+BAIFAI 2.3.1 compact syntax (`.bfc`). Start with the sections through Repetition.
 
 `baifai schema --guide first --source > f.bfc` gives compilable source. Add `--json` for `profile`, `format`, `source`. Bare `first` includes a trailing trial hint.
 
@@ -282,7 +282,7 @@ fn count_down(I)->I:(if (<= $0 0) 0 (@count_down (- $0 1)))
 fn length([I])->I ~ (list_len $0):(if (== (list_len $0) 0) 0 (sadd 1 (@length $0)))
 ```
 
-The guest VM runs [tail calls](https://github.com/tommac/baifai/blob/main/docs/LANGUAGE.md#tail-calls) like those in `lower_in` in a loop. Each still counts toward `--max-depth`.
+The guest VM runs [tail calls](https://github.com/tommac/baifai/blob/v2.3.1/docs/LANGUAGE.md#tail-calls) like those in `lower_in` in a loop. Each still counts toward `--max-depth`.
 
 End a recursion with `<` or `<=`: the prover doesn't see that a number that is `>= 0` and `!= 0` is at least 1. A `fold` that carries the result along needs no measure or deep nesting:
 
@@ -745,7 +745,7 @@ baifai commit NEXT.bf SECOND.json OUT.bf --require-proven --edit-entry safe --re
 
 Match `proof_scope.artifact_sha256` to the bytes used. Both pins freeze tests and helpers, run all tests without I/O and keep every name on the code that the tests reach under it. Select as the entry the function that the test itself calls. Adding protected aliases or contracts needs separate approval (E_POLICY_MISMATCH). Keep hidden tests external. Rebuilding alone cannot show preservation.
 
-Guest `build-total` and `assemble --strict-total` successes include [proof_scope](https://github.com/tommac/baifai/blob/v2.3.0/docs/AGENT_PROTOCOL.md#evidence-for-a-strict-build-or-edit). `vm_refinement` and `native_refinement` stay `unproven`.
+Guest `build-total` and `assemble --strict-total` successes include [proof_scope](https://github.com/tommac/baifai/blob/v2.3.1/docs/AGENT_PROTOCOL.md#evidence-for-a-strict-build-or-edit). `vm_refinement` and `native_refinement` stay `unproven`.
 
 ## Style
 
@@ -843,7 +843,7 @@ show square(7)
 - `baifai FILE.b` or `baifai run FILE.b` interprets [short form](https://baifai.dev/docs/short/) or Python spelling with shared mutable values, no typing, generation or retry. Failed checks exit 1, 30 million steps exit 3.
 - `baifai check FILE.b`, `baifai FILE.b --typed` and `baifai run FILE.b --typed` compile, run written checks and explore calls without expected answers. `baifai compile FILE.b NEW.bf` skips exploration and saves only on success to a new path. No interpreter fallback.
 - Typed initialization runs before written checks, even for an unused binding. A failed initializer blocks the artifact and cannot satisfy a later expected failure. Initialization adds zero assertions. A fresh numeric or text literal may feed later helpers when no earlier read can reach it. A class body, a read of a later binding, interpolation of a shared value or initialization after a test or display can give `E_SHORT_LOWER`. Keep the original effects, observations and order.
-- `--json` gives [typed diagnostics](https://github.com/tommac/baifai/blob/v2.3.0/docs/SHORT_REFERENCE.md#typed-command) (`line` from 1 or `null`, checked repairs). `baifai FILE.b --json` selects typed mode. Omit `--full` for `.b`. Exits 0 success, 1 refusal or failed check, 2 usage or file error, 3 limit. Checks and exploration share 30 million VM steps, depth 1,000.
+- `--json` gives [typed diagnostics](https://github.com/tommac/baifai/blob/v2.3.1/docs/SHORT_REFERENCE.md#typed-command) (`line` from 1 or `null`, checked repairs). `baifai FILE.b --json` selects typed mode. Omit `--full` for `.b`. Exits 0 success, 1 refusal or failed check, 2 usage or file error, 3 limit. Checks and exploration share 30 million VM steps, depth 1,000.
 - Schema 1 separates `lowering.status`, `written.status`, `written.assertions` and `exploration.status`. Zero assertions give `absent` after completion. Exploration limit after passing assertions still exits 3 without artifact digest or proof. `next_action` is advisory.
 - For a proof, state the required result in a compact source contract and use strict `build-total`.
 - In typed code, a top-level write can affect earlier aliases and later reads. Prefer a separate mutation statement. An assigned mutation result or an unsupported shared update can fail during lowering. A slice copies the outer list but may share its elements. A helper reading a top-level binding in a shared initializer can also cause a refusal.
@@ -859,10 +859,10 @@ show square(7)
 - Typed maps need one value type. Conflicts may name both literal keys. Before switching to records, preserve lookup, mutation and missing-key behavior.
 - Use distinct parameters. Both modes refuse duplicate arguments, including `f(1 x=3)` for `f(x y=2)`.
 - Untyped `f(x=1, **{"x": 2})` raises `TypeError` before calling `f`. Dictionary unpack keeps the last value.
-- `baifai part FILE.b NAME ...` shows declarations, dependencies and callers. Add [--complete](https://github.com/tommac/baifai/blob/v2.3.0/docs/SHORT_REFERENCE.md#complete-views) for all named dependencies. Optional `--limit BYTES` (exit 3 with omissions and retry) and `--source SHA256`. No proof.
+- `baifai part FILE.b NAME ...` shows declarations, dependencies and callers. Add [--complete](https://github.com/tommac/baifai/blob/v2.3.1/docs/SHORT_REFERENCE.md#complete-views) for all named dependencies. Optional `--limit BYTES` (exit 3 with omissions and retry) and `--source SHA256`. No proof.
 - Pipe the first header line and edited declarations alone to `baifai put FILE.b`. Reread on any file change. Separate replacements, preserving every joint binding. Dropped names, grouped statements and loose examples or assertions are refused without writes. Recheck after edits.
 
-In untyped Python, empty dictionaries skip hashing. `{}.pop([], 7)` gives `7`, `{}.pop([])` raises `KeyError` with that list. See [map types](https://github.com/tommac/baifai/blob/v2.3.0/docs/SHORT_REFERENCE.md).
+In untyped Python, empty dictionaries skip hashing. `{}.pop([], 7)` gives `7`, `{}.pop([])` raises `KeyError` with that list. See [map types](https://github.com/tommac/baifai/blob/v2.3.1/docs/SHORT_REFERENCE.md).
 
 ## More
 

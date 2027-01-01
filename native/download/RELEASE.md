@@ -1,15 +1,17 @@
-# BAIFAI 2.3.0
+# BAIFAI 2.3.1
 
-An operator can hold a requirement fixed while an agent changes a pure implementation. Start with an approved base and retain the pin outside the workspace.
+Recheck short-form tests and pinned edits made with 2.3.0. A test could accept a wrong Boolean answer or exercise an old implementation after an edit. The [migration notes](https://github.com/tommac/baifai/blob/v2.3.1/docs/VERSIONING.md) explain the affected cases.
 
-- Use `commit --require-proven --edit-entry NAME --require-base SHA256` on the first edit. For later edits supply the retained policy digest with `--require-policy`. Compare the policy and output digests before using the result. The pinned workflow preserves the tests and their helpers. See the [protocol](https://github.com/tommac/baifai/blob/v2.3.0/docs/AGENT_PROTOCOL.md#pin-a-requirement-outside-the-workspace).
-- Strict edits protect named requirements and their dependencies. A changed helper or a weaker contract can now cause a refusal. Ordinary edits cannot establish who approved the base.
-- The verifier retains more arithmetic and comparison facts through result checks. A proof covers the written contract under the verifier's semantics. The [verification plan](https://github.com/tommac/baifai/blob/v2.3.0/docs/VERIFICATION.md) describes what still needs a proof, including full guest execution on the VM.
-- Use `baifai guide FILE.bfc` for relevant syntax and operators. Both downloads support editing individual declarations with `part` and `put`.
+- Run both `baifai FILE.b` and `baifai check FILE.b` again. The checker refuses several cases it cannot model safely.
+- Policy version 2 binds names reached by tests. For an old policy, enroll the original approved base using its externally retained digest. Never take a replacement pin from a candidate. Follow the [operator protocol](https://github.com/tommac/baifai/blob/v2.3.1/docs/AGENT_PROTOCOL.md#pin-a-requirement-outside-the-workspace).
+- The guest VM handles self and mutual [tail calls](https://github.com/tommac/baifai/blob/v2.3.1/docs/LANGUAGE.md#tail-calls) in a loop. Every logical call still counts toward `--max-depth`. Traces and pending postconditions can retain data.
+- Both native backends follow longer forwarding paths. A failing recursion measure must still trap. The source WebAssembly backend also handles cross-function transfers and refuses contracts by default.
 
-**Platform changes**
+These execution checks leave general compiler and VM refinement open. See the [verification plan](https://github.com/tommac/baifai/blob/v2.3.1/docs/VERIFICATION.md).
 
-The command in both downloads is written in BAIFAI. The Apple silicon download includes the native backend used to build from source. This release has no download for Intel Macs or Linux on ARM64. Before migrating from the older Rust command, review the [command differences](https://github.com/tommac/baifai/blob/v2.3.0/docs/SELF_HOSTING.md).
+**Platforms**
+
+The command in both downloads is written in BAIFAI. The Apple silicon download includes the native backend used to build from source. This release has no download for Intel Macs or Linux on ARM64. Before migrating from the older Rust command, review the [command differences](https://github.com/tommac/baifai/blob/v2.3.1/docs/SELF_HOSTING.md).
 
 **Get it**
 
