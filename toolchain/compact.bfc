@@ -1942,7 +1942,7 @@ type Split = (* [Tok] I B)
 fn split_word(Split I [Tok] I)->Split:
   (let ((tk (@tok_get $2 $1)) (word (.1 tk)))
     (if (| (< $1 $3) (!= (.0 tk) 6) (> (.1 $0) 0) (< (str_len word) 2)) (tup (list_push (.0 $0) tk) (@depth_behind (.1 $0) (.0 tk)) (.2 $0))
-      (let ((adt (case word ("adt" true) (("type" "sealed" "message" "packed" "bitstruct" "fn" "test" "alias") false) (_ (.2 $0)))))
+      (let ((adt (case word ("adt" true) (("type" "sealed" "message" "packed" "bitstruct" "fn" "op" "test" "alias") false) (_ (.2 $0)))))
         (if (@stays_whole word (.1 (@tok_get $2 (- $1 1))) (@tok_get $2 (+ $1 1))) (tup (list_push (.0 $0) tk) 0 adt)
           (let ((bs (str_to_bytes word)) (n (bytes_len bs)) (cut (fold (range 0 n) (tup (.0 $0) 0) @cut_sign bs adt tk)))
             (tup (if (< (.1 cut) n) (list_push (.0 cut) (@sign_part tk (.1 cut) n)) (.0 cut)) 0 adt))))))
@@ -8367,7 +8367,7 @@ fn parse_compact_top(S S Needs S)->(+ S ParsedTop):
                (ok (+ S (* S I)) (tup def_m 0))))
         (hi hdr?)
         (split (@split_signs toks (.1 hi)))
-        (with (@with_messages split (.1 hi))?)
+        (with (@with_messages (@with_ops split (.1 hi))? (.1 hi))?)
         (all (fold (range (.1 hi) (ssub (list_len with) (.1 hi))) with @range_maker with)))
     (@parse_top_loop all (.1 hi) (.0 hi) $3 (@tp_new) (@empty_tenv) (list FNode)
       (list FnTmpl) (map_new S FnTmpl) (list TestDecl) (list (* S S Span))
@@ -8472,6 +8472,59 @@ fn with_ranges(ParsedTop TEnv)->(+ S (* ParsedTop [S])):
           (named (fold (map_keys (.5 $0)) (ok (+ S (* [FNode] {S FnTmpl})) (tup (.0 fns) (map_new S FnTmpl))) @put_ranged (.5 $0) $1)?))
       (ok (tup (tup (.0 $0) (.1 $0) (.2 $0) (.0 named) (.1 fns) (.1 named) (.6 $0) (.7 $0) (.8 $0) (.9 $0) (.10 $0))
                (fold (.4 $0) (list S) @only_ranged (.3 $0) $1)))))
+
+; --- Operations of a machine: `op nvme.queue_depth(I)->I ! (<= $ret 1024)` ---
+;
+; What a machine does, or a function that is linked from outside, has no body here, and an invented one would be believed. An `op` becomes a function
+; whose body is nothing but the hole number 4294967295 with the name of the operation. The gate takes it, and nobody proves it: whoever calls it knows
+; its type and its promise, and the reply names it under `assumed`.
+
+fn OP_HOLE()->S:"4294967295"
+fn op_err(Span S)->S:(@diag_at "E_OP" $0 $1)
+; the place behind the bracket that closes the one at $1, or -1
+fn behind_bracket([Tok] I)->I:
+  (let ((r (fold (range $1 (ssub (list_len $0) $1)) (tup 0 -1) @count_bracket $0))) (.1 r))
+fn count_bracket((* I I) I [Tok])->(* I I):
+  (if (>= (.1 $0) 0) $0
+    (case (.0 (@tok_get $2 $1))
+      ((0 2 4) (tup (sadd (.0 $0) 1) -1))
+      ((1 3 5) (if (<= (.0 $0) 1) (tup 0 (sadd $1 1)) (tup (ssub (.0 $0) 1) -1)))
+      (_ $0)))
+; whether an operation is declared at $1: the word can also be a name
+fn starts_op([Tok] I)->B:
+  (if (! (@is_tok_sym $0 $1 "op")) false
+    (if (! (& (== (.0 (@tok_get $0 (sadd $1 1))) 6) (case (.0 (@tok_get $0 (sadd $1 2))) ((0 2) true) (_ false)))) false
+      (if (case (.1 (@tok_get $0 (ssub $1 1))) (("fn" "test" "type" "sealed" "adt" "packed" "bitstruct" "alias" "module" "message" "!bf2" "by" "=" ":") (> $1 0)) (_ false)) false
+        (let ((e (@behind_bracket $0 (sadd $1 2)))) (if (< e 0) false (if (== (.0 (@tok_get $0 (sadd $1 2))) 2) (== (.0 (@tok_get $0 e)) 0) (@is_tok_sym $0 e "->")))))))
+; the place behind the effects and the contracts from $1 on
+fn behind_contracts([Tok] I I)->(+ S I) ~ (if (> $2 0) $2 0):
+  (let ((t (@tok_get $0 $1)) (w (if (== (.0 t) 6) (.1 t) "")))
+    (if (<= $2 0) (ok $1)
+      (case w
+        (("eff" "?" "!") (let ((f (@parse_form_at $0 (+ $1 1) (list FNode) 10000000)?)) (@behind_contracts $0 (.2 f) (- $2 1))))
+        ("~" (err (@op_err (.3 t) "an 'op' has no measure: that it returns is part of what is assumed")))
+        (":" (err (@op_err (.3 t) "an 'op' has no body: a machine or a linked function does it. With a body it is a function, so write 'fn'")))
+        (_ (ok $1)))))
+fn take_op((+ S (* [Tok] I {S B})) I [Tok])->(+ S (* [Tok] I {S B})):
+  (let ((st $0?) (t (@tok_get $2 $1)))
+    (if (< $1 (.1 st)) (ok st)
+      (if (! (@starts_op $2 $1)) (ok (tup (list_push (.0 st) t) $1 (.2 st)))
+        (let ((name (@tok_get $2 (+ $1 1)))
+              (_ (if (== (.0 (@tok_get $2 (+ $1 2))) 2) (err (+ S U) (@op_err (.3 name) "an 'op' has no type parameters: declare one for each type")) (ok (+ S U) ()))?)
+              (out (+ (@behind_bracket $2 (+ $1 2)) 1)) (to (.2 (@parse_form_at $2 out (list FNode) 10000000)?)) (to1 (@behind_contracts $2 to 1000)?)
+              (_ (if (get_or (.2 st) (.1 name) false) (err (+ S U) (@op_err (.3 name) (@cat3 "the operation '" (.1 name) "' is declared twice"))) (ok (+ S U) ()))?)
+              (made (@lex_compact (@cat5 "fn : ( hole " (@OP_HOLE) " " (@json_quote (.1 name)) " )"))?)
+              (at (fold (range 0 (list_len made)) (list Tok) @moved_tok made (.3 t)))
+              (head (@add_toks (list_push (.0 st) (@tok_get at 0)) $2 (+ $1 1) to1))
+              (body (@add_toks (@add_toks head at 1 5) $2 out to)))
+          (ok (tup (@add_toks body at 5 (list_len at)) to1 (map_put (.2 st) (.1 name) true)))))))
+fn moved_tok([Tok] I [Tok] Span)->[Tok]:(let ((t (@tok_get $2 $1))) (list_push $0 (tup (.0 t) (.1 t) (.2 t) $3)))
+; $0 and the tokens $2 to $3 of $1
+fn add_toks([Tok] [Tok] I I)->[Tok]:(fold (range $2 (ssub $3 $2)) $0 @add_tok_of $1)
+fn add_tok_of([Tok] I [Tok])->[Tok]:(list_push $0 (@tok_get $2 $1))
+fn with_ops([Tok] I)->(+ S [Tok]):
+  (if (! (fold $0 false @is_word_tok "op")) (ok $0)
+    (let ((st (fold (range $1 (ssub (list_len $0) $1)) (ok (+ S (* [Tok] I {S B})) (tup (@add_toks (list Tok) $0 0 $1) $1 (map_new S B))) @take_op $0)?)) (ok (.0 st))))
 
 ; --- Messages: `message Grant (who S 1..64) (until O<I>)` ---
 ;

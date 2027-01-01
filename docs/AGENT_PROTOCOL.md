@@ -51,6 +51,7 @@ For a trailing `)` after a compact function body, `E_COMPACT_SYNTAX` may carry `
 
 These stand in a reply only when there is something to say. The reply in words says the same:
 
+- `assumed` names each `op` of the module and of its imports: only a machine does it, so its promise is taken for granted. `total_proven` is then `false`. It also stands in the replies of `patch` and `commit`, and the text of a reply says "proven if N operations keep their promises".
 - `unread` names parameters that nothing reads, for example `fee.$1`, and as `fee.$ret` a postcondition that never speaks of the result. That is allowed, but often a slip. Of two functions with the same content each is named. It also stands in the replies of `patch` and `commit`, of `serve` (`load`, `assemble`, `patch` and each candidate) and of `self-build`, and in `app-build` for each module.
 - `uncalled` names generic functions that nothing calls. They aren't part of the module, so nothing has checked them.
 - `replaced` names functions of the source that have the name of one that `!use "lib.bf" *` brings. Every call means the own function. `self-build` and `app-build` name both, too.
@@ -107,7 +108,7 @@ Version 1 covers pure modules and one named editable entry with a postcondition.
 
 Pinned commits enable the strict proof tactics, require every function to be proven and run all tests without I/O. The command rejects `--allow-io` and `--allow-partial`. A successful `proof_scope` includes `pin` (`base` or `policy`), `edit_entry`, `policy_sha256` and `policy` with `version`, `effects`, `tests`, `max_steps` (100,000) and `max_depth` (1,000). These are VM test limits. They say nothing about the cost of a later deployment.
 
-On `E_CHANGED_TESTS` restore the original oracles. On `E_POLICY_MISMATCH` retrieve the operator's policy and approved requirements. `E_POLICY_ENTRY` and `E_POLICY_EFFECT` mark unsupported inputs. A caller can still omit these options, so an operator requiring a pinned decision must reject replies with missing or incompatible fields. Pin the command and compiler independently. Every verdict remains scoped to that verifier and its semantics.
+On `E_CHANGED_TESTS` restore the original oracles. On `E_POLICY_MISMATCH` retrieve the operator's policy and approved requirements. `E_POLICY_ENTRY`, `E_POLICY_EFFECT` and `E_POLICY_ASSUMED` (an `op`, whose promise is assumed and not proven) mark unsupported inputs. A caller can still omit these options, so an operator requiring a pinned decision must reject replies with missing or incompatible fields. Pin the command and compiler independently. Every verdict remains scoped to that verifier and its semantics.
 
 #### Why a function is not proven
 

@@ -79,10 +79,11 @@ On Apple silicon, `make start && make rebuild` builds `target/cli/baifai` from s
 | `type Name = I 0..99` | A number with limits (see "Exact numbers"). |
 | `sealed Name = T by f` | A type whose values only `@f` makes. |
 | `message Name (field T) ...` | A JSON record (see "Messages"). |
+| `op name(T)->R ! P` | Done by a machine (see "Operations"). |
 | `packed Name(field u8 flag B)` | Bit fields of one word, from the lowest bit up. |
 | `bitstruct Name((field lo width) ...)` | Bit fields at places you choose. |
 | `test name:body` | Test without parameters. |
-| `alias other = @name` | Second name for users of the compiled module. Inside the module call `@name`. |
+| `alias other = @name` | Second name for users of the module. Inside it call `@name`. |
 
 Declare 2 to 255 variants. For generics like `Reply<S>`, specify type arguments unless inferred from return or payload, e.g. `(Done [S] "a" 1)`, `(Wait [S])`. Avoid operator names. With two variants, put `None` or `Err` first and `Some` or `Ok` second. `?` returns the first early.
 
@@ -91,16 +92,16 @@ adt Shape = Circle(I) | Rect(I I) | Dot
 adt Reply [T] = Wait | Done(T I)
 ```
 
-Between the types and the body a function can have these, in this order of use:
+Between the types and the body, in this order of use:
 
 ```text
 fn name(T0 T1)->R eff(io.out fs.read) ~ MEASURE ? PRECONDITION ! POSTCONDITION : body
 ```
 
-- `eff(...)` lists the effects that the function and everything it calls can have (see "Effects").
+- `eff(...)` lists the effects of the function and of all it calls (see "Effects").
 - `~` is the measure of a recursive function (see "Repetition"). `?` is what callers must guarantee, `!` what the function guarantees, where `$ret` or `$r` is the result (see "Arithmetic and proofs").
 
-Order in the file doesn't matter: a function can call one that is declared later. Each name is defined once and each part of a declaration stands once. There is no overloading and no default argument.
+The order in the file doesn't matter. Each name is defined once and each part of a declaration stands once. There is no overloading and no default argument.
 
 ## Types and literals
 
@@ -218,6 +219,23 @@ test t:(do
 - `message Grant ...` declares `type Grant`, a tuple of the fields in their order. `message Act by op ...` declares `adt Act`: the member `op` says which kind it is, by the word behind its name or the name itself, and each kind has only its own fields.
 - A field of a type with a range, `(n Place)`, keeps its promise: `(@after (.0 m) 8)` needs no test. `encode` doesn't check limits.
 - The readers are ordinary functions made from the declaration. The strict gate proves that they end and don't trap on any bytes.
+
+## Operations: what only a machine does
+
+A register, an instruction or a linked function has no body in BAIFAI. Don't invent one, because the prover believes it. Declare what is promised:
+
+```text
+!bf2 queue
+op nvme.depth(I)->I ! (& (>= $ret 1) (<= $ret 1024))
+op nvme.status(I)->I eff(rand)
+fn slot(I I)->I ! (& (>= $ret 0) (< $ret 1024)):(% (clamp $1 0 1000000) (@nvme.depth $0))
+```
+
+- A proof uses the types, `?` and `!` of an `op` and nothing else. Without `eff(...)` it also uses that the same arguments give the same result. Where two calls can differ, as for a register, write `eff(rand)`.
+- The reply names each `op` of the module and of its imports under `assumed`, and `total_proven` is `false`: the proofs hold if the machine keeps these promises. `--require-proven` and pinned edits refuse a module with an `op`.
+- Promise only what the manual of the machine says. A promise that no result can keep is refused (`E_OP`) where the prover sees it, because everything would follow from it.
+- A test that reaches an `op` fails (`E_OP_REACHED`). Give its result to another function as an argument and test that one.
+- `native` has no code for an `op` and refuses the module. A compiler for that machine has to put its instructions there.
 
 ## Expressions
 
@@ -763,6 +781,8 @@ test large:(do
 | `E_MATCH_CTOR` | a pattern that names no variant of this value, one with only names for the payload where the type has names for its variants (write `((Circle r) ...)`), `error` in the arm for `ok`, or a variant that has different places in two types |
 | `E_TYPE_FIELD_UNKNOWN` | in prefix form: a field that the record doesn't have, or a value whose type isn't known at this place |
 | `E_MESSAGE` | a `message` with a field, a type or limits that it can't have, or `decode` of a name that is no message. See "Messages" |
+| `E_OP` | an `op` with a body, a measure or type parameters, one that is declared twice, or a promise that no result can keep. See "Operations" |
+| `E_OP_REACHED` | a test or a run reached an `op`, which has no body. See "Operations" |
 | `E_RANGE` | a type with a range in a list, a map or a type that contains itself: store an `I` there. See "Exact numbers" |
 | `E_SEALED` | a value of a `sealed` type that none of its makers gave: call the maker that the message names, or pass on what it gave. See "Sealed types". |
 | `E_DUPLICATE` | one name for two functions, tests or types; in a patch, a name given twice or a block changed twice |
@@ -775,7 +795,7 @@ test large:(do
 | `E_CHANGED_GOAL` | A strict guest commit changed a protected definition. Restore the base requirement and its dependencies for the named `alias`, then change the implementation. |
 | `E_BASE_MISMATCH`, `E_POLICY_MISMATCH` | The base bytes or requirements differ from the operator's pin. Retrieve the approved input or policy from outside the edit. |
 | `E_CHANGED_TESTS` | Restore the approved tests, names and helpers. Only direct test calls to the chosen entry follow its new implementation. |
-| `E_POLICY_ENTRY`, `E_POLICY_EFFECT` | The selected entry must have a postcondition. This policy version accepts only pure modules. |
+| `E_POLICY_ENTRY`, `E_POLICY_EFFECT`, `E_POLICY_ASSUMED` | The selected entry must have a postcondition. This policy version accepts only pure modules without an `op`. |
 | `E_TEST_ASSERT` | a test failed; `witness.operands` has both sides |
 | `E_RESOURCE` | too many steps or nested calls, a text over 256 MiB, or half of the computer's memory or 8,192 MiB: `BAIFAI_MAX_MEMORY=N` |
 | `E_INTERNAL` `E_ASSEMBLER` | the compiler failed, not your program |

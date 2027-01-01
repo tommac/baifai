@@ -2058,7 +2058,7 @@ fn schema_source(S S B B B B)->CliOut:
 ; the end of a reply in words: the parameters that nothing reads, the generic functions that nothing calls, the functions that stand for an imported
 ; one, the tests that the strict gate could not run, and the functions that `verify` could only test or didn't look at
 fn unread_note((* [JNode] I))->S:
-  (@cat5 (@names_note $0 "unread" "; never read: ") (@names_note $0 "uncalled" "; never called, so not checked: ")
+  (@cat5 (str_concat (@names_note $0 "assumed" "; assumed, not proven: ") (@names_note $0 "unread" "; never read: ")) (@names_note $0 "uncalled" "; never called, so not checked: ")
          (@names_note $0 "replaced" "; own function instead of the imported one: ")
          (str_concat (@names_note $0 "not_run" "; not run without a permission: ")
                      (@names_note $0 "self_tested" "; only a test or limit of its own result keeps the postcondition of: "))
@@ -2354,12 +2354,13 @@ fn cmd_assemble_core([S] B B B B)->CliOut eff(fs.read net):
                                                     (tp (.1 vok))
                                                     (vrep_s (.2 vok))
                                                     (known (@with_gate chk_j vrep_s (.3 vok)))
+                                                    (ops (if (>= (.1 jp) 0) (list_len (@j_kids (.0 jp) (.1 jp) "assumed")) 0))
                                                     (raw_src_s (match (bytes_to_str raw_in) ((_) "") ((s) s)))
                                                     (ex_genes (@detect_exercised_genes_loop gslugs 0 gcat raw_src_s vrep_s (list S)))
                                                     (writes (list FileWrite (tup out_p fin_bf))))
                                                 (if $1
                                                   (let ((p1 (@json_obj_set_raw known "output" (@json_quote out_p)))
-                                                        (p2 (@json_obj_set_raw p1 "total_proven" (if tp "true" "false")))
+                                                        (p2 (@json_obj_set_raw p1 "total_proven" (if (& tp (== ops 0)) "true" "false")))
                                                         (p3 (@json_obj_set_raw p2 "guest" guest_j))
                                                         (p4 (if (> (list_len ex_genes) 0)
                                                               (@json_obj_set_raw p3 "genes_exercised" (@j_encode_str_arr (@sort_unique_strs ex_genes)))
@@ -2372,7 +2373,7 @@ fn cmd_assemble_core([S] B B B B)->CliOut eff(fs.read net):
                                                   (let ((st (if is_part "partial" "complete"))
                                                         (nd (if (>= (.1 jp) 0) (@j_int_or (.0 jp) (.1 jp) "nodes" 0) 0))
                                                         (pid (if (>= (.1 jp) 0) (@j_str_or (.0 jp) (.1 jp) "program_id" "000000000000") "000000000000"))
-                                                        (tpl (if tp ", total-proven" ""))
+                                                        (tpl (if tp (if (== ops 0) ", total-proven" (if (== ops 1) ", proven if 1 operation keeps its promise" (@cat3 ", proven if " (i64_to_str ops) " operations keep their promises"))) ""))
                                                         (tested (if (& do_verify (! strict)) (@tested_names vrep_s) (list S)))
                                                         (words (if (== (list_len tested) 0) known (@json_obj_set_raw known "tested" (@j_encode_str_arr tested)))))
                                                     (tup 0 writes
@@ -2898,7 +2899,7 @@ fn edit_module([S] B B B B B (+ S Bytes))->CliOut eff(fs.read net):
                                                               (seen (.4 (@j_at (.0 proofs) (.1 proofs))))
                                                               (proven (@count_proven (.0 proofs) seen 0 0))
                                                               (to (@cat5 out_p "; program " (@s_slice (@j_str_or (.0 cp) (.1 cp) "program_id" "") 0 12)
-                                                                         (@cat3 (@names_note cp "unread" "; never read: ") (@listed_note (@tested_names (.1 vok)) "; tested, not proven: ") (@names_note cp "skipped" "; skipped by verify: ")) "\n")))
+                                                                         (@cat4 (@names_note cp "assumed" "; assumed, not proven: ") (@names_note cp "unread" "; never read: ") (@listed_note (@tested_names (.1 vok)) "; tested, not proven: ") (@names_note cp "skipped" "; skipped by verify: ")) "\n")))
                                                           (tup 0 writes
                                                             (if $4
                                                               (@cat6 (@cat5 "committed (" st "): " nodes " node(s)")

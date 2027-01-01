@@ -851,6 +851,19 @@ fn node_has_holes(NodeRec)->B:
         (| (@opt_regn_has_holes (.8 $0))
            (@opt_regn_has_holes (.9 $0)))))
 
+; The name of an operation that a machine does (`op NAME ...`), or "". Its body is the hole with the largest number, which takes the name and is returned.
+fn op_name(NodeRec)->S:
+  (if (| (!= (.1 $0) 0) (! (.0 (.9 $0)))) ""
+    (let ((bs (.1 (.9 $0))) (b (get_or bs 0 (@default_blk))) (a (get_or (.4 b) 0 (@default_inst))) (h (get_or (.4 b) 1 (@default_inst))) (t (.5 b)))
+      (if (& (& (== (list_len bs) 1) (& (& (== (list_len (.4 b)) 2) (! (.1 b))) (== (list_len (.0 b)) 0))) (& (& (== (.1 a) 1) (& (== (.1 h) 127) (== (.2 h) 4294967295)))
+             (& (== (.6 h) (list Opd (tup 6 (.0 a)))) (& (== (.0 t) 0) (== (.1 t) (tup 6 (.0 h)))))))
+        (.4 a) "")))
+fn is_op(NodeRec)->B:(!= (@op_name $0) "")
+; A function that isn't finished. An operation has nothing in place of its body either, but it never will, so nobody waits for it.
+fn is_open(NodeRec)->B:
+  (if (! (@node_has_holes $0)) false
+    (| (! (@is_op $0)) (| (@opt_regn_has_holes (.6 $0)) (| (@opt_regn_has_holes (.7 $0)) (@opt_regn_has_holes (.8 $0))))))
+
 fn nodes_have_holes([Bytes] I {Bytes NodeRec})->B ? (>= $1 0) ~ (ssub (list_len $0) $1):
   (if (>= $1 (list_len $0)) false
     (if (@node_has_holes (get_or $2 (get_or $0 $1 (@empty_bytes)) (@default_node))) true
@@ -1682,6 +1695,8 @@ fn enc_certs_loop([Bytes] I {Bytes Cert} {S Bytes} Bytes)->Bytes ? (>= $1 0) ~ (
           (ent (bytes_concat nid (@enc_raw_str js))))
       (@enc_certs_loop $0 (+ $1 1) $2 $3 (bytes_concat $4 ent))))
 
+; What is only assumed isn't written down as a proof
+fn add_found([Bytes] Bytes {Bytes Cert})->[Bytes]:(match (map_get $2 $1) ((_) $0) ((c) (if (== (.2 c) "assumed") $0 (list_push $0 $1))))
 fn encode_bf_module(ModRec)->Bytes:
   (let ((name (.0 $0))
         (types (.1 $0))
@@ -1691,7 +1706,7 @@ fn encode_bf_module(ModRec)->Bytes:
         (tot (.6 $0))
         (nids (map_keys nodes))
         (aks (map_keys aliases))
-        (cks (map_keys certs))
+        (cks (fold (map_keys certs) (list Bytes) @add_found certs))
         (p0 (tup (list TypeEnt) (map_new I I) (@enc_collect_aliases aks 0 (map_new S I)) (map_new Bytes I)))
         (p1 (@enc_collect_nodes types nids 0 nodes p0))
         (sks (map_keys (.2 p1)))
@@ -5763,12 +5778,12 @@ fn adt_lower_insts_from(I ModRec AdtBuilder [Blk] I [Inst] I I [I] (* B I) [I] {
                 (match (map_get (.3 $1) cid)
                   ((_) (tup false (list (* I I)) ab))
                   ((cal)
-                    (if (& (== self false) (| (@node_has_holes cal) (& (!= (.4 cal) 0) (! (& con (.8 ab))))))
+                    (if (& (== self false) (| (if (@node_has_holes cal) (! (& con (@is_op cal))) false) (& (!= (.4 cal) 0) (! (& con (.8 ab))))))
                       (tup false (list (* I I)) ab)
                       (let ((rl (@adt_lookup_ops ab (.6 ins) 0 $8 $9 $10 $11 (list I) false)))
                         (if (== (.0 rl) false) (tup false (list (* I I)) (.3 rl))
-                          (if self
-                            (@adt_after_contract (- $0 1) $1 (.3 rl) $3 $4 $5 $6 $7 $8 $9 $10 $11 $12 cal (.1 rl) (tup true (.2 own)))
+                          (if (| self (@is_op cal))
+                            (@adt_after_contract (- $0 1) $1 (.3 rl) $3 $4 $5 $6 $7 $8 $9 $10 $11 $12 cal (.1 rl) (if self (tup true (.2 own)) (tup false (tup 0 0))))
                           (let ((ab1 (.3 rl))
                                 (f_args (.1 rl))
                                 (has_op (.2 rl))
@@ -6753,7 +6768,7 @@ fn refuted_cert(Search VmSt Bytes [I] I I)->Cert:
 fn MAX_SAMPLE_TEXT()->I:16777216
 
 ; Whether a run that failed says nothing about its input, since it reached a limit of the search.
-fn undecided(Diag)->B:(== (.0 $0) "E_RESOURCE")
+fn undecided(Diag)->B:(| (== (.0 $0) "E_RESOURCE") (== (.0 $0) "E_OP_REACHED"))
 
 ; Outcome: (kind, inputs admitted by the precondition, cert) where 0=every input was tried, 1=a sample was tried, 2=refuted
 ; $2: the machine that holds the inputs, $3: the inputs, $4: the next one, $5: most steps for each, $6: admitted so far, $7: was one undecided?
@@ -7290,7 +7305,7 @@ fn label_of(ModRec Bytes)->S:
 fn add_skipped({S Skipped} Bytes ModRec)->{S Skipped}:
   (let ((nd (get_or (.3 $2) $1 (@default_node))))
     (if (!= (.1 nd) 0) $0
-      (let ((why (if (@node_has_holes nd) "it still has holes" (if (== (band (.4 nd) -2) 0) "" "it has effects"))))
+      (let ((why (if (@node_has_holes nd) (if (@is_op nd) "only its machine can do it, so its promise is assumed" "it still has holes") (if (== (band (.4 nd) -2) 0) "" "it has effects"))))
         (if (== why "") $0 (let ((name (@label_of $2 $1))) (map_put $0 name (tup name $1 why)))))))
 fn skipped_as(S {S Skipped})->Skipped:(get_or $1 $0 (tup $0 b"" ""))
 fn skipped_fns(ModRec)->[Skipped]:
@@ -7347,8 +7362,12 @@ fn verify_ordered_fns([Bytes] I ModRec I I {S B} {Bytes (* Cert B)})->(* ModRec 
 
 fn without_certs(ModRec)->ModRec:(tup (.0 $0) (.1 $0) (.2 $0) (.3 $0) (.4 $0) (map_new Bytes Cert) false (.7 $0))
 
+; A promise that nobody proves: callers may use it like a proven one. It never leaves this run, because `encode_bf_module` drops it.
+fn assumed_cert()->Cert:(@cert 0 0 "assumed")
+fn with_assumed(ModRec)->ModRec:(tup (.0 $0) (.1 $0) (.2 $0) (.3 $0) (.4 $0) (fold (map_keys (.3 $0)) (.5 $0) @add_assumed $0) (.6 $0) (.7 $0))
+fn add_assumed({Bytes Cert} Bytes ModRec)->{Bytes Cert}:(if (@is_op (get_or (.3 $2) $1 (@default_node))) (map_put $0 $1 (@assumed_cert)) $0)
 fn run_module_verification(ModRec I I {S B})->(* ModRec {Bytes (* Cert B)}):
-  (let ((m_clean (@without_certs $0))
+  (let ((m_clean (@with_assumed (@without_certs $0)))
         (vids (@filter_verifiable_fns (map_keys (.3 m_clean)) 0 (.3 m_clean) (list Bytes))))
     (@verify_ordered_fns (@callees_first m_clean vids) 0 m_clean $1 $2 $3 (map_new Bytes (* Cert B))))
 
@@ -7395,7 +7414,7 @@ fn strict_scan_pre_diags([Bytes] I {Bytes NodeRec} {S Bytes} [S] I)->(* [S] I) ?
     (let ((nid (get_or $0 $1 (@empty_bytes)))
           (nd (get_or $2 nid (@default_node)))
           (nfn (+ $5 (if (== (.1 nd) 0) 1 0)))
-          (d1 (if (@node_has_holes nd)
+          (d1 (if (@is_open nd)
                 (list_push $4 (@make_diag_json "E_TOTAL_PARTIAL_FORBIDDEN"
                                 "strict total mode forbids unfilled typed holes ('?h')" nid $3 ""))
                 $4))
@@ -7411,7 +7430,7 @@ fn strict_check_pure_fns([Bytes] I ModRec I [S])->(* I [S]) ? (>= $1 0) ~ (ssub 
     ((_) (tup $3 $4))
     ((nid)
       (let ((nd (get_or (.3 $2) nid (@default_node))))
-        (if (| (!= (.1 nd) 0) (!= (.4 nd) 0))
+        (if (| (| (!= (.1 nd) 0) (!= (.4 nd) 0)) (@is_op nd))
           (@strict_check_pure_fns $0 (+ $1 1) $2 $3 $4)
           (let ((ct (get_or (.5 $2) nid (@cert 3 0 "")))
                 (st (.0 ct))
@@ -7567,18 +7586,41 @@ fn self_tested([S] Bytes ModRec)->[S]:
   (if (| (@is_generated $2 $1) (! (@is_cert_proven (.5 $2) $1))) $0
     (match (map_get (.3 $2) $1) ((_) $0) ((nd) (if (@tests_itself $2 nd) (list_push $0 (get_or (@written (.4 $2)) $1 "")) $0))))
 ; $9: the functions whose proof rests on a test of their own result
-fn format_total_gate_report(B S I I I I [S] [S] [S] [S])->S:
+fn format_total_gate_report(B S I I I I [S] [S] [S] [S])->S:(@gate_report $0 $0 $1 $2 $3 $4 $5 $6 $7 $8 $9)
+; $1: whether all of it is proven, without an operation that is only assumed to keep its promise
+fn gate_report(B B S I I I I [S] [S] [S] [S])->S:
   (let ((bstr (if $0 "true" "false")))
     (@cat5 "{\"passed\":" bstr
       ",\"success\":" bstr
-      (@cat5 ",\"total_proven\":" bstr
-        ",\"program_id\":" (@json_str $1)
-        (@cat5 ",\"total_fn_count\":" (i64_to_str $2)
-          ",\"proven_pure_fn_count\":" (i64_to_str $3)
-          (@cat3 ",\"verified_effectful_fn_count\":" (i64_to_str $4)
-            (@cat5 ",\"passed_compile_time_tests\":" (i64_to_str $5)
-              ",\"reports\":[" (@join_strs $6 0 "," "")
-              (@cat5 "],\"diagnostics\":[" (@join_strs $7 0 "," "") "],\"not_run\":[" (@join_strs (map $8 @name_text) 0 "," "") (@cat3 "],\"self_tested\":[" (@join_strs (map $9 @json_str) 0 "," "") "]}"))))))))
+      (@cat5 ",\"total_proven\":" (if $1 "true" "false")
+        ",\"program_id\":" (@json_str $2)
+        (@cat5 ",\"total_fn_count\":" (i64_to_str $3)
+          ",\"proven_pure_fn_count\":" (i64_to_str $4)
+          (@cat3 ",\"verified_effectful_fn_count\":" (i64_to_str $5)
+            (@cat5 ",\"passed_compile_time_tests\":" (i64_to_str $6)
+              ",\"reports\":[" (@join_strs $7 0 "," "")
+              (@cat5 "],\"diagnostics\":[" (@join_strs $8 0 "," "") "],\"not_run\":[" (@join_strs (map $9 @name_text) 0 "," "") (@cat3 "],\"self_tested\":[" (@join_strs (map $10 @json_str) 0 "," "") "]}"))))))))
+
+; From a promise that nobody can keep everything would follow. $1: an operation whose promise can be shown to admit no result, for whatever it is given or
+; for an argument that is the first or the last number, near zero, or near a number in its contract. Other arguments may still be without a result.
+fn impossible_op([S] Bytes ModRec)->[S]:
+  (let ((nd (get_or (.3 $2) $1 (@default_node))) (args (fold (range 0 (list_len (.2 nd))) (list Opd) @add_arg)))
+    (if (! (& (@is_op nd) (| (.0 (.8 nd)) (.0 (.7 nd))))) $0
+      (let ((always (@no_result $2 nd args)) (one (if always "" (fold (range 0 (list_len (.2 nd))) "" @no_result_at $2 nd args (map_keys (@collect_i64_constants_set nd))))))
+        (if (& (! always) (== one "")) $0
+          (list_push $0 (@make_diag_json "E_OP" (@cat5 "no result can keep the promise of the operation '" (@op_name nd) "'" one ", so everything would follow from it") $1 (.4 $2) ""))))))
+fn no_result_at(S I ModRec NodeRec [Opd] [I])->S:(if (| (!= $0 "") (!= (get_or (.2 $3) $1 0) 2)) $0 (fold $5 "" @no_result_for $2 $3 $4 $1))
+fn no_result_for(S I ModRec NodeRec [Opd] I)->S:
+  (if (!= $0 "") $0 (match (list_set $4 $5 (tup 2 $1)) ((_) "") ((args) (if (@no_result $2 $3 args) (@cat4 " if $" (i64_to_str $5) " is " (i64_to_str $1)) ""))))
+; whether the operation $1 with the arguments $2 can be shown to give nothing that keeps its promise
+fn no_result(ModRec NodeRec [Opd])->B:
+  (let ((no_region (tup false (list Blk))) (says (@one_block (list Inst) (tup 1 0))) (calls (@one_block (list Inst (tup 0 96 0 0 "" (.0 $1) $2)) (tup 1 1)))
+        ; the tactics look a function up by its id, so this one has to be in the module
+        (probe (tup b"00" 0 (.2 $1) 1 (.4 $1) (list Bytes) no_region (.7 $1) says calls (@default_mocks)))
+        (m (tup (.0 $0) (.1 $0) (.2 $0) (map_put (.3 $0) b"00" probe) (.4 $0) (.5 $0) (.6 $0) (.7 $0))))
+    (!= (@try_prove_by_measure_induction m probe true) 0))
+fn add_arg([Opd] I)->[Opd]:(list_push $0 (tup 3 $1))
+fn one_block([Inst] Opd)->OptRegn:(let ((b (@default_blk))) (tup true (list Blk (tup (.0 b) (.1 b) (.2 b) (.3 b) $0 (tup 0 $1 (list Edge) "")))))
 
 ; Public Export 1: Strict-Total Proof Gate (`baifai build-total` / `check --strict-total`)
 ; Signature: `verify_strict_total_bf(bf_bytes: Bytes, active_tactics: [S]) -> (+ S (* Bytes S))`
@@ -7612,7 +7654,7 @@ fn verify_guarded_bf(Bytes [S] [(* S Bytes)])->(+ S (* Bytes S S)):
                     (proven_cnt (.0 chk))
                     (own (fold nids (list S) @self_tested m1))
                     (io_cnt (.0 io))
-                    (gd (@check_guards $2 m1 (.1 io)))
+                    (gd (@check_guards $2 m1 (fold nids (.1 io) @impossible_op m1)))
                     (diags1 (.1 gd)))
                 (if (> (list_len diags1) 0)
                   (err (@format_total_gate_report false pid (.1 pre_sc) proven_cnt io_cnt 0 (.0 fr) diags1 (list S) own))
@@ -7627,9 +7669,9 @@ fn verify_guarded_bf(Bytes [S] [(* S Bytes)])->(+ S (* Bytes S S)):
                                   (.1 tr))))
                     (if (> (list_len diags2) 0)
                       (err (@format_total_gate_report false pid (.1 pre_sc) proven_cnt io_cnt passed_t (.0 fr) diags2 (list S) own))
-                      (let ((m_cert (tup (.0 m1) (.1 m1) (.2 m1) (.3 m1) (.4 m1) (.5 m1) true (.7 m1)))
+                      (let ((m_cert (tup (.0 m1) (.1 m1) (.2 m1) (.3 m1) (.4 m1) (.5 m1) (! (@module_has_holes m1)) (.7 m1)))
                             (bf_out (@encode_bf_module m_cert))
-                            (rep (@format_total_gate_report true pid (.1 pre_sc) proven_cnt io_cnt passed_t (.0 fr) (list S) (map_keys (.1 tests)) own)))
+                            (rep (@gate_report true (! (@module_has_holes m1)) pid (.1 pre_sc) proven_cnt io_cnt passed_t (.0 fr) (list S) (map_keys (.1 tests)) own)))
                         (ok (tup bf_out rep (@cat3 "[" (@join_strs (.0 gd) 0 "," "") "]"))))))))))))))
 
 ; Public Export 2: 1-arg Strict-Total Proof Gate convenience entrypoint
@@ -7654,13 +7696,14 @@ fn verify_module_bf(Bytes I I [S])->(+ S (* Bytes S [Skipped])):
                 (rmap (.1 vr))
                 (rkeys (map_keys rmap))
                 (fr (@format_node_reports rkeys 0 rmap (.4 m1) (list S) 0 0 0 (list S)))
-                (ok_b (== (.3 fr) 0))
+                (wrong (fold (map_keys (.3 m1)) (.4 fr) @impossible_op m1))
+                (ok_b (== (list_len wrong) 0))
                 (bf_out (@encode_bf_module m1))
                 (left (@skipped_fns m0))
                 (rep (@cat5 "{\"success\":" (if ok_b "true" "false")
                        ",\"program_id\":" (@json_str pid)
                        (@cat3 ",\"reports\":[" (@join_strs (.0 fr) 0 "," "")
-                         (@cat4 "],\"diagnostics\":[" (@join_strs (.4 fr) 0 "," "")
+                         (@cat4 "],\"diagnostics\":[" (@join_strs wrong 0 "," "")
                            (if (== (list_len left) 0) "" (str_concat "],\"skipped\":[" (@join_strs (map left @skipped_name) 0 "," ""))) "]}")))))
             (ok (tup bf_out rep left)))))))
 
