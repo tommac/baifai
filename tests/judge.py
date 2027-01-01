@@ -314,7 +314,8 @@ class Meaning:
         known = [self.value(x, y.t) for x, y in zip(v, k)] if op in STRICT and op not in EXACT else [UNKNOWN]
         if not any(x is UNKNOWN for x in known):   # the model has the answer
             try: return self.const(n.t, STRICT[op](*known))
-            except (Trap, Long): pass
+            except Long: pass
+            except Trap as x: raise Unsupported(f"{op}: {x}")   # an operator that can stop has to say so above
         if op in ("map_put", "map_del") and v[0] in self.maps and len(self.maps[v[0]]) < SHORT:
             r = self.ask(n.t, op, *v); self.maps[r] = [*self.maps[v[0]], (v[1], n.t[1], v[2] if op == "map_put" else UNKNOWN)]; return r
         if op in ("list_get", "map_get"): there, x = self.item(v[0], v[1], n.t[2], "{" if op == "map_get" else "list_len"); return "+", [-there, there], [None, x]

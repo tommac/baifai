@@ -1177,7 +1177,7 @@ def entry_trap():
         done = sh([FREE, "build-total", "g.bfc", "out.bf", guard, "--json", "--full"], here, 90)
         result = json.loads(done.stdout)
         got = sorted((d["code"], d.get("alias", "")) for d in result["diagnostics"])
-        expected = [("E_EFFECT_UNGUARDED", "f0"), *(("E_TOTAL_UNPROVEN_EFFECT_FN", x) for x in ("f0", "f1", "f10", "f5"))]
+        expected = [("E_EFFECT_UNGUARDED", "f0"), *(("E_TOTAL_UNPROVEN_EFFECT_FN", x) for x in ("f0", "f1", "f10"))]   # f5 was refused too until the prover followed it: nothing in f2 to f5 can stop
         if done.returncode != 1 or result["success"] is not False or (here / "out.bf").exists() or got != expected:
             raise Wrong(f"entry trap: wrong refusals or wrote a module: {got}")
 
@@ -1520,6 +1520,7 @@ def prove(left, here, seed):
     left = functions([(f, ()) for f in left]); old, ours = accepted(RUST, "b", left, here), accepted(FREE, "a", left, here); count = collections.Counter(proven=len(ours))
     def never(f): g = Fn("never", f.params, "B"); g.body, g.pre, g.post = Node("const", "B", a=False), f.pre, Node("var", "B", a="$ret"); return bool(f.pre) and judge.decide(g)[0] == "holds"
     gone = [f for f in old if f not in ours]; empty = [f for f in gone if any(map(never, functions([(f, ())])))]; count["refused, and no input is allowed"] += len(empty)
+    if empty: print(f"{seed}: 2.2.0 accepted {', '.join(empty)}. Refused now, and no input is allowed there", flush=True)
     if lost := [f.name for f in gone if f not in empty]: raise Wrong(f"build-total: refused only by the BAIFAI prover: {lost}")
     for f in ours:
         if found := refute(f, seed): raise Wrong(f"FALSE PROOF of {f.name}: {told((f, found[0]))} gives {found[1]}")
@@ -1663,7 +1664,7 @@ def main():
             for x in said: bad.setdefault(f"{a.s}/{x.split()[0]}", x); print("native code for Linux:", x)
             if count < total["for Linux"]: sys.exit(f"only {count} programs ran on Linux")
     print(", ".join(f"{v} {k}" for k, v in total.items())); again = f"python3 -B tests/engines.py -s {a.s}{' --linux' * a.linux} --only {next(iter(bad)).split('/')[1]}" if bad else ""
-    print(f"{len(bad)} of {a.n} programs are wrong somewhere" + (f"; the first, made smaller: {again}" if bad else "")); sys.exit(bool(bad) or total["refused"] > a.n // 20 or total["proofs without an end"] > max(1, a.n // 50) or total["taken on the word of the prover"] > max(1, total["proven"] // 200) or total["left open by the judge"] > total["proven"] // 20)
+    print(f"{len(bad)} of {a.n} programs are wrong somewhere" + (f"; the first, made smaller: {again}" if bad else "")); sys.exit(bool(bad) or total["refused"] > a.n // 20 or total["proofs without an end"] > max(1, a.n // 50) or total["taken on the word of the prover"] > max(1, total["proven"] // 2000) or total["left open by the judge"] > total["proven"] // 20)
 
 
 if __name__ == "__main__": main()

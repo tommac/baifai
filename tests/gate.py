@@ -40,7 +40,7 @@ PARTS = {
     "refusals": f"python3 -B tests/refusals.py {FREE} {RUST}",
     "programs": "make target/short/short && python3 -B tests/programs.py",
     "slips": f"python3 -B tests/controls.py {FREE} {RUST} && make wrong-provers && python3 -B tests/slips.py {FREE} {RUST} -n 17000",
-    "engines": "python3 -B tests/judge.py -n 120 && python3 -B tests/engines.py -n 400",
+    "engines": "python3 -B tests/judge.py -n 120 && python3 -B tests/judge_truth.py && python3 -B tests/engines.py -n 400",
     "pythons": "make pythons-check",
     "commands": "make cli-check WRITERS=10",
     "dripstone": "make dripstone-check",
