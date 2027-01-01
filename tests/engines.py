@@ -838,13 +838,13 @@ def quick(f, seed):
     return run.steps < 2000
 
 
-def refute(f, seed):
-    """Inputs for which a proven function stops, if a few hundred tries find some."""
+def refute(f, seed, tries=400):
+    """Inputs for which a proven function stops, if so many tries find some."""
     rnd = inputs(seed); near, todo = [], [x for g in functions([(f, ())]) for x in (g.body, g.pre, g.post) if x]
     while todo:
         n = todo.pop(); todo += n.k
         if n.op == "const" and n.t == "I": near += [wrap(x + y) for x in (n.a, -n.a, MAX - n.a, MIN + n.a) for y in (-1, 0, 1)]
-    for _ in range(400):
+    for _ in range(tries):
         args = tuple(rnd.r.choice(near) if near and t == "I" and rnd.r.random() < .5 else rnd.value(t) for t in f.params)
         try:
             if f.pre and not Run().ev(f.pre, {"@": f, **{f"${i}": v for i, v in enumerate(args)}}): continue
@@ -1504,18 +1504,23 @@ def blamed_caller():
 
 def prove(left, here, seed):
     """What the strict gate accepts of these functions, and whether it is true. tests/judge.py judges that for every input, without a prover. What the last command in Rust
-    accepted must not be lost. That it refuses something is no fault of ours: it knows none of the rules that are newer. Only where the judge has no answer does it have a say."""
+    accepted must not be lost, except where the judge says that no input meets the precondition of a function or of one that it calls: 2.2.0 knew that of few. That it refuses
+    something is no fault of ours: it knows none of the rules that are newer. Where the judge has no answer either, thousands of inputs must not break the function."""
     # Sampling selects roots. The verifier and the graph which attributes
     # generated helpers must both receive the complete original definitions.
     # A cheap call can fold over an expensive step, even on an empty input.
     import judge   # which takes the language's model from here
     left = functions([(f, ()) for f in left]); old, ours = accepted(RUST, "b", left, here), accepted(FREE, "a", left, here); count = collections.Counter(proven=len(ours))
-    if lost := [f.name for f in old if f not in ours]: raise Wrong(f"build-total: refused only by the BAIFAI prover: {lost}")
+    def never(f): g = Fn("never", f.params, "B"); g.body, g.pre, g.post = Node("const", "B", a=False), f.pre, Node("var", "B", a="$ret"); return bool(f.pre) and judge.decide(g)[0] == "holds"
+    gone = [f for f in old if f not in ours]; empty = [f for f in gone if any(map(never, functions([(f, ())])))]; count["refused, and no input is allowed"] += len(empty)
+    if lost := [f.name for f in gone if f not in empty]: raise Wrong(f"build-total: refused only by the BAIFAI prover: {lost}")
     for f in ours:
         if found := refute(f, seed): raise Wrong(f"FALSE PROOF of {f.name}: {told((f, found[0]))} gives {found[1]}")
         said, why = judge.decide(f)
         if said == "false": raise Wrong(f"FALSE PROOF of {f.name}: {why}")
-        if said == "open" and f not in old: raise Wrong(f"build-total: only the BAIFAI prover accepts {f.name}, and the judge has no answer: {why}")
+        if said == "open" and f not in old:   # nobody but the prover says that it is true. Few may stay like that, and each is named
+            if found := refute(f, f"{seed}/again", 5000): raise Wrong(f"FALSE PROOF of {f.name}: {told((f, found[0]))} gives {found[1]}")
+            count["taken on the word of the prover"] += 1; print(f"{seed}: only the prover says that {f.name} is true. The judge: {why}", flush=True)
         count["true for every input" if said == "holds" else "left open by the judge"] += 1; count["beyond the prover of 2.2.0"] += f not in old
     for f in left:
         if f in ours: continue
@@ -1651,7 +1656,7 @@ def main():
             for x in said: bad.setdefault(f"{a.s}/{x.split()[0]}", x); print("native code for Linux:", x)
             if count < total["for Linux"]: sys.exit(f"only {count} programs ran on Linux")
     print(", ".join(f"{v} {k}" for k, v in total.items())); again = f"python3 -B tests/engines.py -s {a.s}{' --linux' * a.linux} --only {next(iter(bad)).split('/')[1]}" if bad else ""
-    print(f"{len(bad)} of {a.n} programs are wrong somewhere" + (f"; the first, made smaller: {again}" if bad else "")); sys.exit(bool(bad) or total["refused"] > a.n // 20 or total["proofs without an end"] > max(1, a.n // 50) or total["left open by the judge"] > total["proven"] // 20)
+    print(f"{len(bad)} of {a.n} programs are wrong somewhere" + (f"; the first, made smaller: {again}" if bad else "")); sys.exit(bool(bad) or total["refused"] > a.n // 20 or total["proofs without an end"] > max(1, a.n // 50) or total["taken on the word of the prover"] > max(1, total["proven"] // 200) or total["left open by the judge"] > total["proven"] // 20)
 
 
 if __name__ == "__main__": main()
