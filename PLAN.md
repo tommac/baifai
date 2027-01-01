@@ -21,7 +21,7 @@ The cost is the provider's whole bill for all attempts, divided by the finished 
 ## How the work runs
 
 - Nothing new starts before 0.1 is closed. The phases run in order with one exception. If test B says **go**, phase 3 comes before the rest of 2.4 and before 2.5. Otherwise the order stands. Every step's *done when* is its test. It is written before the work and kept with its result.
-- Every step leaves its entry in the [ledger](evolution/ITERATIONS.md), a file of its own in [evolution/ledger](evolution/ledger) that names its demand, and changes the [guide](docs/GUIDE.md) in the same commit.
+- Every step leaves its entry in the [ledger](evolution/ITERATIONS.md), a file of its own in [evolution/ledger](evolution/ledger), and changes the [guide](docs/GUIDE.md) in the same commit.
 - Trials, reference programs and rivals' programs stay outside this repository.
 - Each toolchain file has one owner at a time. The core compiler is changed only for the faults of 0.4.
 - Follow [the verification plan](docs/VERIFICATION.md) within these phases. The operator sets the requirements before editing. A change cannot count as a success by dropping one. Keep compiler, interpreter and native evidence separate.
@@ -104,18 +104,14 @@ An agent should be able to change one named result without reading unrelated cod
 
 ### Language work in order
 
-**The order is [evolution/DEMANDS.md](evolution/DEMANDS.md): start with the first demand that isn't met.** Each demand stands there once, sorted by what it has cost, and its own programs show whether it is met. So no state is kept here. The holds under [What waits](#what-waits) apply to them too, also to demands that only shorten the spelling.
-
-Small programs can't show everything. These trials judge the work on the demands named in the last column.
-
-| Trial | What it does | Pass condition | Demands |
-|---|---|---|---|
-| First use | Build every source profile. Keep the original study prompt frozen. Exercise one missing field among fourteen and six independent faults spanning syntax, types, proofs and tests. | Every source profile builds. Name a field only when unique. Keep the coordinates and full evidence. Count how many independent faults survive the first reply and how many round trips remain. | `every-fault-at-once`, `where-a-fault-is` |
-| Entry context | Compare ordinary parts, one complete part and the whole module on every recorded call. Include cycles, aliases, orders of evaluation, top-level effects and an edit between reads. | Same answers and effects. Reject changed sources and incomplete writes. Count omissions, retries, output and failures. A smaller first view wins when it already suffices. | `edit-in-parts` |
-| Typed entries | Record source and view digests, named roots and the exact boundary. Check dynamic siblings, reachable unknown calls, updates through aliases and stale helpers. | A reachable unknown dependency cannot earn credit. No outer test, contract or effect can vanish. Accept the experiment only if it improves independent coverage. Retain full-file refusal as the control. | `short-form-with-types` |
-| Typed outcomes | Distinguish lowering, assertions, generated calls, limits and proof. Run correct, incorrect and exhausted cases from the same source. | No written assertions means absent. A failed check or limit cannot issue a success receipt. Exploratory calls alone cannot prove an intended answer. | `short-form-replies`, `what-a-verdict-rests-on` |
-| Speed | Replay slow proofs with identical source, compiler, controls and budget. Measure keyed updates, allocation and copying with the same output checks as Go. | Log timeouts and slow cases as well as means. Apply the twelve-program bar of 2.4 before making a speed claim. | `proof-within-a-budget`, `constants-once`, `maps-in-place`, `small-options` |
-| Agent edits | Test fresh and restarted Codex and Claude Code sessions on unseen repairs. Include a changed helper, a competing editor and a request requiring a separate operator decision. | Compare accepted edits, attempts, costs and high-percentile latency per model. A lower token count cannot compensate for a lost requirement. | `requirements-stay`, `edit-in-parts` |
+| Step | Trial | Pass condition |
+|---|---|---|
+| First use | Build every source profile. Keep the original study prompt frozen. Exercise one missing field among fourteen and six independent faults spanning syntax, types, proofs and tests. | Every source profile builds. Name a field only when unique. Keep the coordinates and full evidence. Count how many independent faults survive the first reply and how many round trips remain. |
+| Entry context | Compare ordinary parts, one complete part and the whole module on every recorded call. Include cycles, aliases, orders of evaluation, top-level effects and an edit between reads. | Same answers and effects. Reject changed sources and incomplete writes. Count omissions, retries, output and failures. A smaller first view wins when it already suffices. |
+| Typed entries | Record source and view digests, named roots and the exact boundary. Check dynamic siblings, reachable unknown calls, updates through aliases and stale helpers. | A reachable unknown dependency cannot earn credit. No outer test, contract or effect can vanish. Accept the experiment only if it improves independent coverage. Retain full-file refusal as the control. |
+| Typed outcomes | Distinguish lowering, assertions, generated calls, limits and proof. Run correct, incorrect and exhausted cases from the same source. | No written assertions means absent. A failed check or limit cannot issue a success receipt. Exploratory calls alone cannot prove an intended answer. |
+| Speed | Replay slow proofs with identical source, compiler, controls and budget. Measure keyed updates, allocation and copying with the same output checks as Go. | Log timeouts and slow cases as well as means. Apply the twelve-program bar of 2.4 before making a speed claim. |
+| Agent edits | Test fresh and restarted Codex and Claude Code sessions on unseen repairs. Include a changed helper, a competing editor and a request requiring a separate operator decision. | Compare accepted edits, attempts, costs and high-percentile latency per model. A lower token count cannot compensate for a lost requirement. |
 
 Use the regression programs in [tests](tests/) for development. Preserve independent tasks for evaluation. Repeat the entry measurements after each group of changes. A diagnostic that adds tokens needs a measured saving on the next complete edit.
 
