@@ -53,7 +53,7 @@ $(CLI)/baifai: check-first-driver
 # available. Use a separate directory. The checker, seed, compiler, backend and
 # runtime must be the same. The result counts only after the final comparisons.
 override trial := $(early)/trial
-override copies := tests/engines.py tests/gate.py website/build.py $(OUT)/rebuilt.bf $(CLI_BACKEND) $(CLI_RUNTIME)
+override copies := tests/engines.py tests/judge.py tests/gate.py website/build.py $(OUT)/rebuilt.bf $(CLI_BACKEND) $(CLI_RUNTIME)
 .PHONY: trial-engines checked-engines
 trial-engines: check-first-driver $(CLI)/1/standalone $(copies)
 	mkdir $(trial)

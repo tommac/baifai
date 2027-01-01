@@ -672,7 +672,7 @@ test large:(do
 | `E_MODULE_SIZE` | a type over 16,384 parts, as by `(tup v v)` 14 times: use a list |
 | `E_PRECONDITION` in a test | the test calls a function with a value that its `?` forbids |
 
-For a direct guard or result check, the verifier can reuse `==` and `!=` between an integer parameter and a literal or another parameter, in either order. A direct guard can establish a callee precondition. Without a result contract, a comparison inside an inlined callee may leave the caller unproven, even on repeated calls with identical inputs. A compound precondition may still need a separate proof. A join keeps only shared facts. At 256 boolean facts, new comparison keys are skipped. If a proof stays open, keep the original contract.
+For a direct guard or result check, the verifier can reuse `==` and `!=` between an integer parameter and a literal or another parameter, in either order. A direct guard can establish a callee precondition. A compound precondition may still need a separate proof. A join keeps only shared facts. At 256 boolean facts, new comparison keys are skipped. If a proof stays open, keep the original contract.
 
 ```bfc
 !bf2 sentinel
@@ -721,7 +721,7 @@ fn safe(I I I)->I ! (| (!= $1 0) (== $ret $2)):(sdiv_or $0 $1 $2)
 test zero:(assert (== (@safe 9 0 42) 42))
 ```
 
-To require the exact quotient too, specify both exceptional cases and the ordinary result. The guest prover can carry an equality across a return for a checked arithmetic operation on the same ordered arguments and literals. Each occurrence must be safe. Without a declared result contract, reusing this equality requires at least one function parameter. Two literals alone can leave a safe division unproven. Inlining can also hide a difference between arguments a helper ignores. For safety alone, matching projected operands of an inlined division or remainder no longer establishes that two calls have the same result. Bind a single result for reuse when that preserves the required calls, effects and checks.
+To require the exact quotient too, specify both exceptional cases and the ordinary result. The guest prover can carry an equality across a return for a checked arithmetic operation on the same ordered arguments and literals. Each occurrence must be safe. Without a declared result contract, reusing this equality requires at least one function parameter. Two literals alone can leave a safe division unproven.
 
 ```bfc
 !bf2 exact_division
