@@ -1233,7 +1233,9 @@ def judged(fns, here, wanted, at=None):
     Rust may leave more open. `at` holds the arguments where it stops."""
     import judge
     last = fns[-1]; (here / "input.bfc").write_text("\n".join(["!bf2 proofs", *map(declare, fns)]) + "\n"); ids = set()
-    if (said := judge.decide(last))[0] != ("false" if wanted else "holds") or wanted not in said[1]: raise Wrong(f"{last.name}: the judge says {said} instead of {wanted or 'holds'}")
+    # Which of several inputs the solver finds depends on its version, so the error is asked for where it has to come: 1.7.4 found a division by zero where 3.0.1 found the overflow.
+    said = judge.decide(last); there = judge.decide(judge.pinned(last, at, None)) if wanted and at else said
+    if said[0] != ("false" if wanted else "holds") or wanted and (there[0] != "false" or wanted not in there[1]): raise Wrong(f"{last.name}: the judge says {said}, {there} instead of {wanted or 'holds'}")
     for side, command in (("guest", FREE), ("host", RUST)):
         (image := here / f"{side}.bf").unlink(missing_ok=True); r = reply(command, "build-total", "input.bfc", image.name, here=here); ds = [d for d in r["diagnostics"] if d["severity"] == "error"]
         if r["success"] is not (not ds) or image.exists() is not r["success"] or {d["alias"] for d in ds} - {last.name}: raise Wrong(f"{side}: a stale or wrong verdict: {json.dumps(r)[:400]}")
