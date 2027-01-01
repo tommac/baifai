@@ -13,7 +13,8 @@ from html import escape as h
 
 # Bytes of programs on one shelf page. Each page then stays under the 128 KiB that Adamant takes in one request,
 # so a single page of the live site can be replaced without a new image, and the frame of a page is paid once per shelf.
-PAGE = 100 << 10
+# Keep the existing web-app page break after removing the repeated wrapper.
+PAGE = 97 << 10
 # What most programs have. A program shows its tests and effects only when they differ.
 TESTS, EFFECTS = 1, ()
 CURRENT = ' aria-current="page"'
@@ -113,8 +114,8 @@ def export_library(read, save, shell, icon, base, git, rev, release=True):
             f" · effects: {', '.join(effects) or 'none'}" if effects != EFFECTS else "")
         return (f'<article class="program" id="{anchor(p)}"><h2>{h(p["name"])}</h2>'
                 + ("" if described(p) else f'<p>{text(p["description"])}</p>')
-                + f'<p class="meta"><strong>{tier}</strong>{meta} · {text(p["path"])}</p>'
-                f'<div class="snippet no-catalog"><pre tabindex="0"><code>{text(p["source"].rstrip())}</code></pre></div>'
+                + f'<p><strong>{tier}</strong>{meta} · {text(p["path"])}</p>'
+                f'<pre class="no-catalog" tabindex="0"><code>{text(p["source"].rstrip())}</code></pre>'
                 f'</article>')
 
     # Fill each page with programs up to PAGE bytes, in path order; a larger program gets a page of its own.
