@@ -719,3 +719,12 @@ $(BFZ)/bfz $(BFZ)/check: $(BFZ)/%: $(BFZ)/%.bf $(BFZ)/runtime.bf $(DRIP)/native
 
 $(BFZ)/check_plain: $(BFZ)/check.bf $(NATIVE)
 	$(call NATIVE_BUILD,--allow fs.read,$<)
+
+# Preserve the corrected larger-program results of the 2.3.2 replay. This
+# runs BAIFAI only; archived answers and oracle digests are frozen.
+.PHONY: benchmark-short-regression
+silent-check: benchmark-short-regression
+benchmark-short-regression: $(CLI)/baifai
+	@dir=$$(mktemp -d target/benchmark-short.XXXXXXXX); \
+	$(PYTHON) -B tests/benchmark_short_replay.py $(CLI)/baifai "$$dir/replay" \
+		--cli-sha256 "$$(shasum -a 256 $(CLI)/baifai | cut -d ' ' -f 1)"

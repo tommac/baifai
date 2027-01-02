@@ -4,6 +4,7 @@ from html import escape
 import json
 from pathlib import Path
 from zipfile import ZipFile, ZipInfo, ZIP_DEFLATED
+from benchmark_replay import render as render_release_replay, export as export_release_replay
 
 STUDIES=Path(__file__).resolve().parent/"studies"
 LANGS=["BAIFAI","Python","Rust","Go","C"]
@@ -106,6 +107,7 @@ def make_benchmarks(snapshot, pilot, checks):
     heading = ("All five readers predicted every result correctly." if successes==len(LANGS)*n else f"Readers predicted {successes} of {len(LANGS)*n} results correctly.")
     return f'''<p>How much code must an agent read, how often does it get the answer right, and what does it cost to make a change?</p>
 <p><a href="/reports/#changes">Compare BAIFAI’s two latest reviewed builds</a> for changes in compiler size and token costs.</p>
+{render_release_replay(STUDIES, table)}
 <div class="stamp"><time datetime="{d['date']}">{title}</time> · <a href="{src}">Revision {rev[:7]}</a> · {len(LANGS)} languages</div>
 <section class="chart" aria-label="Compare five languages">
 <div class="chart-controls"><label>Measure<select id="measure">{options}</select></label>
@@ -198,6 +200,7 @@ def make_benchmarks(snapshot, pilot, checks):
 def export_data(out):
     path=out/"benchmarks"
     path.mkdir(exist_ok=True,parents=True)
+    export_release_replay(STUDIES, path)
     (path/"index.json").write_text(json.dumps(archive(),indent=2)+"\n")
     for data in sorted(STUDIES.glob("20??-??-??.json")):
         (path/data.name).write_bytes(data.read_bytes())

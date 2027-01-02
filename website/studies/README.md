@@ -21,3 +21,42 @@ For the BAIFAI programs, `guest.py` uses the native host for compact lowering, e
 The primary reading score is the number of correct outputs. The program verifies 12 answers per process. It runs one warm-up then 15 fresh processes per language with a rotating order. The host clock spans process launch through exit. Peak RSS comes from macOS wait4. C uses Clang -O2, Rust uses -O, Go uses its defaults, Python runs with -I, and the release BAIFAI VM runs with the checking cache disabled. All inputs are constants. Results include process startup, shared runtime overhead, formatting and output, and may reflect constant folding. Compilation is excluded. Artifact sizes are bytes on disk for the unstripped default build outputs or a BAIFAI module. They exclude external runtimes. Timings and file sizes vary across machines. This is a launch-and-run test, not a sustained throughput benchmark.
 
 Format comparisons read the same archived .bf modules through the pinned CLI. Each count omits the trailing line ending. The selfhost fixture predates the maintained compiler. The script reports observed values without changing any published result.
+
+## Replay only BAIFAI on an approved release
+
+The December 21 five-arm study remains immutable. A separate release-arm
+replay is worth keeping because a new BAIFAI build need not run the other
+four compilers or ask any model again. The harness is outside the measured
+program; it does not grant execution authority or prove a result.
+
+On macOS, install the pinned tokenizer and Lean used by the original
+studies, cache the token vocabularies, and use a clean reviewed release
+checkout with its guest CLI and rebuilt compiler. The following exact
+pins reproduce the 2.3.2 run. Use a new output directory.
+
+```sh
+python3 -B website/studies/replay_arm.py --arm BAIFAI \
+  --release-root /path/to/verified-release \
+  --revision 40df4c391ed27baa7a20e80c75a889668169eeb2 \
+  --cli-sha256 82d3cc47170503533b1a2d9b9a064f836599d967403fcc131dfec1c14ae51bfe \
+  --compiler-sha256 e1ecab6985814e6b205fd3bec2028c1e03b266cdecf5625962798b85ef128beb \
+  --fixture-manifest-sha256 eedfca208091d809dce71d48917948eab1dc4c25aead986e03a4ab745e8545d8 \
+  --tokenizer-cache target/tokenizer-cache --output target/replay-232
+```
+
+Only BAIFAI is accepted by this mode. The release revision and artifact
+digests are external inputs, not a pin minted from a candidate build.
+Any altered fixture, executable, compiler or manifest is a refusal.
+A future release may use the same trusted fixtures with independently
+approved artifact pins; incompatible fixtures require a new reviewed
+manifest and protocol. Every section retains its result or error and
+the command exits nonzero on any failed section. The runtime stage uses
+the original 15 arithmetic and five systems process samples; the JSON
+records observed time and peak RSS. Recounting a saved transcript makes
+no claim about new model cost. It is not a signed proof or release gate.
+
+To preserve the larger-program correctness gains, run
+`make benchmark-short-regression` with the guest CLI already built.
+It checks all 56 saved edits and 32 saved new programs against pinned
+archived oracles in the standalone untyped interpreter. It does not
+replay agent actions or use another language's runtime.
