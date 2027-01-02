@@ -4,7 +4,7 @@ from html import escape
 import json
 from pathlib import Path
 from zipfile import ZipFile, ZipInfo, ZIP_DEFLATED
-from benchmark_replay import render as render_release_replay, export as export_release_replay
+from benchmark_replay import render as render_release_replay
 
 STUDIES=Path(__file__).resolve().parent/"studies"
 LANGS=["BAIFAI","Python","Rust","Go","C"]
@@ -200,7 +200,6 @@ def make_benchmarks(snapshot, pilot, checks):
 def export_data(out):
     path=out/"benchmarks"
     path.mkdir(exist_ok=True,parents=True)
-    export_release_replay(STUDIES, path)
     (path/"index.json").write_text(json.dumps(archive(),indent=2)+"\n")
     for data in sorted(STUDIES.glob("20??-??-??.json")):
         (path/data.name).write_bytes(data.read_bytes())

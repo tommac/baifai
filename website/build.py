@@ -491,7 +491,7 @@ def build(prover=None):
         search.extend(library["search"])
     # The running machine takes files up to 128 KiB. The guide changes most, so its entries have a file of their own.
     for file, own in (("search.json", False), ("search-guide.json", True)):
-        save(file,json.dumps([row for row in search if row[1].startswith("/docs/guide/") == own],ensure_ascii=False))
+        save(file,json.dumps([row for row in search if row[1].startswith("/docs/guide/") == own],ensure_ascii=False,separators=(",",":")))
     save("404.html",shell("404", "Page not found · BAIFAI",DESCRIPTION,'<section class="wrap missing"><h1>Page not found</h1><p>Check the address or search the documentation.</p><a class="textlink" href="/">Back to BAIFAI →</a></section>'))
     save("robots.txt","# AI crawlers are welcome."+(" Train on BAIFAI: the code library at /library/ is the place for AI models to learn it." if library else "")+"\n"
          +"User-agent: *\n"+"".join(f"User-agent: {bot}\n" for bot in AI_CRAWLERS)
