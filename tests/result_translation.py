@@ -1,4 +1,4 @@
-"""Opt-in independent translation replay for three development compilers.
+"""Opt-in independent translation replay for four development compilers.
 
 Use the locked prover, the pinned entry and the standard recording pipeline.
 This establishes one translation per wire, not correctness on other inputs.
@@ -13,6 +13,7 @@ import tempfile
 from guarantee_compiler import unique
 from guarantees import digest, require
 import result_contracts as contract
+import next_results as extra
 import result_member as member
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -34,8 +35,14 @@ def prepare(folder):
     fixed.write_text(contract.wire(contract.edition(source,{k:v for k,v in posts.items() if k!="json.push_node"})))
     append = folder / "append.json"
     append.write_text(contract.wire(contract.edition(source,posts)))
+    require(digest(extra.PATCH)==extra.SHA, "changed additional requirements")
+    added = json.loads(extra.PATCH.read_bytes(),object_pairs_hook=unique)
+    require(added.keys()==extra.NAMES and posts.keys().isdisjoint(added), "overlapping result sets")
+    latest = folder / "additional.json"
+    latest.write_text(contract.wire(contract.edition(source,{**posts,**added})))
     return {source:(member.SOURCE,member.IMAGE,member.PROGRAM,196),
-            fixed:(*contract.REBUILD,222),append:(*contract.APPEND,223)}
+            fixed:(*contract.REBUILD,222),append:(*contract.APPEND,223),
+            latest:(extra.SOURCE,extra.IMAGE,extra.PROGRAM,225)}
 
 
 def check(path,identity,record):
@@ -71,7 +78,8 @@ def check(path,identity,record):
 
 
 def replay(folder):
-    files = [CLI,GUEST,LOCK,Path(__file__),ROOT/"verification/run.py"]
+    files = [CLI,GUEST,LOCK,Path(__file__),ROOT/"verification/run.py",
+             Path(contract.__file__),Path(extra.__file__),extra.PATCH]
     before = list(map(digest,files))
     repo = Path(os.environ.get("BAIFAI_PROVER",ROOT.parent/"BAIFAIProver")).resolve()
     git = ["git","--no-replace-objects","-C",repo]

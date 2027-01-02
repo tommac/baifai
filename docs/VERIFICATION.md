@@ -108,6 +108,7 @@ the semantic arguments. Neither command installs a compiler or runtime.
 | [Branch targets and byte reads](../compiler/successors/next-results.json) | 181,222 | 182/182 | 31 | Development |
 
 **151 functions in the latest image still lack an embedded postcondition.**
+Seven have one block. Of the 144 with multiple blocks, 73 contain loops.
 The pinned guest builds each raw image and a separate certified companion
 with the reference command. Each strict check ties all 182 reports and
 stored certificates to the same function identities. The two inherited
@@ -120,7 +121,11 @@ described below. Each larger raw compiler must compile its own source
 under this command with cross-checking enabled. The output must match
 the reference bytes and the recorded charges. The new command gets no
 credit for the reference interpreter proofs. The original 28-result
-rebuild at 8,192 MiB is separate historical evidence.
+rebuild at 8,192 MiB is separate historical evidence. The three
+development self-builds passed on Apple silicon with the default memory
+setting and with `BAIFAI_MAX_MEMORY=3584 make self-proof-lean`.
+The [run record](../evolution/ledger/2027-01-01-fourth-translation.md)
+identifies the command, VM and collector.
 
 | Embedded results | Ordinary steps | Contract steps | SHA-256 of both raw images |
 |---|---:|---:|---|
@@ -256,11 +261,12 @@ negative control.
 | Recursive group check | 196 | 148,020,279 |
 | Native results | 222 | 151,320,573 |
 | Additional JSON append result | 223 | 151,357,949 |
+| Branch targets and byte reads | 225 | 151,549,548 |
 
 The compiler in these traces is the v3 guest with SHA-256
 `e1ecab6985814e6b205fd3bec2028c1e03b266cdecf5625962798b85ef128beb`.
 The translation theorem concerns the specified program under the shared
-primitive operations. These three traces do not establish that the
+primitive operations. These four traces do not establish that the
 resulting binaries compile arbitrary sources correctly, or that their
 own self-builds have been formally replayed.
 

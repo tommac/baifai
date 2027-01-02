@@ -35,8 +35,11 @@ def inputs():
     return [Path(__file__), PATCH, FIXTURE, TOOLS/"vm_host.bfc", TOOLS/"why.bfc", *gc.inputs()]
 
 
-def invoke(cli, *args, bad=False):
-    p = subprocess.run([cli, *args, "--json", "--full"], capture_output=True, text=True, timeout=300)
+def invoke(cli, *args, bad=False, compiler=None):
+    # Direct python runs need the same compiler as the Makefile exports.
+    env = None if compiler is None else dict(os.environ, BAIFAI_COMPILER=str(compiler))
+    p = subprocess.run([cli, *args, "--json", "--full"], env=env, capture_output=True,
+                       text=True, timeout=300)
     require(p.returncode == int(bad), (args, p.stdout[:300], p.stderr[:160]))
     v = json.loads(p.stdout)
     require(v["success"] is (not bad) and not v.get("partial") and not v.get("omitted"), args)
@@ -47,11 +50,11 @@ def exercise(cli, alt, guest, folder):
     require(digest(FIXTURE) == "78bbd96a53b45019189d402cd292f1e0a13fca2271342df0466a2207a156e4ae",
             "different append fixture")
     total = folder/"lists-total.bf"
-    proof = invoke(cli, "build-total", FIXTURE, total)
+    proof = invoke(cli, "build-total", FIXTURE, total, compiler=guest)
     require(proof["total_proven"] and proof["guest"]["compiler_sha256"] == digest(guest)
             and proof["guest"]["sha256"] == "25f693c3e916be7ad669c2e3dd1eef6dda62a9dce91d1551808df4c1a045ada1",
             "append fixture lacks exact result proofs")
-    invoke(cli, "check", total, "--strict-total")
+    invoke(cli, "check", total, "--strict-total", compiler=guest)
     for key, decl, old, new in [
         ("correct", "", "", ""),
         ("parent", "plain", "  (list_push $0 $2)", "  (list_push $1 $2)"),
