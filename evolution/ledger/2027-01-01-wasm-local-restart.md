@@ -2,9 +2,21 @@
 
 | Iteration | Evidence | Recommendation and test | Status |
 |---|---|---|---|
-| Forward CFG edges | A later block already has an enclosing label. Direct branches alone left mixed self calls about twice as costly as standalone in a first trial. | Give the checker a rule for label depths. A branch to a later target must skip exactly depth minus (size minus target) labels. Refuse an underflow, an out-of-range target or an extra label. | Implemented in the backend. Arithmetic proof open. |
-| Self calls inside shared groups | Incoming tail calls put a self-recursive function in the shared dispatcher even when its own CFG only moves forward. | Verify the local restart loop against the original target and simultaneous argument assignment. Keep ordinary back edges on the general path. Reject a wrong swap, lost trap or skipped caller work. | Execution and byte checks pass. Full correspondence open. |
-| Forward tail calls across functions | A later entry label can also be reached directly after parameter assignment. Earlier entries still need the shared loop. | Extend the language's proof support for byte equality, concatenation and case splits over checked results. Require independent replay of all three routes, including a cycle that combines them. Reject any missing group target and the four mutants below. | Unsigned proposal. No change to the signed population. |
+| WebAssembly forward transfers and local restarts | Direct branches alone left mixed self calls about twice as costly as standalone in a first trial. The local restart brought them within 1% in the final run. | Extend the language's proof support for byte equality, concatenation and case splits over checked results. Replay all three routes below independently, including a cycle that combines them. Reject missing group targets and all four mutations. | Backend implemented. Execution and byte checks pass. Arithmetic and full correspondence proofs remain open. Unsigned proposal with no change to the signed population. |
+
+## Required checks
+
+- A later block already has an enclosing label. Give the checker a rule
+  for label depths. A branch to a later target must skip exactly depth
+  minus (size minus target) labels. Refuse an underflow, an out-of-range
+  target or an extra label.
+- Incoming tail calls can put a self-recursive function in the shared
+  dispatcher even when its own CFG only moves forward. Verify the local
+  restart against the original target and simultaneous argument assignment.
+  Keep ordinary back edges on the general path. Reject a wrong swap, lost
+  trap or skipped caller work.
+- A later function entry can be reached directly after parameter
+  assignment. Earlier entries still need the shared loop.
 
 ## Measurement
 
@@ -18,17 +30,16 @@ bytes) to be9414215f57 (2,663). Standalone changed from 31d06e0eb9f1
 (1,912) to d8a64b07e9c2 (1,884). Zero unsupported instructions.
 
 Node 24.12.0 on physical Darwin arm64, elapsed milliseconds.
-Each row is the median of seven fresh process medians with 12 timed
+Each pair gives the release and candidate medians, respectively.
+Each value is the median of seven fresh process medians with 12 timed
 samples per arm, alternating or rotating order. Discard two warmups
 for the short runs and four for the long runs. Check every result.
 
-| Work per sample | Release | Candidate |
-|---|---:|---:|
-| 1,000 calls of entry(1000) | 1.7468 | 0.3666 |
-| entry(1000000), mutual | 1.7304 | 0.3463 |
-| rotate(1000001,5,6), mixed | 1.6901 | 0.2853 |
-| rotate(10000001,5,6), mixed | 16.8437 | 2.7972 |
-| rotate(10000001,5,6), standalone | 12.4424 | 2.7790 |
+- 1,000 calls of entry(1000) took 1.7468 and 0.3666 ms.
+- Mutual entry(1000000) took 1.7304 and 0.3463 ms.
+- Mixed rotate(1000001,5,6) took 1.6901 and 0.2853 ms.
+- Mixed rotate(10000001,5,6) took 16.8437 and 2.7972 ms.
+- Standalone rotate(10000001,5,6) took 12.4424 and 2.7790 ms.
 
 Mixed self calls were 0.65% above standalone on elapsed time and 0.67%
 on thread CPU time. An earlier, busier seven-process run with identical
@@ -108,5 +119,10 @@ The declaration replay used 4,863 visible o200k_base tokens and returned
 169. The guide diff used 255. These overlap the original edits. Provider
 totals are unavailable. A shell variable conflict stopped the first
 test wrapper before any checks ran. The rerun used one job at a time.
+
+GitHub run 53243280984 rejected the original ledger layout. The parser
+requires one proposal per file and treats every pipe-delimited row as a
+proposal. The corrected record keeps the three cases and all timings
+under one proposal. The parser and its negative controls are unchanged.
 
 Demand: tail-transfer-evidence
