@@ -210,6 +210,18 @@ provides no separate native verdict for that function. These observations
 leave general byte decoding, callee resolution, display and failed effects
 outside the theorem.
 
+The [body proof](../../tests/next_vm.lean) starts at successful entry
+to that projected one-block body. It derives the linked child invocation,
+rules out suspension at the non-tail CALL and carries the child's handle
+through EMIT and RET. The caller adds exactly three ticks to the child's
+combined bill. With only the two instruction ticks available the return
+cannot succeed. The [test](../../tests/next_vm.py) rechecks the forwarding
+projection and these twelve claims together. It assumes the decoded
+node, valid incoming counters, available child resolution, faithful
+display and the specified body and return ports. It does not discharge
+the later postcondition or prove the native implementation. These claims
+apply to the pinned reference interpreter alone.
+
 ### Compare real observations
 
 The [strict program](../../tests/tail_loaded.bfc) forwards a signed payload

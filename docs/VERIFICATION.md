@@ -96,26 +96,39 @@ The [string scanner](../tests/self_proof_scanner.py) accepts a raw newline betwe
 
 The table above is the review of a specific image. Its 29 open rows concern
 the strength of the required results. The counts below concern explicit
-postconditions in three different development images. `make self-proof`
-rebuilds and checks them with the guest. `make self-proof-lean` also checks
-the semantic arguments. Neither command installs a compiler.
+postconditions in four development images. `make self-proof` requires every
+raw compiler to reproduce its own bytes. `make self-proof-lean` also checks
+the semantic arguments. Neither command installs a compiler or runtime.
 
-| Image | Bytes without certificates | Strict functions | Embedded postconditions | Byte-identical self-build |
+| Image | Bytes without certificates | Strict functions | Embedded postconditions | Self-build interpreter |
 |---|---:|---:|---:|---|
-| [Recursive group check](../tests/result_member.py) | 177,281 | 182/182 | 2 | Yes |
-| [Native results](../tests/result_contracts.py) | 180,903 | 182/182 | 28 | Yes |
-| Additional JSON append result | 180,945 | 182/182 | 29 | Open, memory limit |
+| [Recursive group check](../tests/result_member.py) | 177,281 | 182/182 | 2 | Reference |
+| [Native results](../tests/result_contracts.py) | 180,903 | 182/182 | 28 | Development |
+| Additional JSON append result | 180,945 | 182/182 | 29 | Development |
+| [Branch targets and byte reads](../compiler/successors/next-results.json) | 181,222 | 182/182 | 31 | Development |
 
-The pinned guest builds the raw image and a separate certified companion.
-Each strict check ties all 182 reports and stored certificates to the same
-function identities. The self-build compares raw images, including the
-postconditions. The 28-postcondition image used 132,272,626 ordinary steps
-and 8,215,141 contract steps. Its SHA-256 is
-`b927650df1a9d64d3a3b3f87133d1430785f19e9c291a45872d28142f8883a3a`.
-154 functions in that image still lack a native postcondition. The two
-inherited type traversal obligations cover delegation and budget refusal.
+**151 functions in the latest image still lack an embedded postcondition.**
+The pinned guest builds each raw image and a separate certified companion
+with the reference command. Each strict check ties all 182 reports and
+stored certificates to the same function identities. The two inherited
+type traversal obligations cover delegation and budget refusal.
 
-The two postcondition sets share a base. The tests add result statements
+The [replay harness](../tests/result_retention.py) builds a second BAIFAI
+command in a private directory. It uses the guest compiler, backend and
+the same driver source with the development interpreter and collector
+described below. Each larger raw compiler must compile its own source
+under this command with cross-checking enabled. The output must match
+the reference bytes and the recorded charges. The new command gets no
+credit for the reference interpreter proofs. The original 28-result
+rebuild at 8,192 MiB is separate historical evidence.
+
+| Embedded results | Ordinary steps | Contract steps | SHA-256 of both raw images |
+|---|---:|---:|---|
+| 28 | 132,272,626 | 8,215,141 | `b927650df1a9d64d3a3b3f87133d1430785f19e9c291a45872d28142f8883a3a` |
+| 29 | 132,304,688 | 8,723,592 | `3a7b14341ef2120805c944d808bbe2c280b6ad68bd77359bab144bab804091db` |
+| 31 | 132,475,510 | 9,118,609 | `6bd6caa1b99df182367d96c7bc07116b5ed2c44d15a68ff1d176fd93d7dddf97` |
+
+These postcondition sets share a base. The tests add result statements
 without editing an existing requirement, function body, dependency by name,
 input domain or test. They resolve call operands back to their declarations
 before comparing the inspected modules. A new node ID earns no result from
@@ -130,25 +143,63 @@ as separate obligations.
 | [Arena and state](../compiler/successors/arena-results.json) | 9 | Initial values, replacement of just the arena, exact append index and arena, six typed constructors using that append |
 | [Scalar operations](../compiler/successors/scalar-results.json) | 3 | ASCII hex digits and wrapping changes to one of the two depth fields |
 | [Encoding](../compiler/successors/encoding-results.json) | 4 | UTF-8 framing, byte framing, two low bytes in little-endian order and the specified masked shifts |
+| [JSON append](../compiler/successors/arena-results.json) | 1 | Old length and the complete list extended by the requested node |
+| [Additional results](../compiler/successors/next-results.json) | 2 | Exact branch destinations and four big-endian byte reads with wrapping cursor arithmetic |
 
-The [independent review](../verification/native-result-review.md) records the scope and assumptions for each statement.
-The check builds a wrong copy of each newly contracted function alongside
-the correct dependencies. The two negative builds must produce 26 and 27
-postcondition counterexamples respectively, with no proof overruled.
+The [first review](../verification/native-result-review.md) and
+[additional review](../verification/next-result-review.md) record the
+scope and assumptions for each statement. Each stage builds a wrong
+implementation of every contracted function alongside its correct
+dependencies. The three negative builds must produce exactly 28, 29 and
+31 postcondition counterexamples with no proof overruled.
 Compositions depend on the specified helpers. Lean checks the byte encoder
 bodies of both images, including the unsigned length modulo 2^32 and
 the masked shifts over all word counts. The latter implements ordinary
 rotation only for the intended counts. No cryptographic claim follows.
 
-`json.push_node` adds an exact append to the retained JSON cells and returns
-the previous length. Its proof passes, but self-compilation of the 29-result
-image hit the 8,192 MiB limit. To require that additional byte comparison,
-run `BAIFAI_TEST_APPEND_REBUILD=1 make self-proof`. A refusal fails this
-opt-in run. The normal run gives that image no self-build credit. The
-[resource proposal](../evolution/ledger/2027-01-01-append-retention.md)
-records the cost and the conditions for safe reclamation.
+#### Repeating a result under the same limits
+
+The [original refusal](../evolution/ledger/2027-01-01-append-retention.md)
+at 8,192 MiB remains a limitation of the reference runtime. A second
+append to the same immutable prefix can copy the whole backing buffer.
+The [development opcode](../compiler/successors/retention/list-push.bfc.inc)
+marks only the list it constructs with the source handle plus one.
+During a postcondition it may reuse the returned list or the last field of
+a returned tuple when the mark, list types, length and last element match.
+A separately allocated tuple must have identical child handles. A miss
+performs the usual append. Ordinary constructors and list replacement
+carry no mark. This assumes valid, immutable VM-created slots. A forged
+arena is outside that assumption. The [fixture](../tests/retained_lists.bfc)
+requires identical observations under both commands, including refusals
+for substituted prefixes, values and tuple fields.
+
+The [development collector](../tests/retention_gc.py) shares copied tuples
+only after equal type and byte comparisons. It trims excess space in
+smaller list buffers. The [audit](../evolution/ledger/2027-01-01-retained-tuples.md)
+sets out its assumptions. Neither change elides a contract, grants trust,
+changes a step limit or authorizes a retry with more memory.
+
+The [independent SSA check](../tests/result_repeat.py) binds the one-block
+equality rule to 13, 14 and 16 inspected functions respectively. The
+[Lean proof](../tests/result_repeat.lean) assumes well-typed register
+operations and deterministic, partial instruction meanings shared by
+the body and its postcondition. A successful body implies a true replay
+with enough local ticks, or refusal below that threshold. Nested calls
+can require further resources. The check also proves that immutable
+appends maintain the abstract origin invariant and that a cache hit
+preserves the list value. The [collector model](../tests/retention_alias.lean)
+checks buffer bounds, alias prefixes and typed tuple forwarding given
+valid roots and faithful copying. Extraction, concrete slot provenance,
+the remaining tactics and native memory safety are separate obligations.
 
 #### Properties checked beyond individual equations
+
+- The [additional result proofs](../tests/next_results.lean) use the inspected
+  bodies of both new functions plus the byte lookup they call. For every
+  signed word tag, exactly 1, 2 and 3 return the supplied destinations.
+  For any byte list and word cursor, the four reads concatenate in big-endian
+  order with wrapping offsets and zero for each absent byte. This leaves
+  the caller responsible for checking that all four bytes were present.
 
 - The raw guarded `selfhost.roundtrip_bf` accepted a function absent from its
   own recursive group. The public driver already refused this input. The

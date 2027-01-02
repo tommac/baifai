@@ -15,6 +15,7 @@ import tail_nested
 import tail_turn
 import result_vm
 import result_forward
+import next_vm
 import tail_loaded
 import vm_invocation as old
 from guarantee_loaded import VERSION, digest, require, same
@@ -156,6 +157,7 @@ def test(cli, compiler, source):
     paths.extend(tail_turn.inputs())
     paths.extend(result_vm.inputs())
     paths.extend(result_forward.inputs())
+    paths.extend(next_vm.inputs())
     paths.extend([Path(relay_execution.__file__),relay_execution.TEMPLATE])
     paths.extend([Path(tail_loaded.__file__),tail_loaded.TEMPLATE,tail_loaded.FIXTURE,tail_loaded.STRICT])
     pins = list(map(digest, paths))
@@ -175,6 +177,7 @@ def test(cli, compiler, source):
         program = command("inspect", image, "--source")
         checked = check({f["bind"]: f for f in program["declarations"] if f["k"] == "fn"}, root)
         checked["call_emit_guest"] = result_forward.check(cli, compiler, image, root, checked["call_emit"])
+        checked["call_emit_region"] = next_vm.check(root, checked["call_emit_guest"])
         checked["loaded"] = tail_loaded.test(cli, compiler, image, root)
         checked["relay"] = relay_execution.check(cli, compiler, image, root)
         require(list(map(digest, paths)) == pins and digest(image) == IMAGE, "changed inputs")

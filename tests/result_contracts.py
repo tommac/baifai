@@ -1,7 +1,6 @@
 """Native result obligations in the compiler that carries them.
 
-The strict replay is separate from the byte fixed point. The append contract
-has a strict replay but exhausts the normal memory budget in self-compilation.
+Each edition must pass both strict replay and a byte-exact self-build.
 No equation is inherited by a changed node, including callers of a new post.
 """
 from copy import deepcopy
@@ -11,7 +10,11 @@ import re
 from pathlib import Path
 
 from guarantees import digest, require, scope
+import next_results as extra
 import result_member as member
+import result_retention as retention
+import result_repeat
+import retention_alias
 import self_proof_bytes as octets
 import self_proof_constants as constants
 import self_proof_dispatch as dispatch
@@ -20,6 +23,8 @@ import self_proof_words as words
 
 REVIEW = Path(__file__).resolve().parents[1] / "verification/native-result-review.md"
 REVIEW_SHA = "8044eb38a4da5ae775d559a19c6332187fd5efc6178c5c00c97a0f8d90199609"
+NEXT_REVIEW = REVIEW.with_name("next-result-review.md")
+NEXT_REVIEW_SHA = "de1c14695d8f05120ba141287570a5e8826c6dd032ed27a41b812c8cf3f250b8"
 FAMILIES = {
     "access": "1bb5b0c43f36af8d4ece057db490ea660099fa36132cd702c72b7a2946af6374",
     "arena": "8c9f7d07aa067eae7050f2611844e6e0c4fb89651b5ed442fa7799f440c7a119",
@@ -101,7 +106,17 @@ def observed_post(post, aliases):
 
 
 def mutate(name,blocks):
+    if name in extra.NAMES:
+        return extra.mutate(name, blocks)
     ins = blocks[0]["i"]
+    if name == "wire.parse_type":
+        # Discard the delegated result, including any successfully parsed type.
+        ins.extend([[3, "const_str", "E_WIRE: invalid encoding"], [4, "inj", 0, 109, "%3"]])
+        blocks[0]["t"][1] = "%4"
+        return
+    if name == "wire.parse_type_walk":
+        blocks[1]["i"][0][2] = "E_WIRE: invalid encoding"
+        return
     try:
         structural.break_result(name, blocks)
     except AssertionError:
@@ -169,14 +184,25 @@ def reviewed(text, fixed, append):
             and all(stage["candidate_sha256"] in text for stage in (fixed,append)))
 
 
+def reviewed_next(text, append, latest):
+    names = re.findall(r"^\| `([a-z0-9._]+)` \|", text, re.M)
+    previous, current = append["native_results"], latest["native_results"]
+    return (len(names) == len(extra.NAMES) == 2 and set(names) == extra.NAMES
+            and len(current) == 31 and current.keys() - previous.keys() == extra.NAMES
+            and all(current[k]["node_id"] == row["node_id"] for k, row in previous.items())
+            and all(current[k]["node_id"] in text for k in extra.NAMES)
+            and extra.SHA in text and latest["program_id"] in text and latest["candidate_sha256"] in text)
+
+
 def check(cli,guest,root,lean,run):
     base = root/"member.json"
     parent = root/"member.bf"
     files = {name:member.PATCH.with_name(name+"-results.json") for name in FAMILIES}
-    sources = [constants, structural, octets, dispatch, words, member, member.binary,
+    sources = [constants, structural, octets, dispatch, words, extra, member, member.binary,
                member.pipeline, member.base, member.result_pair]
     paths = [base,parent,cli,guest,Path(__file__),*(Path(m.__file__) for m in sources),
-             member.PROOF,member.PAIR,member.PATCH,REVIEW,*files.values()]
+             member.PROOF,member.PAIR,member.PATCH,REVIEW,NEXT_REVIEW,extra.PATCH,extra.PROOF,*files.values(),
+             *retention.inputs(), *result_repeat.inputs(), *retention_alias.inputs()]
     pins = list(map(digest,paths))
     require(pins[:2] == [member.SOURCE,member.IMAGE], "different starting compiler")
     reference = run("inspect",parent)
@@ -184,11 +210,21 @@ def check(cli,guest,root,lean,run):
     prior = {n["bind"] for n in reference["declarations"] if "post" in n}
     require(prior == {"wire.parse_type","wire.parse_type_walk"}, "lost incumbent results")
     posts = requirements(files)
-    # Both branches retain every existing contract. The second adds a native
-    # append proof. Never substitute a successful build for a failed rebuild.
+    # Validate the old option, but neither value can skip a self-build.
+    require(os.environ.get("BAIFAI_TEST_APPEND_REBUILD", "1") in {"0", "1"},
+            "invalid append rebuild selection")
     first = {k:v for k,v in posts.items() if k != "json.push_node"}
+    require(digest(extra.PATCH) == extra.SHA, "changed additional requirements")
+    additional = json.loads(extra.PATCH.read_bytes())
+    require(additional.keys() == extra.NAMES and posts.keys().isdisjoint(additional),
+            "missing or conflicting additional contracts")
+    combined = {**posts, **additional}
 
-    def stage(name,added,identity,rebuild):
+    alt, interpreter = retention.build(cli,guest,root/"retention")
+    if lean:
+        interpreter["collector_model"] = retention_alias.check(root/"retention")
+
+    def stage(name,added,identity):
         folder = root/name
         folder.mkdir()
         src,raw,total = [folder/p for p in ("result.json","result.bf","total.bf")]
@@ -197,7 +233,16 @@ def check(cli,guest,root,lean,run):
         source,image,program = identity
         require(digest(src) == source, "different native obligations")
         def build(seed,dest):
-            b = run("self-build",src,dest,"--compiler",seed,"--cross-check")
+            args = ("self-build",src,dest,"--compiler",seed,"--cross-check")
+            if seed == guest:
+                b = run(*args)
+            else:
+                require(seed == raw and digest(alt) == interpreter["cli_sha256"], "wrong replay command")
+                b = retention.invoke(alt,*args)
+                count = len(prior) + len(added)
+                require(digest(alt) == interpreter["cli_sha256"] and
+                        (b["compile_steps"],b["contract_steps"]) == retention.COSTS[count],
+                        "changed self-build charges")
             require(b["success"] is b["cross_checked"] is True and b["partial"] is False
                     and b["compiler_sha256"] == digest(seed) and b["wire_sha256"] == source
                     and b["sha256"] == digest(dest) == image and b["program_id"] == program,
@@ -205,13 +250,12 @@ def check(cli,guest,root,lean,run):
             return b
 
         build(guest,raw)
-        rebuilt = None
-        if rebuild:
-            again = folder/"again.bf"
-            result = build(raw,again)
-            require(again.read_bytes() == raw.read_bytes() and result["contract_steps"] > 0,
-                    "compiler failed to reproduce itself with contracts")
-            rebuilt = {k:result[k] for k in ("compiler_sha256","sha256","compile_steps","contract_steps")}
+        again = folder/"again.bf"
+        result = build(raw,again)
+        require(again.read_bytes() == raw.read_bytes() and result["contract_steps"] > 0
+                and result["compile_steps"] > 0 and result["compiler_sha256"] == image,
+                "compiler failed to reproduce itself with contracts")
+        rebuilt = {k:result[k] for k in ("compiler_sha256","sha256","compile_steps","contract_steps")}
         proof = run("build-total",src,total)
         strict = run("check",total,"--strict-total")
         view,seen = run("inspect",raw),run("inspect",total)
@@ -241,28 +285,32 @@ def check(cli,guest,root,lean,run):
                 and len(tests["tests"]) == 4 and all(t["status"] == "passed" for t in tests["tests"]),
                 "wrong compiler test outcomes")
         outcomes = member.check_exports(cli,raw,root/"pair.bf",root.parent/"guarded/progress.bf",program)
-        replay = dict(encoding=encoders(folder,nodes,view["aliases"]),
+        replay = dict(ssa=result_repeat.check(folder,nodes,credited),
+                      encoding=encoders(folder,nodes,view["aliases"]),
                       identities=member.kernel(folder,nodes)) if lean else None
         require(digest(raw) == image and digest(src) == source and scope(total,guest) == proof["proof_scope"],
                 "native result evidence changed")
+        if lean and image == extra.IMAGE:
+            replay["additional"] = extra.kernel(folder,nodes)
+        rejected = controls(run,folder,document,credited)
         return dict(source_sha256=source,candidate_sha256=image,program_id=program,strict_proofs=len(nodes),
                     proof_scope=proof["proof_scope"],native_results=credited,
                     no_postcondition=sorted(nodes.keys()-credited.keys()),self_rebuild=rebuilt,
-                    compiler_tests=4, exports=outcomes, independent=replay)
+                    compiler_tests=4, exports=outcomes, independent=replay, wrong_implementations=rejected)
 
-    fixed = stage("native-results",first,REBUILD,True)
-    fixed["wrong_implementations"] = controls(run,root/"native-results",edition(base,first),first)
-    # Opt-in because the ordinary limit is exhausted by this experiment.
-    # A failure here is fatal, with no retry at a larger memory limit.
-    demand_append = os.environ.get("BAIFAI_TEST_APPEND_REBUILD","0")
-    require(demand_append in {"0","1"}, "invalid append rebuild selection")
-    append = stage("append-result",posts,APPEND,demand_append=="1")
-    append["wrong_implementations"] = controls(run,root/"append-result",edition(base,posts),posts)
+    fixed = stage("native-results",first,REBUILD)
+    append = stage("append-result",posts,APPEND)
+    latest = stage("next-results",combined,(extra.SOURCE,extra.IMAGE,extra.PROGRAM))
     review = REVIEW.read_text()
     require(digest(REVIEW)==REVIEW_SHA and reviewed(review,fixed,append)
             and not reviewed(review.replace("`vm.alloc_val`","`vm.alloc_map`"),fixed,append)
             and not reviewed(review.replace(APPEND[1],REBUILD[1]),fixed,append),
             "missing or stale independent contract review")
+    text = NEXT_REVIEW.read_text()
+    require(digest(NEXT_REVIEW) == NEXT_REVIEW_SHA and reviewed_next(text,append,latest)
+            and not reviewed_next(text.replace("`check.term_targets`","`bin.read_u32_be_u`"),append,latest)
+            and not reviewed_next(text.replace(extra.IMAGE,APPEND[1]),append,latest),
+            "missing or stale review of additional contracts")
     require(list(map(digest,paths)) == pins, "changed native proof inputs")
-    return dict(fixed_point=fixed, append_proposal=append,
+    return dict(interpreter=interpreter, fixed_point=fixed, append_proposal=append, next_results=latest,
                 inputs={p.name:h for p,h in zip(paths,pins)}, released=False)

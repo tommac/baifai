@@ -1,0 +1,10 @@
+fn gco(I I I I I)->I ~ 0:
+  (let ((p $4) (own (ushr $3 63)) (key (if (== own 1) (bor (shl 1 63) (band $3 0x3ffffffff)) $3)) (h (@chain (@raw.ld8 (@fwd p)) key)))
+    (if (!= h 0) (@seq own (@len $3) h)
+      (let ((n (if (== own 1) (@used $3) (@len $3))) (r (if (== own 1) (@room $3) 0)) (r2 (if (| (== $0 1) (> n 131072))
+                  (if (<= r (wmul n 2)) r (if (< n 8) 8 n))
+                  (@min r (wadd n (ushr n 4)))))
+            (q (if (== own 1) (@buf r2 n $0) (@alloc (wmul n $0)))) (e (@g 72)) (_a (@sg 72 (wadd e 24)))
+            (_b (@raw.st8 e key)) (_c (@raw.st8 (wadd e 8) q)) (_d (@raw.st8 (wadd e 16) (@raw.ld8 (@fwd p)))) (_e (@raw.st8 (@fwd p) e))
+            (_f (@raw.copy q p (wmul n $0))) (_g (if (| (== $0 1) (& (@nump $1) (@nump $2))) 0 (@gcl $1 $2 q (ushr (wmul n $0) 3)))))
+        (@seq own (@len $3) q))))

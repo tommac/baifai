@@ -1,0 +1,11 @@
+fn gc()->I:
+  (let ((_d (@drain)) (a (@g 0)) (top (@raw.hp)) (h (if (== a (@half 0)) 1 0)) (b (@half h))
+        (n (band (wadd (wsub top a) 65535) -65536)) (f (@map 0 (wadd n 0x100000000) 0x1042)))
+    (if (< f 0) (@trap 11)
+      (let ((_a (@sg 80 a)) (_b (@sg 88 top)) (_c (@sg 64 f)) (_d (@sg 72 (wadd f n))) (_e (@sg 0 b)) (_f (@raw.sethp b)) (_g (@sg 120 (wadd b 0x17bf00000))) (_m (@sg 160 0)) (_n (@sg 240 0)) (_o (@sg 248 (ushr n 3)))
+            (cache (if (< n 0x4000000) 0 (@alloc 65536)))
+            (_clear (if (== cache 0) 0 (@rep1 cache (wadd cache 65536) 0))) (_tab (@sg 272 cache))
+            (_h (@sg 8 (@gcv (@g 16) (@g 8)))) (_h2 (if (== (@g 232) 0) 0 (@sg 232 (@gcv (@g 16) (@g 232))))) (_i (@frames (@raw.fp))) (_i2 (@gcvers)) (_done (@sg 272 0))
+            (_j (@raw.svc 73 f (wadd n 0x100000000) 0 0 0)) (_k (if (<= n 0x10000000) 0 (@map (wadd a 0x10000000) (wsub n 0x10000000) 0x1052))) (l (wsub (@raw.hp) b)))
+        (let ((_l (@unmap 0 0)) (_m (@sg 88 0)) (h (@g 216)) (_n (if (if (> h 0) (> l (wsub h (ushr h 3))) false) (@trap 11) 0)))
+          (@raw.setlim (wadd b (@min (if (> h 0) h 0x17b000000) (wadd l (if (< l 0x4000000) 0x8000000 l)))))))))
