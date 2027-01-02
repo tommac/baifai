@@ -85,6 +85,37 @@ fn forward()->I:(@constant)
   assert.equal(e.non(40n), 42n);
   assert.throws(() => e.after(2n), WebAssembly.RuntimeError);
   assert.equal(e.after(3n), 1n);
+  // Cycle through two local states and a different arity. Each step swaps
+  // x and y. The final state contributes a distinct tag to the result.
+  const mixed = compile(`
+fn mix(I I I I)->I ~ (if (<= $0 0) 0 $0)
+  ! (== $ret (if (<= $0 0) (w+ $1 (w* $3 100))
+        (w+ (if (== (band $0 1) 0) $1 $2)
+            (case (% (+ (% $0 3) (if (== $3 0) 0 1)) 3) (0 0) (1 100) (_ 17))))):
+  (if (<= $0 0) (w+ $1 (w* $3 100))
+    (if (== $3 0) (@mix (w- $0 1) $2 $1 1) (@bounce (w- $0 1) $2 $1)))
+fn bounce(I I I)->I ~ (if (<= $0 0) 0 $0)
+  ! (== $ret (if (<= $0 0) (w+ $1 17)
+        (w+ (if (== (band $0 1) 0) $1 $2) (case (% $0 3) (0 17) (1 0) (_ 100))))):
+  (if (<= $0 0) (w+ $1 17) (@mix (w- $0 1) $2 $1 0))
+fn retain(I I I)->I ! (== $ret (w+ (w* 1000 $2) (@mix $0 $1 $2 0))):
+  (let ((v (@mix $0 $1 $2 0))) (w+ (w* 1000 $2) v))
+fn back(I)->I ~ (if (<= $0 0) 0 $0) ! (== $ret 7):
+  (cfg
+    (b0 () (jmp (b1 2)))
+    (b1 (I) loop dec=%0 (%0 copy ^0) (%1 > %0 0) (br %1 (b2 %0) (b3)))
+    (b2 (I) (%2 w- ^0 1) (jmp (b1 %2)))
+    (b3 () (%3 <= $0 0) (br %3 (b4) (b5)))
+    (b4 () (ret 7))
+    (b5 () (%4 w- $0 1) (%5 call @back %4) (ret %5)))
+`, 8);
+  assert.equal(mixed.mix(n - 1n, 5n, 6n, 0n), 6n);
+  assert.equal(mixed.mix(n, 5n, 6n, 0n), 105n);
+  assert.equal(mixed.mix(n + 1n, 5n, 6n, 0n), 23n);
+  assert.equal(mixed.retain(n, 5n, 6n), 6105n);
+  // An ordinary back edge must keep its dispatcher even with self calls.
+  assert.equal(mixed.back(n), 7n);
+
   console.log("Wasm tail calls passed with 1,000,000 transfers and non-tail controls");
 } finally {
   rmSync(work, { recursive: true, force: true });

@@ -284,6 +284,8 @@ fn length([I])->I ~ (list_len $0):(if (== (list_len $0) 0) 0 (sadd 1 (@length $0
 
 The guest VM runs [tail calls](https://github.com/tommac/baifai/blob/v2.3.3/docs/LANGUAGE.md#tail-calls) like those in `lower_in` in a loop. Each still counts toward `--max-depth`.
 
+WebAssembly uses branches for tail calls. A self call restarts a local loop when every ordinary edge goes forward. The backend refuses contracts by default. With `--drop-contracts`, omitted checks carry no guarantee.
+
 End a recursion with `<` or `<=`: the prover doesn't see that a number that is `>= 0` and `!= 0` is at least 1. A `fold` that carries the result along needs no measure or deep nesting:
 
 ```bfc

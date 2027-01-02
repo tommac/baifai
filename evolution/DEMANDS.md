@@ -61,6 +61,7 @@ Each demand stands here once. Its state is what its small programs did when this
 | foreign-callers | A caller in another language gets types for variants, and an input that breaks a precondition is refused the same way everywhere | tool | 4 |  |  | 4 | open |
 | lengths | The length of a list, text or map is at least 0 for the prover, at no extra cost | proof | 4 | 1 (22) |  | 3 | open |
 | remainders-and-shifts | A remainder and a shift to the right have a range that the prover knows | proof | 4 |  |  | 4 | open |
+| tail-transfer-evidence | A build can require a tail transfer and report its bound on live frames independently of call depth | machine | 4 |  |  | 4 | open |
 | vectors-and-scenes | Games ask for vectors in fixed point, tables in columns, scenes and replicated state as declarations | language | 4 |  |  | 4 | open |
 | append-wait-swap | A program appends to a file, waits for a change, and replaces a file only if it still is what was read | language | 3 |  |  | 3 | open |
 | compiler-as-functions | A BAIFAI program compiles, checks and runs another one with functions of the language | tool | 3 |  |  | 3 | open |
@@ -72,7 +73,6 @@ Each demand stands here once. Its state is what its small programs did when this
 | one-command | One call gives everything about a program that nobody trusts yet, and a file of the wrong kind is answered with the missing step | tool | 3 |  |  | 3 | open |
 | order-of-effects | A declared rule says what has to happen before or after an effect, and no path may leave it out | language | 3 |  |  | 3 | open |
 | steps-with-effects | The step of a fold or map may read files, call the net or belong to a recursion, and the loop shows it | language | 3 |  |  | 3 | open |
-| tail-transfer-evidence | A build can require a tail transfer and report its bound on live frames independently of call depth | machine | 3 |  |  | 3 | open |
 | text-with-holes | A text has named holes, and every value goes through the escaping that the text names | language | 3 |  |  | 3 | open |
 | difference-of-types | A type that doesn't fit is shown as the difference, and a wrong call with the operator's signature | reply | 2 |  |  | 2 | open |
 | file-in-program | A program takes the bytes of a file beside it into itself when it is built | language | 2 |  |  | 2 | open |

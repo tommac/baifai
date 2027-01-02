@@ -785,25 +785,30 @@ fn inst_code(Fx Blk I {I I} [Ty] Inst)->(* Bytes I):
       (120 (tup (bytes_concat a b"500440000b4200") 0))
       (_ (tup b"00" 1))))
 
-; $6 = (tail instruction or -1, target pc, fuse option with match).
+; $6 = (tail instruction or -1, continuation bytes, fuse option with match).
 ; Push all argument values before assigning any parameter, including cycles.
-fn insts_code(Fx Blk I [Inst] I St (* I I B) I)->St ~ (clamp (- (list_len $3) $4) 0 100000):
-  (if (>= $4 (list_len $3)) $5
-    (let ((ins (get_or $3 $4 (@nil_inst 0)))
-          (code (.0 $5)) (rt (.1 $5)) (tys (.2 $5)) (errs (.3 $5)))
-      (if (| (== $4 (.0 $6)) (& (.2 $6) (== (+ $4 1) (list_len $3))))
-        (let ((args (.5 ins))
-              (tc (if (== $4 (.0 $6))
-                    (@cats (list Bytes (@opds_code $0 $2 args 0 b"") (@sets_rev 0 (list_len args) b"")
-                                       (@i32c (.1 $6)) (@s (+ (.2 $0) 3)) (@brl $7)))
-                    (@cats (list Bytes (@opt_code $0 $2 ins) (@s (+ (.2 $0) 2))
-                                       b"2301" (@s (+ (.2 $0) 1)))))))
-          (tup (bytes_concat code tc) rt tys errs))
-        (let ((ic (@inst_code $0 $1 $2 rt tys ins))
-              (it (@inst_ty $0 $1 rt tys ins))
-              (nc (@cat3 code (.0 ic) (@s (+ (.0 $0) (.0 ins))))))
-          (@insts_code $0 $1 $2 $3 (+ $4 1)
-            (tup nc (map_put rt (.0 ins) (.0 it)) (.1 it) (+ errs (.1 ic))) $6 $7)))))
+fn insts_code(Fx Blk I [Inst] I St (* I Bytes B))->R<S,St>
+  ~ (if (| (< $4 0) (>= $4 (list_len $3))) 0 (- (list_len $3) $4)):
+  (if (< $4 0) (err "E_MODULE_DECODE: Wasm node layout out of range")
+    (if (>= $4 (list_len $3)) (ok $5)
+      (let ((ins (get_or $3 $4 (@nil_inst 0)))
+            (_ (if (| (< (.0 $0) 0) (> (.0 $0) 4294967295) (< (.0 ins) 0)
+                      (if (< (.0 $0) 0) true (> (.0 ins) (- 4294967295 (.0 $0)))) (< (.2 $0) 0) (> (.2 $0) 4294967292))
+                 (err R<S,U> "E_MODULE_DECODE: Wasm node layout out of range") (ok R<S,U> ()))?)
+            (code (.0 $5)) (rt (.1 $5)) (tys (.2 $5)) (errs (.3 $5)))
+        (if (| (== $4 (.0 $6)) (& (.2 $6) (== (+ $4 1) (list_len $3))))
+          (let ((args (.5 ins))
+                (tc (if (== $4 (.0 $6))
+                      (@cats (list Bytes (@opds_code $0 $2 args 0 b"") (@sets_rev 0 (list_len args) b"")
+                                         (.1 $6)))
+                      (@cats (list Bytes (@opt_code $0 $2 ins) (@s (+ (.2 $0) 2))
+                                         b"2301" (@s (+ (.2 $0) 1)))))))
+            (ok (tup (bytes_concat code tc) rt tys errs)))
+          (let ((ic (@inst_code $0 $1 $2 rt tys ins))
+                (it (@inst_ty $0 $1 rt tys ins))
+                (nc (@cat3 code (.0 ic) (@s (+ (.0 $0) (.0 ins))))))
+            (@insts_code $0 $1 $2 $3 (+ $4 1)
+              (tup nc (map_put rt (.0 ins) (.0 it)) (.1 it) (+ errs (.1 ic))) $6))))))
 
 ; $4 = the edge carries a match payload (held in scratch 1) as its first block parameter.
 fn edge_code(Fx I Edge I B)->R<S,Bytes>:
@@ -811,23 +816,44 @@ fn edge_code(Fx I Edge I B)->R<S,Bytes>:
         (base (get_or (.1 $0) (.0 $2) 0))
         (n (+ (list_len (.1 $2)) (if $4 1 0))))
     (if (| (< tg 0) (>= tg (list_len (.1 $0))) (< (.3 $0) 0) (if (< tg 0) true (> (.3 $0) (- 4294967295 tg)))
-           (< (.2 $0) 0) (> (.2 $0) 4294967292))
+           (< (.2 $0) 0) (> (.2 $0) 4294967292) (< base 0) (> base (- 4294967295 n))
+           (< $3 0) (> $3 4294967295) (> (.4 $0) 4294967295)
+           (if (| (< (.4 $0) 0) (< tg 0)) true (>= (.3 $0) (- (.4 $0) tg))))
       (err "E_MODULE_DECODE: Wasm jump target out of range")
       (ok (@cats (list Bytes
         (if $4 (@g (+ (.2 $0) 1)) b"")
         (@opds_code $0 $1 args 0 b"")
         (@sets_rev base n b"")
-        (@i32c (+ (.3 $0) tg)) (@s (+ (.2 $0) 3)) (@brl $3))))))
+        (if (> tg $1)
+          (@brl (@forward_depth (.4 $0) (+ (.3 $0) tg) $3)?)
+          (@cat3 (@i32c (+ (.3 $0) tg)) (@s (+ (.2 $0) 3)) (@brl $3))))))))
+; The target's enclosing label is (size - target) levels inside the
+; dispatcher loop. The supplied depth includes any intervening if or loop.
+fn forward_depth(I I I)->R<S,I>
+  ! (match $ret
+      ((e) (& (== e "E_MODULE_DECODE: Wasm jump target out of range")
+              (| (<= $0 0) (> $0 4294967295) (< $1 0) (>= $1 $0) (< $2 0) (> $2 4294967295)
+                 (if (| (<= $0 0) (< $1 0)) false (< $2 (- $0 $1))))))
+      ((d) (& (> $0 0) (<= $0 4294967295) (>= $1 0) (< $1 $0) (>= $2 0) (<= $2 4294967295)
+              (>= d 0) (< d $2) (== d (- $2 (- $0 $1)))))):
+  (if (| (<= $0 0) (> $0 4294967295) (< $1 0) (>= $1 $0) (< $2 0) (> $2 4294967295))
+    (err "E_MODULE_DECODE: Wasm jump target out of range")
+    (if (< $2 (- $0 $1)) (err "E_MODULE_DECODE: Wasm jump target out of range")
+      (ok (- $2 (- $0 $1)))))
 
-fn match_arms(Fx I [Edge] I I Bytes)->R<S,Bytes> ~ (clamp (- (list_len $2) $3) 0 100000):
-  (if (>= $3 (list_len $2)) (ok $5)
-    (@match_arms $0 $1 $2 (+ $3 1) $4
-      (@cats (list Bytes $5 (@g (+ (.2 $0) 2)) (@k $3) b"510440"
-                         (@edge_code $0 $1 (get_or $2 $3 (tup 0 (list Opd))) (+ $4 1) true)? b"0b"))))
+fn match_arms(Fx I [Edge] I I Bytes)->R<S,Bytes> ~ (if (| (< $3 0) (>= $3 (list_len $2))) 0 (- (list_len $2) $3)):
+  (if (| (< $3 0) (< $4 0) (>= $4 4294967295) (< (.2 $0) 0) (> (.2 $0) 4294967292))
+    (err "E_MODULE_DECODE: Wasm jump target out of range")
+    (if (>= $3 (list_len $2)) (ok $5)
+      (@match_arms $0 $1 $2 (+ $3 1) $4
+        (@cats (list Bytes $5 (@g (+ (.2 $0) 2)) (@k $3) b"510440"
+                           (@edge_code $0 $1 (get_or $2 $3 (tup 0 (list Opd))) (+ $4 1) true)? b"0b")))))
 
 ; $4 = the match tag and payload are already in scratch locals 2 and 1.
 fn term_code(Fx Blk I I B)->R<S,Bytes>:
   (let ((tk (.2 $1)) (topd (.3 $1)) (edges (.4 $1)) (sb (.2 $0))
+        (_ (if (| (< sb 0) (> sb 4294967292) (< $3 0) (>= $3 4294967295))
+             (err R<S,U> "E_MODULE_DECODE: Wasm jump target out of range") (ok R<S,U> ()))?)
         (e0 (get_or (.4 $1) 0 (tup 0 (list Opd))))
         (e1 (get_or (.4 $1) 1 (tup 0 (list Opd)))))
     (case tk
@@ -961,7 +987,9 @@ fn bp_bases([Blk] I I [I])->(* [I] I) ~ (clamp (- (list_len $0) $1) 0 100000):
   (if (>= $1 (list_len $0)) (tup $3 $2)
     (@bp_bases $0 (+ $1 1) (+ $2 (list_len (.0 (get_or $0 $1 (@nil_blk 0))))) (list_push $3 $2)))
 
-fn blocks_code(Fx [Blk] I St B [Site] {Bytes I})->R<S,St> ~ (clamp (- (list_len $1) $2) 0 100000):
+; In a local restart loop, only a cross transfer exits the extra loop.
+; Forward CFG branches measure relative distances, unchanged by nesting.
+fn blocks_code(Fx [Blk] I St B [Site] {Bytes I} B)->R<S,St> ~ (if (| (< $2 0) (>= $2 (list_len $1))) 0 (- (list_len $1) $2)):
   (if (| (< $2 0) (< (.3 $0) 0) (< (.4 $0) 0) (> (.4 $0) 4294967295)
          (if (< (.4 $0) 0) true (> (.3 $0) (- (.4 $0) (list_len $1)))) (< (.2 $0) 0) (> (.2 $0) 4294967292))
     (err "E_MODULE_DECODE: Wasm dispatch range mismatch")
@@ -969,11 +997,37 @@ fn blocks_code(Fx [Blk] I St B [Site] {Bytes I})->R<S,St> ~ (clamp (- (list_len 
       (let ((blk (get_or $1 $2 (@nil_blk 0)))
             (depth (- (- (.4 $0) 1) (+ (.3 $0) $2)))
             (site (get_or $5 $2 (tup -1 b"")))
-            (mode (tup (.0 site) (get_or $6 (.1 site) 0) (@is_fused $1 $2)))
-            (st0 (if $4 (tup (bytes_concat (.0 $3) b"0b") (.1 $3) (.2 $3) (.3 $3)) $3))
-            (st1 (@insts_code $0 blk $2 (.1 blk) 0 st0 mode depth))
+            (jump (if (< (.0 site) 0) b""
+                    (let ((self (== (.1 site) (.11 $0)))
+                          (target (if self (.3 $0) (get_or $6 (.1 site) -1))))
+                      (if (& $7 self)
+                        (@brl (- (- (list_len $1) 1) $2))
+                        (let ((outer (if $7 (+ depth 1) depth)))
+                          (if (| (< target 0) (>= target (.4 $0)))
+                            (err R<S,Bytes> "E_MODULE_DECODE: Wasm dispatch range mismatch")?
+                            (if (> target (+ (.3 $0) $2))
+                              (@brl (@forward_depth (.4 $0) target outer)?)
+                              (@cat3 (@i32c target) (@s (+ (.2 $0) 3)) (@brl outer)))))))))
+            (mode (tup (.0 site) jump (@is_fused $1 $2)))
+            (st0 (if (& $4 (| (! $7) (> $2 0))) (tup (bytes_concat (.0 $3) b"0b") (.1 $3) (.2 $3) (.3 $3)) $3))
+            (st1 (@insts_code $0 blk $2 (.1 blk) 0 st0 mode)?)
             (tc (if (>= (.0 site) 0) b"00" (@term_code $0 blk $2 depth (.2 mode))?)))
-        (@blocks_code $0 $1 (+ $2 1) (tup (bytes_concat (.0 st1) tc) (.1 st1) (.2 st1) (.3 st1)) $4 $5 $6))))
+        (@blocks_code $0 $1 (+ $2 1) (tup (bytes_concat (.0 st1) tc) (.1 st1) (.2 st1) (.3 st1)) $4 $5 $6 $7))))
+; A straight path through the numbered blocks needs no pc lookup.
+; Keep the general dispatcher for any ordinary edge to this or an earlier block.
+fn forward_edge(B Edge I)->B
+  ! (if $0 (if (> (.0 $1) $2) $ret (! $ret)) (! $ret)):
+  (& $0 (> (.0 $1) $2))
+fn forward_block(B I Blk)->B
+  ! (== $ret (fold (.4 $2) $0 @forward_edge $1)):
+  (fold (.4 $2) $0 @forward_edge $1)
+fn has_self(B Site Bytes)->B
+  ! (== $ret (| $0 (& (>= (.0 $1) 0) (== (.1 $1) $2)))):
+  (| $0 (& (>= (.0 $1) 0) (== (.1 $1) $2)))
+; Each additional pc closes one outer block and opens one forward label.
+fn restart_step((* Bytes Bytes) I)->(* Bytes Bytes)
+  ! (== $ret (tup (bytes_concat (.0 $0) b"0b") (bytes_concat (.1 $0) b"0240"))):
+  (tup (bytes_concat (.0 $0) b"0b") (bytes_concat (.1 $0) b"0240"))
 
 fn br_labels(I I Bytes)->Bytes ~ (clamp (- $0 $1) 0 100000):
   (if (>= $1 $0) $2 (@br_labels $0 (+ $1 1) (bytes_concat $2 (@uleb $1))))
@@ -1026,14 +1080,21 @@ fn node_code(Node I {Bytes (* I I)} [I] [I] [Ty] [Site] Group)->(+ S (* Bytes I 
         (bb (@bp_bases blocks 0 (+ np (.6 $0)) (list I)))
         (pc (get_or (.0 $7) (.0 $0) -1))
         (shared (>= pc 0))
-        (sb (if shared (.2 $7) (.1 bb)))
-        (fx (tup np (.0 bb) sb (if shared pc 0) (if shared (.1 $7) nb)
+        (layout (if shared (tup pc (.1 $7) (.2 $7)) (tup 0 nb (.1 bb))))
+        (fx (tup np (.0 bb) (.2 layout) (.0 layout) (.1 layout)
                   $2 (.4 $0) $3 $4 (.2 $0) (- (list_len $5) 6) (.0 $0)))
         (b0 (get_or blocks 0 (@nil_blk 0)))
         (use_loop (| shared (> nb 1) (>= (.0 (get_or $6 0 (tup -1 b""))) 0) (& (!= (.2 b0) 0) (!= (.2 b0) 4))))
-        (st (@blocks_code fx blocks 0 (tup b"" (map_new I I) $5 0) use_loop $6 (.0 $7))?))
-    (if shared (ok (tup (@entry_stub np (.3 $7) pc $1)? (.3 st) (.0 st)))
-      (ok (tup (@dispatch nb sb np (.0 st) use_loop false)? (.3 st) b""))))
+        (restart (if (fold $6 false @has_self (.0 $0)) (foldi blocks true @forward_block) false))
+        (st (@blocks_code fx blocks 0 (tup b"" (map_new I I) $5 0) use_loop $6 (.0 $7) restart)?)
+        ; Only the entry pc is reachable from outside. Close its reserved
+        ; labels, then open a loop and a fresh set of forward labels.
+        (body (if restart
+                (let ((labels (fold (range 0 (- nb 1)) (tup b"0b" b"0340") @restart_step)))
+                  (@cat4 (if shared (.0 labels) b"") (.1 labels) (.0 st) b"0b00"))
+                (.0 st))))
+    (if shared (ok (tup (@entry_stub np (.3 $7) pc $1)? (.3 st) body))
+      (ok (tup (@dispatch nb (.2 layout) np body (& use_loop (! restart)) false)? (.3 st) b""))))
 
 ; ---------------------------------------------------------------------------
 ; 5. Module assembly
@@ -1178,11 +1239,51 @@ test reject_tail_layout:
       (assert (! (@is_fwd (list Blk) 0 -9223372036854775808 (map_new I B) (list B) 1)))
       (assert (== (@plan_node (ok R<S,Group> g) n (map_put (map_new Bytes I) b"01" 1))
                   (err R<S,Group> "E_MODULE_DECODE: Wasm block layout out of range")))
+      (assert (== (@forward_depth 4294967295 4294967294 4294967295) (ok R<S,I> 4294967294)))
+      (assert (== (@forward_depth 4294967296 0 1)
+                  (err R<S,I> "E_MODULE_DECODE: Wasm jump target out of range")))
+      (assert (== (@forward_depth -9223372036854775808 1 -1)
+                  (err R<S,I> "E_MODULE_DECODE: Wasm jump target out of range")))
       (assert (== (@entry_stub -4522944197483318646 9223372036854775807 1 2)
                   (err R<S,Bytes> "E_MODULE_DECODE: Wasm entry layout out of range")))
       (assert (== (@dispatch 63 2077352188885948339 -9223372036854775807 b"00" false false)
                   (err R<S,Bytes> "E_MODULE_DECODE: Wasm dispatch layout out of range")))
       (assert (== (@edge_code x 0 (tup 1 (list Opd)) 0 false)
                   (err R<S,Bytes> "E_MODULE_DECODE: Wasm jump target out of range")))
-      (assert (== (@blocks_code x (.5 n) 0 (tup b"" (map_new I I) (list Ty) 0) true (list Site) (map_new Bytes I))
+      (assert (== (@blocks_code x (.5 n) 0 (tup b"" (map_new I I) (list Ty) 0) true (list Site) (map_new Bytes I) false)
                   (err R<S,St> "E_MODULE_DECODE: Wasm dispatch range mismatch")))))
+; The same forward destination is one label deeper in an if arm.
+; A back edge needs the pc store and an absent cross target must not mean pc 0.
+test dispatch_branches:
+  (let ((fx (tup 0 (list I 0 0 0) 0 4 10 (map_new Bytes (* I I))
+                 (list Bytes) (list I) (list I) (list I) 0 b"01"))
+        (edge (tup 1 (list Opd)))
+        (state (tup b"" (map_new I I) (list Ty) 0))
+        (tail (tup (list I) (list Inst (tup 0 96 0 0 b"02" (list Opd))) 0 (tup 7 0) (list Edge)))
+        (sites (list Site (tup 0 b"02"))))
+    (do
+      (assert (== (@edge_code fx 0 edge 5 false) (ok R<S,Bytes> b"0c00")))
+      (assert (== (@edge_code fx 0 edge 6 false) (ok R<S,Bytes> b"0c01")))
+      (assert (== (@edge_code fx 2 edge 3 false) (ok R<S,Bytes> b"410521030c03")))
+      (assert (== (@edge_code fx 0 edge 4 false)
+                  (err R<S,Bytes> "E_MODULE_DECODE: Wasm jump target out of range")))
+      ; Leaving a local loop costs one more label. Jump forward to pc 6
+      ; directly, or return to the shared dispatcher to reach pc 2.
+      (assert (== (@blocks_code fx (list Blk tail) 0 state true sites (map_put (map_new Bytes I) b"02" 6) true)
+                  (ok R<S,St> (tup b"0c0200" (map_new I I) (list Ty) 0))))
+      (assert (== (@blocks_code fx (list Blk tail) 0 state true sites (map_put (map_new Bytes I) b"02" 2) true)
+                  (ok R<S,St> (tup b"410221030c0600" (map_new I I) (list Ty) 0))))
+      (assert (== (@blocks_code fx (list Blk tail) 0 state true sites (map_new Bytes I) false)
+                  (err R<S,St> "E_MODULE_DECODE: Wasm dispatch range mismatch")))))
+; A self transfer in a shared function must restart locally. Pin the
+; control bytes independently of runtime speed and of the entry stub.
+test shared_restart:
+  (let ((start (tup (list I) (list Inst) 1 (tup 0 0) (list Edge (tup 1 (list Opd)))))
+        (call (tup 0 96 0 0 b"01" (list Opd)))
+        (last (tup (list I) (list Inst call) 0 (tup 7 0) (list Edge)))
+        (node (tup b"01" false (list I) 0 (list Bytes) (list Blk start last) 1 0))
+        (sites (list Site (tup -1 b"") (tup 0 b"01")))
+        (group (tup (map_put (map_new Bytes I) b"01" 4) 10 1 0)))
+    (assert (match (@node_code node 7 (map_new Bytes (* I I)) (list I) (list I) (list Ty) sites group)
+              ((_) false)
+              ((v) (== (.2 v) b"0b0b034002400c000b0c00000b00")))))
