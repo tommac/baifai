@@ -34,8 +34,8 @@ Each demand stands here once. Its state is what its small programs did when this
 | decode-by-type | A declared type reads and writes its own text and JSON, and every fault is named with its place | language | 14 |  |  | 14 | open |
 | tree-in-a-list | An adt may hold itself anywhere, also in a list | language | 14 | 12 (31) |  | 2 | open |
 | bare-machine | A function for a kernel takes booleans and bytes, runs in bounded stack and registers, and its machine code is checked | machine | 12 |  |  | 12 | open |
+| equal-values | What is equal is one value for the prover: the same call twice, a product turned round, an argument known to be 3 | proof | 12 |  |  | 12 | partly, 1 of 3 |
 | where-a-fault-is | Every fault has the line and the function that the author wrote, in generated helpers, in a stop at run time and in a native program too | reply | 12 |  |  | 12 | open |
-| equal-values | What is equal is one value for the prover: the same call twice, a product turned round, an argument known to be 3 | proof | 11 |  |  | 11 | partly, 1 of 3 |
 | types-of-one-base | Two types over the same base are different types, at no cost when running | language | 11 |  |  | 11 | open |
 | builds-as-programs | What is built from what is a BAIFAI program, each step runs once, and its results are stored under the hash of what it read | tool | 10 |  |  | 10 | open |
 | edit-in-parts | An agent reads and changes one declaration of a file, with as much around it as it asks for | tool | 9 |  |  | 9 | partly, 1 of 3 |

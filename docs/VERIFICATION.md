@@ -13,7 +13,8 @@ A compiler can reproduce a defect byte for byte. Track reproducibility, safety, 
 | Command | Required evidence |
 |---|---|
 | `make self-proof` | Recompile the exact compiler with itself, compare the output with the recorded guest, run its tests and obtain fresh verdicts for every function. Attempt a strict build of the whole compiler. Check the [named baseline](../tests/guarantees/self-proof.json), four exact constants and five lookup paths. |
-| `make self-proof-lean` | Repeat the same checks and require the Lean 4.37.1 kernel tests of the extracted lookup rule. Reject the broken rule in both systems. |
+| `make self-proof-lean` | Repeat the same checks and require the Lean 4.37.1 kernel tests of the extracted lookup rule. Reject the broken rule in both systems. Also run the loader comparison below. |
+| `make loader-reuse` | Rebuild both VM images and check the projected loader, reuse proof, negative controls and runtime cases. |
 | `make guarantees-replay BAIFAI_PROVER=../BAIFAIProver` | Rebuild the locked companion and independently validate this self-compilation and five division examples. Require exact source, guest, output, witness, label and entry identities. |
 
 The first check runs in `make rebuild` wherever it builds the guest command, and in `silent-check`. A passing check preserves the recorded evidence. Read `compiler.strict` and `compiler.strict_blockers` to see the outstanding work. The [test](../tests/self_proof.py) reports stale or missing results, a proof transferred to another function and changes in the named obligations. When a proof closes, record the stronger requirement with its failing control. Never reset the baseline to accommodate a regression. The baseline lives in the repository and depends on review of changes to the gate. Operator-controlled edits still require the external pin.
@@ -26,13 +27,49 @@ The [v3 guest](../lineage/v3/compiler.bf) has 181 functions and four passing tes
 2. **Five lookups.** A [search-free BAIFAI rule](../verification/lookup.bfc) checks the opcode, missing-value default and successful return operand. Its own exact verdict is strictly proven for six unrestricted signed integers. The [kernel test](../tests/self_proof_lean.py) extracts its six blocks, proves the verdict and proves that acceptance gives the required result for every possible optional read. It checks the actual projections of `bin.byte_u`, `sha256.word_u` and the three `ir.map_*_i64_get` helpers. Byte and list lookups default to 0, map lookups to −1. All five must return the payload on success. The five positive cases alone would miss a checker that accepted a wrong default. Both BAIFAI and Lean reject that changed rule. The inspector, the three-block shape and type checks, and the projection to common read and branch meanings are trusted. This is one proof rule under test. The production verifier still decides general builds.
 3. **One translation.** The [replay](../tests/guarantee_compiler.py) checks 193 projected regions and the whole region table for this guest under common operation meanings. Its independent execution record has 145,757,644 rows and returns the same 175,630 bytes. This leaves arbitrary other compilations, concrete loader and VM behavior, native code and resource exhaustion open.
 
+### Module loading and normalization
+
+Run `make loader-reuse` in a checkout containing commit `40df4c391ed27baa7a20e80c75a889668169eeb2`. The [test](../tests/loader_reuse.py) rebuilds the v2.3.2 and candidate VM images with the same guest compiler. It checks both source and image digests, the two build stages and the [Lean statements](../tests/loader_reuse.lean). It compares all 752 inspected declarations after resolving type references. Missing history, a different compiler, a changed image or an unexpected theorem dependency fails the check. A new image needs a fresh comparison.
+
+**What can be reused.** A run first checks the decoded module. The public entry points still refuse static diagnostics and resolve requested tests against that first result. Bootstrap and replay keep their original single pass. The regular, selected and legacy server runners can omit a second check only when both calls would start with equal initialized pools. This is structural equality of all entries, the byte-key index and nine primitive IDs. The first call returns the seed that it actually used. No caller supplies evidence of prior checking.
+
+Only the type table changes during normalization. The traversal can also read the node map and primary names, which stay fixed. The test follows module values through 23 functions to check this restriction. Equal seeds therefore produce the same table and node diagnostics. Checking briefs on the resulting module also produces the same diagnostics. On inequality the original second check runs and its output supplies the execution pool. This matters for programs that intern more types during checking. The index builder also reuses the exact key it just probed on a miss.
+
+**Proof boundary.** Lean checks the version 2 header, little-endian joins, size and flag bounds, payload acceptance conditions, backward reference and type-walk bounds, group reuse, index construction, normalization, and the composition with an unchanged execution continuation. Group reuse preserves the first failing key and still compares each stored ID. A stopped deterministic call cannot become a successful use of its result. The type-walk bound applies to decoded tables of at most one million entries with backward references. It gives no guarantee for an arbitrary helper invocation.
+
+The guest inspector and the test's translation from instructions to these models remain trusted. The tests check the projected reader order, guards, returned fields, diagnostic paths, effects and limits passed to execution. They assume the usual semantics of primitive operations, deterministic shared callees, and consistent map keys and lookups. Payload table readers, canonicalization, digest computation, certificate validity, native execution, physical resource exhaustion and the VM as a whole have no new correctness theorem here. The proof gives no permission to reuse a result across loads or to skip integrity, size, hole or totality checks.
+
+The gate rejects two broken Lean variants and 40 instruction changes. Thirteen executable tests cover ordinary and type-growing programs, malformed files, incorrect node IDs, denied I/O, partial modules, depth and step exhaustion. A failed server load must leave the previous workspace intact. The existing compiler, guarantee and tail-call checks remain separate.
+
+#### Whole-VM strict check
+
+On 1 January 2027, each build ran `check` on its own `vm_host.bf` with `--strict-total --full --json --no-cache`. **Both failed.** Each reported 144 unproven obligations and 76 counterexamples (53 decreasing measures, 15 overflows and 8 division-by-zero reports). The multiset of aliases, locations where present, codes, messages, severities, obligation kinds, underlying errors and witness entry functions matched. Of 220 records, 215 matched exactly after reordering. Three `walk_ended` witnesses varied, including one caller count. The remaining changes were caller counts on `json_obj_pairs_loop` and `resolve_targets_filter_loop`.
+
+The checker can invoke helpers on arbitrary values, including negative fuel and cyclic tables. The narrower loader result does not discharge those obligations. In particular, the built-in prover still reports the loop in `build_type_index_loop` as unproven. The separate Lean statement proves equivalence of the two indexing algorithms under the stated assumptions. Keep both results visible.
+
+#### Local measurements on 1 January 2027
+
+These are development measurements on physical macOS arm64. The published release and the candidate identify themselves as 2.3.2, so use the exact hashes in the [raw samples](../verification/loader-reuse-2027-01-01.json). Each pair ran the same BAIFAI file in fresh processes with alternating order. Discard the first warm-up pair. Standard output matched byte for byte and exit status agreed in every pair.
+
+| BAIFAI workload | Pairs | Release ms | Candidate ms | Release peak MiB | Candidate peak MiB |
+|---|---:|---:|---:|---:|---:|
+| Arithmetic | 21 | 3.448 | 3.362 | 5.219 | 5.109 |
+| Astra | 21 | 11.340 | 10.589 | 30.875 | 29.281 |
+| Sol | 21 | 11.347 | 10.508 | 30.891 | 29.281 |
+| Ray tracer | 5 | 223.509 | 215.987 | 334.344 | 334.516 |
+| Release VM image | 5 | 204.906 | 207.300 | 282.562 | 283.609 |
+
+The columns give median wall time and median peak process RSS. Astra and Sol each improved in 19 of 21 time pairs. The last two inputs required the fallback. Five pairs give little evidence for a speed difference there. These results include startup, loading and output. They do not measure isolated interpreter dispatch.
+
+The Astra boundary samples ran eleven pairs after warm-up. A trailing byte with updated length and digest caused a refusal after table parsing at 10.078 MiB. A mismatched partial flag caused a refusal after node verification at 25.375 MiB. A one-step limit stopped execution at 28.312 MiB. These are high-water marks from separate processes. They locate most of the remaining increase between those first two refusals without attributing it to a specific allocation.
+
 ### Next proof obligations
 
 First close the gap between the actual lookup bytecode and its projection, keeping reversed arms, wrong operands and extra preconditions as refusals. Extend the small checker with loop invariants and decreasing measures, starting with `ir.remap_ops`. Require an independently checked result for every permitted input, including the empty sequence. A wrong output element and a nondecreasing back edge must fail independently. Then cover the three quotient checks, recursive measures and calls. Track the interpreter and each backend separately. End-to-end credit requires the full path from the operator's requirement to the bytes on the named runtime.
 
 ### Release checks
 
-Quarantine and release preparation require the independent lookup theorem. Before packaging, the release job also requires the locked compiler replay and fault controls. Both archives must contain the replayed compiler. The command for each platform and the Mac backend must match the digests recorded before verification. The draft job checks these again before running the Linux download. A changed file blocks the draft. Matching hashes establish which files were packaged, without proving native semantics.
+Quarantine and release preparation require the independent lookup and loader checks. Before packaging, the release job also requires the locked compiler replay and fault controls. Both archives must contain the replayed compiler. The command for each platform and the Mac backend must match the digests recorded before verification. The draft job checks these again before running the Linux download. A changed file blocks the draft. Matching hashes establish which files were packaged, without proving native semantics.
 
 ## What can be checked now
 

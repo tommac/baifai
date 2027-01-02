@@ -3347,10 +3347,7 @@ fn build_type_index_loop([TypeEnt] I)->{Bytes I}:
       (%4 map_get %101 %3)
       (match %4 b4 b5))
     (b4 (U)
-      (%912 list_len $0)
-      (%913 @walk_steps %912)
-      (%5 @hash_ty_bytes %913 $0 %100)
-      (%6 map_put %101 %5 %100)
+      (%6 map_put %101 %3 %100)
       (%7 w+ %100 1)
       (%8 w- $1 %7)
       (%9 @pos_or0 %8)
@@ -5479,12 +5476,13 @@ fn check_module_nodes_loop(Module [Bytes] I TypePool PrimTys)->(* [TypeEnt] [Dia
 fn finish_errors([Diag] Limits)->[Diag]:
   (if (== (.2 $1) 0) $0 (list_push $0 (@mk_diag "E_MODULE_SIZE" (str_concat (i64_to_str (.2 $1)) " more errors are not listed"))))
 
-fn check_module_static(Module)->(* Module [Diag]):
+; Keep the exact seed already used for traversal. No caller supplies this value.
+fn check_module_static(Module)->(* Module [Diag] (* TypePool PrimTys)):
   (let ((tp_init (@init_type_pool (.2 $0)))
         (nids (map_keys (.3 $0)))
         (res (@check_module_nodes_loop $0 nids (list_len nids) (.0 tp_init) (.1 tp_init)))
         (m1 (tup (.0 $0) (.1 $0) (.0 res) (.3 $0) (.4 $0) (.5 $0) (.6 $0))))
-    (tup m1 (if (> (list_len (.1 res)) 0) (.1 res) (match (@briefs_of m1 nids) ((d) (list Diag d)) ((_) (list Diag))))))
+    (tup m1 (if (> (list_len (.1 res)) 0) (.1 res) (match (@briefs_of m1 nids) ((d) (list Diag d)) ((_) (list Diag)))) tp_init))
 
 ; --- Typed Hole Synthesis Briefs (src/holes.rs) ---
 
@@ -9136,13 +9134,35 @@ fn under_all_names({S Bytes} [TestExecOut])->Listed:
   (fold $1 (fold (map_keys $0) (tup (map_new Bytes (* S B)) (list S) "" 0 0) @list_name $0 (fold $1 (map_new S TestExecOut) @result_by_name))
     @list_unnamed $0)
 
-; Runs the tests of a module: (whether all passed, the report in JSON, as text, and each result once). Both reports have an entry for every name.
-fn run_module_tests_internal(Module S VmCfg B {Bytes B})->(* B S S [TestExecOut]):
+; Every path checks the module here. Public runs (arm 2) must also
+; refuse diagnostics and resolve targets against the first normalized module.
+; Arm 0 is single-pass bootstrap/replay. Arm 1 is the legacy server run.
+; Both retain their unfiltered results and existing diagnostic handling.
+fn run_module_tests_internal(Module S VmCfg (+ U U [S]))->(+ S (* B S S [TestExecOut])):
   (let ((chk (@check_module_static $0))
-        (m1 (.0 chk))
-        (tp (@init_type_pool (.2 m1)))
+        (first (.0 chk))
+        (targets (match $3
+          ((_) (ok (+ S [S]) (list S)))
+          ((_) (ok (+ S [S]) (list S)))
+          ((names) (if (> (list_len (.1 chk)) 0)
+            (err (+ S [S]) (@compile_result_to_json $1 false (some (+ U Module) first) (.1 chk) (list S)))
+            (ok (+ S [S]) names))))?)
+        (fmap (match (@resolve_targets_filter_loop first targets (list_len targets))
+          ((qd) (err (+ S {Bytes B}) (@cat3 "{\"diagnostics\":[" (@diag_to_json qd) "],\"success\":false}")))
+          ((f) (ok (+ S {Bytes B}) f)))?)
+        ; The other inputs to node checking are the unchanged node and primary
+        ; alias maps. Compare entries, byte-key index and all primitive IDs.
+        ; On a miss preserve the second pass and rebuild from its result.
+        (pool (@init_type_pool (.2 first)))
+        (repeat (match $3 ((_) false) ((_) true) ((_) true)))
+        (ready (if (if repeat (== (.2 chk) pool) true)
+          (tup first pool)
+          (let ((second (.0 (@check_module_static first))))
+            (tup second (@init_type_pool (.2 second))))))
+        (m1 (.0 ready))
+        (tp (.1 ready))
         (holes (@extract_module_holes m1))
-        (tests (@collect_ordered_tests m1 $3 $4))
+        (tests (@collect_ordered_tests m1 (> (list_len targets) 0) fmap))
         (ntests (list_len tests))
         (doms (@precompute_module_doms m1))
         (rx (@run_tests_exec_loop m1 $2 (.0 tp) (.1 tp) doms tests ntests))
@@ -9160,7 +9180,7 @@ fn run_module_tests_internal(Module S VmCfg B {Bytes B})->(* B S S [TestExecOut]
         (m_j8 (map_put m_j7 "status" (@json_str status)))
         (m_j9 (map_put m_j8 "success" (if all_ok "true" "false")))
         (m_j10 (map_put m_j9 "tests" (@json_arr (.1 named)))))
-    (tup all_ok (@json_obj_map m_j10) human (.4 rx)))
+    (ok (tup all_ok (@json_obj_map m_j10) human (.4 rx))))
 
 ; --- One function at a time, for the verifier (`Vm::eval_function_for_verify` in src/vm.rs) ---
 ; Search: (module, primitive types, loop heads of every body, a machine that has run nothing). Every input starts from that machine.
@@ -9211,12 +9231,9 @@ fn run_bf_opts_json(Bytes S B B B B I I)->(+ S (* B S S)):
   (match (@decode_bf_module $0)
     ((d) (err (@compile_result_to_json $1 false (none (+ U Module)) (list Diag d) (list S))))
     ((m0)
-      (let ((chk (@check_module_static m0)))
-        (if (> (list_len (.1 chk)) 0)
-          (err (@compile_result_to_json $1 false (some (+ U Module) (.0 chk)) (.1 chk) (list S)))
-          (let ((cfg (tup $2 $3 $4 $5 $6 $7 true (@MAX_TEXT)))
-                (res (@run_module_tests_internal (.0 chk) $1 cfg false (map_new Bytes B))))
-            (ok (tup (.0 res) (.1 res) (.2 res))))))))
+      (let ((cfg (tup $2 $3 $4 $5 $6 $7 true (@MAX_TEXT)))
+            (res (@run_module_tests_internal m0 $1 cfg (inj 2 (+ U U [S]) (list S)))?))
+        (ok (tup (.0 res) (.1 res) (.2 res))))))
 
 fn run_bf_json(Bytes B B B I I)->(+ S (* B S)):
   (match (@run_bf_opts_json $0 "<bytes>" $1 $2 false $3 $4 $5)
@@ -9262,17 +9279,9 @@ fn run_bf_selected_json(Bytes [S] B B B B I I)->(+ S (* B S)):
   (match (@decode_bf_module $0)
     ((d) (err (@compile_result_to_json "<bytes>" false (none (+ U Module)) (list Diag d) (list S))))
     ((m0)
-      (let ((chk (@check_module_static m0)))
-        (if (> (list_len (.1 chk)) 0)
-          (err (@compile_result_to_json "<bytes>" false (some (+ U Module) (.0 chk)) (.1 chk) (list S)))
-          (let ((m1 (.0 chk)))
-            (match (@resolve_targets_filter_loop m1 $1 (list_len $1))
-              ((qd) (err (@cat3 "{\"diagnostics\":[" (@diag_to_json qd) "],\"success\":false}")))
-              ((fmap)
-                (let ((cfg (tup $2 $3 $4 $5 $6 $7 true (@MAX_TEXT)))
-                      (use_f (> (list_len $1) 0))
-                      (res (@run_module_tests_internal m1 "<bytes>" cfg use_f fmap)))
-                  (ok (tup (.0 res) (.1 res)))))))))))
+      (let ((cfg (tup $2 $3 $4 $5 $6 $7 true (@MAX_TEXT)))
+            (res (@run_module_tests_internal m0 "<bytes>" cfg (inj 2 (+ U U [S]) $1))?))
+        (ok (tup (.0 res) (.1 res))))))
 
 fn trace_bf_opts_json(Bytes S B B B I I)->(+ S (* B S)):
   (match (@decode_bf_module $0)
@@ -10412,7 +10421,7 @@ fn replay_guest_tests(Module TypePool PrimTys S Bytes B I [S])->(+ S [S]):
                ((d) (err (+ S Module) (@diag_to_json d)))
                ((m) (ok (+ S Module) m)))?)
         (host_cfg (tup $5 false false false 50000 1000 true (@MAX_TEXT)))
-        (host_run (@run_module_tests_internal tm0 $3 host_cfg false (map_new Bytes B)))
+        (host_run (@run_module_tests_internal tm0 $3 host_cfg (inj 0 (+ U U [S]) unit))?)
         (expected (.3 host_run))
         (bstr (if $5 b"74727565" b"66616c7365"))
         (ev (@eval_guest_module_fn $0 $1 $2 "selfhost.run_bf_tests" (list Bytes $4 bstr (str_to_bytes "50000")) $6)?)
@@ -10531,7 +10540,7 @@ fn bootstrap_verify_full(Bytes Bytes B Bytes [(* S Bytes Bytes)] I)->(+ S (* Byt
             (_ (@compare_bf_bytes "Stage 2 and Stage 3 differ" s2_bf s3_bf)?)
             (tot_csteps (w+ (w+ steps0 (.1 second)) (.1 third)))
             (ct_cfg (tup false false false false $5 1000 true (@MAX_TEXT)))
-            (ct_run (@run_module_tests_internal s2_mod "stage2" ct_cfg false (map_new Bytes B)))
+            (ct_run (@run_module_tests_internal s2_mod "stage2" ct_cfg (inj 0 (+ U U [S]) unit))?)
             (ct_outs (.3 ct_run)))
         (if (| (== (list_len ct_outs) 0) (== (.0 ct_run) false))
           (err "E_BOOTSTRAP: the compiler must pass its internal tests")
@@ -10715,10 +10724,9 @@ fn serve_dispatch(ServeState [JNode] S {S I})->(+ S (* ServeState S)):
                             (match (@decode_bf_module bf)
                               ((d) (err (@cat3 "{\"diagnostics\":[" (@diag_to_json d) "]}")))
                               ((m0)
-                                (let ((m1 (.0 (@check_module_static m0)))
-                                      (cfg (tup aio ap false trc ms md true (@MAX_TEXT)))
-                                      (rr (@run_module_tests_internal m1 ws cfg false (map_new Bytes B)))
-                                      (ts (.1 (@under_all_names (.4 m1) (.3 rr))))
+                                (let ((cfg (tup aio ap false trc ms md true (@MAX_TEXT)))
+                                      (rr (@run_module_tests_internal m0 ws cfg (inj 1 (+ U U [S]) unit))?)
+                                      (ts (.1 (@under_all_names (.4 m0) (.3 rr))))
                                       (rj (@cat5 "{\"success\":" (if (.0 rr) "true" "false") ",\"tests\":" (@json_arr ts) "}")))
                                   (ok (tup $0 rj))))))
                           (if (== $2 "trace")

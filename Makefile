@@ -222,7 +222,10 @@ $(CLI)/1/baifai $(CLI)/2/baifai: %/baifai: %/driver.bf $(CLI_BACKEND) $(CLI_RUNT
 
 .PHONY: guarantees guarantees-replay guarantees-faults guarantees-coverage guarantees-model guarantees-trial wrong-provers
 # Preserve named self-proofs on both systems. The independent kernel test also runs before release.
-.PHONY: self-proof self-proof-lean
+.PHONY: self-proof self-proof-lean loader-reuse
+self-proof-lean: loader-reuse
+loader-reuse: $(CLI)/baifai $(OUT)/rebuilt.bf
+	@$(PYTHON) -B tests/loader_reuse.py $(CLI)/baifai $(OUT)/rebuilt.bf
 silent-check: self-proof guarantees guarantees-faults
 self-proof self-proof-lean: $(CLI)/baifai $(OUT)/rebuilt.bf
 	@$(PYTHON) -B tests/self_proof.py $(CLI)/baifai $(OUT)/rebuilt.bf $(if $(filter self-proof-lean,$@),--lean)
