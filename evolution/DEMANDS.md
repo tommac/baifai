@@ -117,7 +117,7 @@ Each demand stands here once. Its state is what its small programs did when this
 
 | Demand | What is asked | Places in programs | Rows | State | Advice |
 |---|---|---|---|---|---|
-| python-spelling | The short form takes Python as it is written, with Python's meaning or a refusal |  | 54 | met |  |
+| python-spelling | The short form takes Python as it is written, with Python's meaning or a refusal |  | 55 | met |  |
 | fields-in-a-word | Bit fields of a word have names, and a value that doesn't fit changes nothing | 100 in 29 | 9 | met |  |
 | requirements-stay | What an operator requires stays the same through every edit, also the next one |  | 10 | met |  |
 | folds | Map, filter, fold and scan go over lists, bytes and places, and an option's default is computed only if it is needed |  | 6 | met |  |
