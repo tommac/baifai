@@ -12,9 +12,6 @@ Each demand stands here once. Its state is what its small programs did when this
 
 | Demand | What will be true | Area | Cost | Refused | Places in programs | Rows | State |
 |---|---|---|---|---|---|---|---|
-| closing-brackets | A closing bracket that closes nothing is taken out when only one deletion compiles | language | 329 | 297 (343) |  | 14 | open |
-| what-a-verdict-rests-on | A verdict is never given over nothing or by mistake, and it says what it took as given and who made it | proof | 95 |  |  | 95 | open |
-| loops | A loop is said where it is used, can stop early and needs no written measure | language | 93 | 0 (7) | 8287 in 671 | 11 | open |
 | arithmetic-in-proofs | Safe arithmetic is one step for the prover, and ways that meet again are followed once | proof | 75 | 52 (134) | 175 in 113 | 22 | open |
 | type-from-place | none, (some x), (ok x) and (err e) take their type from the place they stand in | language | 58 | 20 (12) | 3541 in 251 | 3 | open |
 | free-names | A word is refused as a name only where it could be read in two ways | language | 47 | 46 (0) |  | 1 | open |
@@ -33,8 +30,8 @@ Each demand stands here once. Its state is what its small programs did when this
 | tests-that-tell | A reply says what the tests left open: branches nobody asked about, tests that compare nothing, tests that didn't run | reply | 15 |  |  | 15 | open |
 | decode-by-type | A declared type reads and writes its own text and JSON, and every fault is named with its place | language | 14 |  |  | 14 | open |
 | tree-in-a-list | An adt may hold itself anywhere, also in a list | language | 14 | 12 (31) |  | 2 | open |
+| builds-as-programs | What is built from what is a BAIFAI program, each step runs once, and its results are stored under the hash of what it read | tool | 13 |  |  | 13 | open |
 | bare-machine | A function for a kernel takes booleans and bytes, runs in bounded stack and registers, and its machine code is checked | machine | 12 |  |  | 12 | open |
-| builds-as-programs | What is built from what is a BAIFAI program, each step runs once, and its results are stored under the hash of what it read | tool | 12 |  |  | 12 | open |
 | where-a-fault-is | Every fault has the line and the function that the author wrote, in generated helpers, in a stop at run time and in a native program too | reply | 12 |  |  | 12 | open |
 | equal-values | What is equal is one value for the prover: the same call twice, a product turned round, an argument known to be 3 | proof | 11 |  |  | 11 | partly, 1 of 3 |
 | types-of-one-base | Two types over the same base are different types, at no cost when running | language | 11 |  |  | 11 | open |
@@ -112,6 +109,14 @@ Each demand stands here once. Its state is what its small programs did when this
 | numbers-side-by-side | Four small numbers in one word are added, multiplied and blended at once |  |  | unused | keep pack4, lane4, swar_dot4, rescale and mul_shr_q12: a program outside this count uses them. Remove swar_add4_sat and swar_lerp4: nobody does, and a program can have them as functions of its own |
 | open-places | A program with a place that is still open is checked, and the command says what belongs there |  |  | unused | keep for now: `baifai holes`, `fill_hole` and `--allow-partial` need the word. But none of the 1,034 refused versions in bench/replies had one, so ask again after the next trial |
 | second-names | A second, longer name for a word: list_fold for fold, bit_and for band, bi_add for bi+, (ctor Some x) for (Some x), (untag x) for x |  |  | unused | remove: no counted program and none of the 1,034 refused versions has one. Keep add, not, ushr and the like, which agents do write, and copy, which the compiler itself writes into a printed function |
+
+## Rejected
+
+| Demand | What is asked | Places in programs | Rows | State | Advice |
+|---|---|---|---|---|---|
+| closing-brackets | A closing bracket that closes nothing is taken out when only one deletion compiles |  | 14 | rejected | A unique compiling deletion can still change a grouping or postcondition. Keep diagnosis and explicit repair until intent is protected. |
+| what-a-verdict-rests-on | A verdict is never given over nothing or by mistake, and it says what it took as given and who made it |  | 95 | rejected | Artifact identity alone cannot establish trusted assumptions and prover identity for every verdict. Keep unproved cases and the independent controls visible. |
+| loops | A loop is said where it is used, can stop early and needs no written measure | 8287 in 671 | 11 | rejected | Early exits and implicit measures still require termination and resource proofs. Keep the current explicit obligations. |
 
 ## Met
 
