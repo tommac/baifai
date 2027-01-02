@@ -100,7 +100,7 @@ def export_reports(save, published):
     index = []
     for report in snapshots:
         path = "reports/" + report["record"] + ".json"
-        save(path, json.dumps(report, indent=2) + "\n")
+        save(path, json.dumps(report, separators=(",", ":")) + "\n")
         index.append(dict(date=report["date"], revision=report["revision"], data="/" + path))
     comparison = None
     if len(snapshots) >= 2:
@@ -110,7 +110,7 @@ def export_reports(save, published):
         comparison = dict(previous=index[1], current=index[0], meter="visible_text",
                           tokenizer=ENC, changes=compare(card(snapshots[1]), card(snapshots[0])))
     save("reports/index.json", json.dumps(dict(targets=targets, snapshots=index, comparison=comparison),
-                                         indent=2) + "\n")
+                                         separators=(",", ":")) + "\n")
     return snapshots, targets, comparison
 
 

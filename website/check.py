@@ -21,6 +21,7 @@ from build import ADAMANT, ADAMANT_LIVE, BASE, BEACON, CHECKS_REV, CURRENT_REPOR
 from discovery import Sections, section_text
 from library import EFFECTS, TESTS
 from measurements import ENC, LANGS, STUDIES, archive
+from benchmark_replay import NAME as REPLAY_NAME, load as load_replay
 from studies import guest
 from reports import EVOLUTION, kib, public_snapshot
 
@@ -119,6 +120,13 @@ def check_library():
 def check_studies():
     folder = OUT/"benchmarks"
     assert json.loads((folder/"index.json").read_text()) == archive()
+    replay = load_replay(STUDIES)
+    assert replay["version"] == "2.3.2"
+    page = (folder/"index.html").read_text()
+    for value in ("BAIFAI 2.3.2 · release replay", "Historical five-language study", REPLAY_NAME, "56/56"):
+        assert value in page
+    assert all(lang in page for lang in LANGS)
+    assert 'December 21, 2026' in page and 'January 1, 2027' in page
     with ZipFile(folder/"replay.zip") as replay:
         assert replay.testzip() is None
         assert replay.read("LICENSE") == (STUDIES.parents[1]/"LICENSE").read_bytes()
