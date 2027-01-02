@@ -57,6 +57,7 @@ curl -fsSL "https://github.com/tommac/baifai/releases/latest/download/baifai-$(u
 On Apple silicon, `make start && make rebuild` builds `target/cli/baifai` from source.
 
 - Check `"success":true`. On failure inspect `diagnostics` for `code`, `message` and any `counterexample`. Use `--full` for `omitted` details.
+- If a binary reader reports `E_NODE_HASH_MISMATCH`, rebuild from the trusted source. Each member of a recursive group must list its own ID and the same ordered `scc_members` as its siblings. Never patch a stored ID or certificate to make the binary load.
 - If `build-total` lacks a proof, `baifai assemble FILE.bfc FILE.bf --json` and `run` give test evidence only. Label it *tested*.
 - Check each failed test’s `diagnostic` under `tests` even with empty `diagnostics`. `E_RESOURCE` indicates insufficient steps, call depth or memory.
 - Inspect `unread` parameters like `fee.$1`, `replaced` imports overridden locally and `uncalled` generics omitted from the module and unchecked.

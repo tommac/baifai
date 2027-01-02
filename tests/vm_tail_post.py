@@ -13,6 +13,8 @@ import tail_chain
 import tail_cost
 import tail_nested
 import tail_turn
+import result_vm
+import result_forward
 import tail_loaded
 import vm_invocation as old
 from guarantee_loaded import VERSION, digest, require, same
@@ -142,8 +144,9 @@ def check(fs, root):
     cost = tail_cost.check(fs, root, chain["kernel_sha256"])
     nested = tail_nested.check(fs, root, cost["kernel_sha256"])
     progress = tail_turn.check(fs, root, nested["kernel_sha256"])
+    call_emit = result_vm.check(fs, root, progress)
     return dict(kernel_sha256=original, axioms=dict(rows), chain=chain,
-                cost=cost, nested=nested, progress=progress,
+                cost=cost, nested=nested, progress=progress, call_emit=call_emit,
                 rejected=len(mutations) + len(changes) + len(substitutions))
 
 
@@ -151,6 +154,8 @@ def test(cli, compiler, source):
     paths = [cli, compiler, source, Path(__file__), PROOF, old.SPEC, Path(old.__file__),
              Path(tail_chain.__file__), tail_chain.TEMPLATE, tail_chain.CLOCK]
     paths.extend(tail_turn.inputs())
+    paths.extend(result_vm.inputs())
+    paths.extend(result_forward.inputs())
     paths.extend([Path(relay_execution.__file__),relay_execution.TEMPLATE])
     paths.extend([Path(tail_loaded.__file__),tail_loaded.TEMPLATE,tail_loaded.FIXTURE,tail_loaded.STRICT])
     pins = list(map(digest, paths))
@@ -169,6 +174,7 @@ def test(cli, compiler, source):
                 and built["source_sha256"] == SOURCE, "wrong rebuilt interpreter")
         program = command("inspect", image, "--source")
         checked = check({f["bind"]: f for f in program["declarations"] if f["k"] == "fn"}, root)
+        checked["call_emit_guest"] = result_forward.check(cli, compiler, image, root, checked["call_emit"])
         checked["loaded"] = tail_loaded.test(cli, compiler, image, root)
         checked["relay"] = relay_execution.check(cli, compiler, image, root)
         require(list(map(digest, paths)) == pins and digest(image) == IMAGE, "changed inputs")

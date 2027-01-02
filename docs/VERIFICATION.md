@@ -92,6 +92,127 @@ The proof boundary varies by equation.
 
 The [string scanner](../tests/self_proof_scanner.py) accepts a raw newline between quotation marks. The guest witness is the three bytes `22 0a 22`. Its equation describes that permissive behavior and retains the near-limit escape diagnostic. JSON grammar conformance remains open. Independently review the intended result before treating a matching equation as an operator requirement.
 
+### Compiler results after the guarded review
+
+The table above is the review of a specific image. Its 29 open rows concern
+the strength of the required results. The counts below concern explicit
+postconditions in three different development images. `make self-proof`
+rebuilds and checks them with the guest. `make self-proof-lean` also checks
+the semantic arguments. Neither command installs a compiler.
+
+| Image | Bytes without certificates | Strict functions | Embedded postconditions | Byte-identical self-build |
+|---|---:|---:|---:|---|
+| [Recursive group check](../tests/result_member.py) | 177,281 | 182/182 | 2 | Yes |
+| [Native results](../tests/result_contracts.py) | 180,903 | 182/182 | 28 | Yes |
+| Additional JSON append result | 180,945 | 182/182 | 29 | Open, memory limit |
+
+The pinned guest builds the raw image and a separate certified companion.
+Each strict check ties all 182 reports and stored certificates to the same
+function identities. The self-build compares raw images, including the
+postconditions. The 28-postcondition image used 132,272,626 ordinary steps
+and 8,215,141 contract steps. Its SHA-256 is
+`b927650df1a9d64d3a3b3f87133d1430785f19e9c291a45872d28142f8883a3a`.
+154 functions in that image still lack a native postcondition. The two
+inherited type traversal obligations cover delegation and budget refusal.
+
+The two postcondition sets share a base. The tests add result statements
+without editing an existing requirement, function body, dependency by name,
+input domain or test. They resolve call operands back to their declarations
+before comparing the inspected modules. A new node ID earns no result from
+the previous ID. The strict check verifies each declared result under guest
+verifier rules. It leaves verifier soundness and execution on a native backend
+as separate obligations.
+
+| New results in the self-building image | Count | What is checked |
+|---|---:|---|
+| [Constant tables](../tests/self_proof_constants.py) | 3 | Exact opcode, arity and initial type tables against the fixed wire oracle |
+| [Lookups](../compiler/successors/access-results.json) | 7 | Selected element or the required fallback on absence, including nested options |
+| [Arena and state](../compiler/successors/arena-results.json) | 9 | Initial values, replacement of just the arena, exact append index and arena, six typed constructors using that append |
+| [Scalar operations](../compiler/successors/scalar-results.json) | 3 | ASCII hex digits and wrapping changes to one of the two depth fields |
+| [Encoding](../compiler/successors/encoding-results.json) | 4 | UTF-8 framing, byte framing, two low bytes in little-endian order and the specified masked shifts |
+
+The [independent review](../verification/native-result-review.md) records the scope and assumptions for each statement.
+The check builds a wrong copy of each newly contracted function alongside
+the correct dependencies. The two negative builds must produce 26 and 27
+postcondition counterexamples respectively, with no proof overruled.
+Compositions depend on the specified helpers. Lean checks the byte encoder
+bodies of both images, including the unsigned length modulo 2^32 and
+the masked shifts over all word counts. The latter implements ordinary
+rotation only for the intended counts. No cryptographic claim follows.
+
+`json.push_node` adds an exact append to the retained JSON cells and returns
+the previous length. Its proof passes, but self-compilation of the 29-result
+image hit the 8,192 MiB limit. To require that additional byte comparison,
+run `BAIFAI_TEST_APPEND_REBUILD=1 make self-proof`. A refusal fails this
+opt-in run. The normal run gives that image no self-build credit. The
+[resource proposal](../evolution/ledger/2027-01-01-append-retention.md)
+records the cost and the conditions for safe reclamation.
+
+#### Properties checked beyond individual equations
+
+- The raw guarded `selfhost.roundtrip_bf` accepted a function absent from its
+  own recursive group. The public driver already refused this input. The
+  [successor](../compiler/successors/member-checked.bf2.json) checks membership
+  as it resolves siblings. All three raw binary exports now reject this case
+  with `E_NODE_HASH_MISMATCH`. They accept a standalone function and a
+  mutually recursive pair. The [proof](../tests/result_member.lean) checks
+  both directions of the identity rule and shows that successful decoding,
+  checking, round-tripping and running tests pass through it. It assumes
+  complete key enumeration, representable lengths and the stated reader
+  and identity operations. It leaves maximality of recursive groups and
+  complete binary-format validation open. The first image rechecks the five
+  changed equations and retains 177 identical nodes. The two larger images
+  replay the identity argument using their own compiled calls.
+- [Reachability](../tests/result_reach.lean) characterizes exactly when
+  `check.can_reach_dag` finds a path under the given exclusion mask, including
+  cycles and duplicate edges, with signed-representable block and target
+  lengths. Constructing the mask and deriving dominance remain separate.
+- [Signed decimal parsing](../tests/result_decimal.lean) checks the maximal
+  signed prefix, cursor, asymmetric bounds and overflow. The raw scanner
+  accepts `02` as 2. The CLI labels that token invalid. Its routing theorem
+  assumes an entire digit token with optional minus and a nonnumeric
+  delimiter or end of input. Four loops use manual, pinned projections.
+  A valid prefix alone says nothing about whole-document validity.
+- [Value comparison](../tests/result_compare.lean) establishes ordering and
+  equality of unfolded values on arenas with descending child handles.
+  It covers allocation with live operands and the lookup, update and
+  deletion laws for live keys under representable lengths. Map entries
+  compare in stored order. Validity of all callers, canonical map order
+  and uniqueness of keys remain open.
+- The [mutual call proof](../tests/result_pair.lean) covers both functions
+  of the pinned pair over all signed words, including their results and
+  exactly `max(n, 0) + 1` logical invocations. Native admission still
+  refuses this pair with `E_TOTAL_UNPROVEN`. These invocations do not
+  measure VM ticks.
+
+All projections rely on faithful inspection, translation to the specified
+operations and Lean's kernel. The [interpreter checks](../verification/loaded/VM.md)
+track execution, permissions and clocks independently.
+
+### Independent compiler translation replay
+
+Run `BAIFAI_PROVER=../BAIFAIProver python3 -B tests/result_translation.py`
+after the guest rebuild. The [replay](../tests/result_translation.py) checks
+the locked prover tree and rebuilds it offline. It compares each pass,
+checks the regions in Lean and audits the recorded guest execution. A cached
+recording must pass the audit again. Each receipt is bound to its source,
+wire, compiler, image, program ID, witness, labels, row count, byte count
+and region counts. Removing or changing each required receipt field is a
+negative control.
+
+| Source compiled by the pinned guest | Region proofs | Execution records |
+|---|---:|---:|
+| Recursive group check | 196 | 148,020,279 |
+| Native results | 222 | 151,320,573 |
+| Additional JSON append result | 223 | 151,357,949 |
+
+The compiler in these traces is the v3 guest with SHA-256
+`e1ecab6985814e6b205fd3bec2028c1e03b266cdecf5625962798b85ef128beb`.
+The translation theorem concerns the specified program under the shared
+primitive operations. These three traces do not establish that the
+resulting binaries compile arbitrary sources correctly, or that their
+own self-builds have been formally replayed.
+
 ### Next proof obligations
 
 1. Require a separately anchored lineage transition before replacing the v3 guest. Keep both the v3 failure and the corrected successor under test.

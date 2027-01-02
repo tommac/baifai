@@ -168,6 +168,48 @@ uses a separate index for the unwind and signed distances for batch and
 operand loops. It makes no claim that every individual VM operation spends
 a tick or that failure states have the same accounting as successful ones.
 
+### A nested result consumed by an effect
+
+`make proof-pilots` runs the [call and emit proof](../../tests/result_vm.lean)
+on top of the checked interpreter projection. It supplies the fields of an
+ordinary call writing register zero followed by an emit reading that
+register and writing register one. Registers start empty and both clocks
+start in bounds. For a successful batch, the child invocation has the
+same answer for every solution of the closed runner equations. The
+[inspected register operations](../../tests/result_vm.py) make that returned
+handle the actual operand of the emit.
+
+The final output is the child's output followed by the displayed value and
+a newline. The two local charges leave the child's mock and overlay changes
+intact. Combined ordinary and contract ticks increase by the child's own
+increase plus exactly two. The steps are checked on both billing paths.
+No successful reply exists with emission disabled or with less than two
+combined ticks left. This is a necessary condition. Two ticks need not
+suffice for the child.
+
+Four changed register reads and writes must fail the projected equations.
+The theorem assumes the supplied instruction fields, the existing primitive
+semantics including display, and a faithful projection. It does not show
+that every loaded artifact reaches this batch, or describe partial output
+on failure.
+
+The [strict forwarding guest](../../tests/result_forward.bfc) now supplies a
+concrete instance. The [layout proof](../../tests/result_forward.lean) reads
+the CALL and EMIT fields at offsets 246 and 284 in its pinned 547 bytes.
+It checks the argument, initial register state and RET operand. Three byte
+changes invalidate the required pattern. On a successful projected batch,
+the operand returned by the caller selects the same handle that was emitted.
+
+[Seven direct observations](../../tests/result_forward.py) exercise the
+guest through the rebuilt interpreter. At depth two with four steps,
+`27` and both signed extremes are emitted and returned, using four ordinary
+and four contract ticks. Denied output and a two-step budget fail at EMIT.
+Three steps fail at RET and depth one fails at CALL. The pure `echo`
+helper has a native proof. Strict admission of the effectful `send` function
+provides no separate native verdict for that function. These observations
+leave general byte decoding, callee resolution, display and failed effects
+outside the theorem.
+
 ### Compare real observations
 
 The [strict program](../../tests/tail_loaded.bfc) forwards a signed payload
