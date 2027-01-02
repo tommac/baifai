@@ -147,7 +147,7 @@ fn add(I I)->I:(+ $0 $1)
 ;; twice is used by nothing here; tested by t1
 ```
 
-`WHAT` is a name (`twice`, `@twice`, a type, a test), the name of a linked module (`m.bf`), a line (`:120`), a passage (`:120-160`) or any other text. A text shows the declarations that say it, or only a list of its lines if there are many; `/TEXT` always gives the list. Several files and several `WHAT` in one call share what they use. Without `WHAT` the answer is a list of all names with their lines. Of a declaration above 12,000 bytes only the outer lines are shown, and its passages are cut nowhere.
+`WHAT` is a name (`twice`, `@twice`, a type, a test), the name of a linked module (`m.bf`), a line (`:120`), a passage (`:120-160`) or any other text. A text shows the declarations that say it, or only a list of its lines if there are many; `/TEXT` always gives the list. One call groups repeated paths and selectors by first occurrence. Each file uses a single source snapshot. Related declarations share dependencies and a group header. Keep that header when returning edits. Read again after a write. Without `WHAT` the answer is a list of all names with their lines. Of a declaration above 12,000 bytes only the outer lines are shown, and its passages are cut nowhere.
 
 Lines that start with `;; ` come from the command and aren't in the file. Under `;; part NAMES HEX` and `;; put NAMES HEX` these declarations are complete. The eight digits stand for their text.
 
@@ -192,14 +192,14 @@ Send one JSON object per line on stdin. Each response echoes `id` with `ok` and 
 |---|---|
 | `schema` | |
 | `inspect` `source` `holes` `graph` `verify` | `workspace` |
-| `load` | `path`, `workspace` |
+| `load` | `path`, `require_artifact`, `workspace` |
 | `assemble` | `module`, `workspace` |
 | `save` | `path`, `replace`, `workspace` |
 | `fork` | `from`, `to`, `replace` |
 | `query` | `target`, `workspace` |
 | `patch` | `transaction`, `workspace` |
-| `run` | `allow_io`, `allow_partial`, `max_depth`, `max_steps`, `trace`, `workspace` |
-| `call_export` | `alias` of a pure function, `args` with an `i64`, `bool`, `str` or `bytes` for each parameter, such as `[{"i64": 1}, {"str": "a"}]`, `workspace` |
+| `run` | `allow_io`, `allow_partial`, `max_depth`, `max_steps`, `require_artifact`, `trace`, `workspace` |
+| `call_export` | `alias` of a pure function, `args` with an `i64`, `bool`, `str` or `bytes` for each parameter, such as `[{"i64": 1}, {"str": "a"}]`, `require_artifact`, `workspace` |
 | `eval_candidates` | `candidates`, `allow_partial`, `verify`, `require_proven`, `workspace` |
 | `evolve_report` | `strain_id`, `submitter_id`, `assessment`, `workspace` |
 
@@ -213,6 +213,12 @@ Every method also takes `full`. Leave out what you don't need: `null` is refused
 ```
 
 `save` overwrites a file only if it still holds what this workspace last loaded or saved under that `path`, or what it is about to write. Otherwise the answer is `E_STALE`: load the file and patch again. `fork` to a workspace that holds another program is refused with `E_WORKSPACE`. `"replace": true` does either of them anyway. `load` and `assemble` do replace what is in a workspace, also edits that were not saved.
+
+### Repeated execution
+
+For one immutable artifact and one authority context, start one guest process, send `load` with `require_artifact` set to the trusted lowercase SHA-256 of the exact module bytes and wait for the matching successful reply. Check the workspace and program ID. Issue `run` requests on that snapshot with a distinct ID per request. Check both `ok` and `result.success`, and use `full` for complete evidence. Each run checks the module again with fresh VM state, limits and permissions. A loaded total claim grants no proof. The daemon never follows later changes to a file on disk. Start over if the input or authority changes.
+
+The optional `require_artifact` also pins individual `run` and `call_export` requests against the current in-memory bytes. A mismatch gives `E_STALE` before execution. When a parsed `load`, `assemble` or `fork` fails to replace a workspace, its previous contents remain available for inspection and saving. The guest refuses `run`, `call_export`, `verify`, `eval_candidates` and forking from that workspace with `E_STALE` until a successful replacement. Other workspaces remain independent. Never queue work across a replacement. Discard the session on a missing, truncated, mismatched or failed load response, including parse errors, resource exhaustion and internal faults where no state change can be assumed.
 
 ### Candidate evaluation
 

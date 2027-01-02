@@ -16,7 +16,7 @@ import tempfile
 from guarantees import digest, require, scope
 import guest_division_results as guest
 from self_proof import LOOKUPS, RULE, RULE_ID, control, lookup_args, same
-from vm_arithmetic import SOURCE, VM, VM_232, reviewed
+from vm_arithmetic import SOURCE, VM, VM_232, inject_faults, reviewed
 import vm_collections_lean
 
 PROBES = "1f9a91c988a34b5aadea05fe70669cc72eb26ac68e6db68bc04c2e561e424dfb"
@@ -87,11 +87,8 @@ def interpreter(command, root, image, mutated):
     src.write_bytes(SOURCE.read_bytes())
     vm = reviewed(digest(src))
     if mutated:
-        for name, old, new in (("arena_init_u8_loop", "@inline_i64_h %100", "@inline_i64_h 0"),
-                               ("vm_mk_sum", "tup 6 $1 $3", "tup 6 0 $3")):
-            part = command("part", src, name, text=True).split("\n;;", 1)[0] + "\n"
-            require(part.startswith(";; part ") and part.count(old) == 1, name)
-            command("put", src, data=part.replace(old, new), text=True)
+        inject_faults(command, src, ("arena_init_u8_loop", "@inline_i64_h %100", "@inline_i64_h 0"),
+                      ("vm_mk_sum", "tup 6 $1 $3", "tup 6 0 $3"))
     info = command("self-build", src, out, "--compiler", image, "--cross-check")
     require(info["success"] is info["cross_checked"] is True and info["partial"] is False
             and info["source_sha256"] == digest(src) and info["compiler_sha256"] == guest.IMAGE
@@ -180,7 +177,8 @@ def replay(command, vm, pid, probes, mutated):
 
 def test(cli, image):
     paths = [cli, image, SOURCE, RULE, Path(__file__), Path(vm_collections_lean.__file__),
-             Path(vm_collections_lean.lookup.__file__), Path(__file__).with_name("self_proof.py")]
+             Path(vm_collections_lean.lookup.__file__), Path(__file__).with_name("self_proof.py"),
+             Path(__file__).with_name("vm_arithmetic.py")]
     before = [digest(p) for p in paths]
     vm = reviewed(before[2])
     require(before[1] == guest.IMAGE, "compiler bytes")

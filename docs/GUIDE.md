@@ -64,7 +64,7 @@ On Apple silicon, `make start && make rebuild` builds `target/cli/baifai` from s
 - `build-total` grants no permissions. Mock effects in `not_run` tests or use `run --allow-io` for print-only tests.
 - `run` defaults to 100,000 steps and depth 1,000 per test (`--max-steps N`, `--max-depth N`). `build-total` fixes these at 10,000,000 and 1,000.
 - `baifai faults FILE.bf --json` plants faults one by one and lists those that your tests miss.
-- `baifai part FILE.bfc NAME` shows a function, its dependencies and callers. `baifai put FILE.bfc` takes it back from stdin.
+- `baifai part FILE.bfc NAME ...` groups reads, shares dependencies and skips repeats. Return the group header and edits to `baifai put FILE.bfc` on stdin.
 - `baifai guide FILE.bfc [NAME ...]` selects guidance for a file or functions. `baifai guide WORD` looks up an operator. `baifai guide short` gives a runnable `.b` example offline.
 
 ## Declarations: functions, types and tests
@@ -826,6 +826,8 @@ test summed:(assert (== (@sum_to 4) 10))
 ```
 
 **Holes.** `(hole 0 I $0)` stands for a missing expression of type `I`, with hints. `baifai assemble --allow-partial` accepts it and `baifai holes` describes what is missing. `build-total` refuses it.
+
+For repeated execution in `baifai serve`, wait for a successful `load` of the expected program before issuing `run`. Check every ID, `ok` and run's `result.success`. Optional `require_artifact` pins `load`, `run` or `call_export` to the lowercase SHA-256 of the exact module bytes. A mismatch or execution after a failed replacement gives `E_STALE`. Save any unsaved work and load again. Use a fresh session if inputs or authority change.
 
 [The agent protocol](https://baifai.dev/docs/protocol/) covers JSON source, patches and the server. Less common operators: `(copy x)`, `(proj 0 t)` for `(.0 t)`, `(ctor Name x)`, `(call @f x)`, `(@self x)` for a call to the function itself, and `fold_adt` for `cata`. Long names such as `add`, `eq`, `not`, `ushr` and `list_of` mean the same as `+`, `==`, `!`, `>>>` and `list`.
 
