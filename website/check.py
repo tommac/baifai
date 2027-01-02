@@ -17,7 +17,7 @@ from urllib.parse import urlsplit
 from urllib.robotparser import RobotFileParser
 from zipfile import ZipFile
 
-from build import ADAMANT, ADAMANT_LIVE, BASE, BEACON, CHECKS_REV, CURRENT_REPORT, EMAIL, OS_REV, OUT, ROOT, SAMPLES, build, published
+from build import ADAMANT, ADAMANT_LIVE, BASE, BEACON, CHECKS_REV, CURRENT_REPORT, EMAIL, OS_REV, OUT, RELEASE, ROOT, SAMPLES, build, published
 from discovery import Sections, section_text
 from library import EFFECTS, TESTS
 from measurements import ENC, LANGS, STUDIES, archive
@@ -424,22 +424,32 @@ def check_icons():
 def check_published_setup():
     """Keep the release installer independent from the public practice kit."""
     start = (OUT/"start/index.html").read_text()
-    release_sums = "12d5294c2c31f3bda3d47f37040959275dacefe07ba43047a9ef6c614a00ba4d"
+    release_sums = "37e43427b4f16fbda5704444a8d247ba518211e095eb376ea199226b7890022a"
     assert re.fullmatch(r"[a-f0-9]{64}", release_sums), "Missing published SHA256SUMS digest"
-    for item in ("releases/download/v2.3.3", "Apple silicon", "x86-64 Linux",
+    assert RELEASE == "v2.4.0", "Installer must follow the published release tag"
+    assert (OUT/"docs/guide.txt").read_text() == published("docs/GUIDE.md", RELEASE)
+    for item in ("releases/download/v2.4.0", "Apple silicon", "x86-64 Linux",
                  release_sums + "  sums"):
         assert item in start, item
     assert "releases/download/v2.2.0" not in start
     assert "releases/download/v2.3.0" not in start
     assert "releases/download/v2.3.1" not in start
     assert "releases/download/v2.3.2" not in start
+    assert "releases/download/v2.3.3" not in start
+    assert re.findall(r"releases/download/(v[0-9.]+)", start) == [RELEASE]
+    protocol = (OUT/"docs/protocol/index.html").read_text()
+    for item in ("require_artifact", "E_STALE", "result.success", "program_id", "baifai part",
+                 "Never queue work across a replacement", "Start over on a failed load",
+                 "v2.4.0/docs/AGENT_PROTOCOL.md#repeated-execution"):
+        assert item in protocol, item
     evidence = (OUT/"docs/verification/index.html").read_text()
     assert "162 of 181" in evidence and "29 stronger requirements still open" in evidence
-    assert "v2.3.3/verification/guarded-result-review.md" in evidence
+    assert "v2.4.0/verification/guarded-result-review.md" in evidence
+    assert "182 external result equations" in evidence and "two built-in postconditions" in evidence
     assert "Recheck 2.3.0 results" in start and "E_POLICY_MISMATCH" in start
-    assert "2.3.3 download" in (OUT/"docs/short.txt").read_text()
-    assert "2.3.3 download" in (OUT/"llms.txt").read_text()
-    assert "2.3.3 compiler module" in (OUT/"agents/index.html").read_text()
+    assert "2.4.0 download" in (OUT/"docs/short.txt").read_text()
+    assert "2.4.0 download" in (OUT/"llms.txt").read_text()
+    assert "2.4.0 compiler module" in (OUT/"agents/index.html").read_text()
     assert "Its checker rejects 2.3.0" in (OUT/"challenge/index.html").read_text()
     assert "baifai check shop.b --json" in (OUT/"docs/short.txt").read_text()
     assert "2.2.0 checkout" not in (OUT/"llms.txt").read_text()
@@ -630,6 +640,7 @@ def check():
         with tempfile.TemporaryDirectory() as tmp:
             def cli(*args):
                 return subprocess.check_output([exe, *args], cwd=tmp)
+            assert cli("--version").decode().strip() == "baifai " + RELEASE[1:]
             assert cli("schema", "--compact") == (OUT/"docs/discovery.json").read_bytes()
             assert cli("schema") == (OUT/"docs/language.json").read_bytes()
             for name,(_,output,_) in SAMPLES.items():

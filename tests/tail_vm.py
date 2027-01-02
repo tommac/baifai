@@ -6,6 +6,7 @@ from pathlib import Path
 import subprocess
 import sys
 import tempfile
+import threading
 
 
 def require(condition, detail):
@@ -27,7 +28,7 @@ def compile_fixture(name, root):
     image = root / f"{name}.bf"
     built = invoke("assemble", Path(__file__).with_name(name + ".bfc"), image)
     require(built["success"] and built["guest"]["cross_checked"], built)
-    return image
+    return image, built["guest"]
 
 
 def run(image, *opts, **kwargs):
@@ -36,7 +37,7 @@ def run(image, *opts, **kwargs):
 
 
 def check_deep(root):
-    image = compile_fixture("tail_deep", root)
+    image, _ = compile_fixture("tail_deep", root)
     tests = run(image, "--max-steps", 4_000_020, "--max-depth", 500_004, memory=32)
     # Independent counts include the call, its forwarding jumps, copies and return.
     require({name: (t["status"], t["steps"], t["contract_steps"]) for name, t in tests.items()} == {
@@ -92,8 +93,77 @@ test result:(assert (== (@carry 50 -9223372036854775808) -9223372036854775808))
     require(row["diagnostic"]["code"] == "E_POSTCONDITION", row)
 
 
+def boundaries(image, guest, names):
+    """One immutable, acknowledged artifact. Each execution has a fresh budget."""
+    pin = guest["sha256"]
+    require(hashlib.sha256(image.read_bytes()).hexdigest() == pin, guest)
+    with subprocess.Popen([sys.argv[1], "serve"], stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                          text=True) as proc:
+        timer = threading.Timer(90, proc.kill)
+        timer.start()
+        try:
+            def request(i, method, **params):
+                print(json.dumps(dict(id=i, method=method, params=dict(full=True, **params))),
+                      file=proc.stdin, flush=True)
+                reply = json.loads(proc.stdout.readline())
+                require(reply["id"] == i and reply["ok"] is True and not reply.get("omitted"), reply)
+                result = reply["result"]
+                require(not result.get("omitted"), reply)
+                return result
+
+            loaded = request(0, "load", path=str(image), require_artifact=pin)
+            require(loaded["program_id"] == guest["program_id"] and loaded["workspace"] == "main"
+                    and loaded["total_proven"] is False and loaded["holes"] == [], loaded)
+            small = []
+            for n in range(1, 58):
+                result = request(n, "run", max_steps=n)
+                rows = result["tests"]
+                require(result["success"] is False and len(rows) == len(names)
+                        and {t["name"] for t in rows} == names, result)
+                small.append(next(t for t in rows if t["name"] == "small"))
+            proc.stdin.close()
+            require(proc.stdout.read() == "" and proc.wait() == 0, "unexpected end of serve")
+        finally:
+            timer.cancel()
+            if proc.poll() is None:
+                proc.kill()
+    require(hashlib.sha256(image.read_bytes()).hexdigest() == pin, "changed VM fixture")
+    return small
+
+
+def stale_controls(image, guest):
+    """Intentionally continue after refused loads to detect stale execution."""
+    pin = guest["sha256"]
+    wrong = "0" * 64
+    bad = image.with_suffix(".corrupt")
+    bad.write_bytes(b"invalid")
+    load = dict(path=str(image), require_artifact=pin)
+    requests = [("load", load), ("fork", {"to": "safe"}), ("run", {"require_artifact": wrong}),
+                ("call_export", {"require_artifact": wrong}), ("load", dict(load, require_artifact=wrong)),
+                ("run", {}), ("inspect", {}), ("run", {"workspace": "safe", "require_artifact": pin}),
+                ("load", load), ("run", {}), ("load", {"path": str(bad)}), ("verify", {}),
+                ("fork", {"to": "stale"}), ("call_export", {}), ("eval_candidates", {})]
+    data = "".join(json.dumps(dict(id=i, method=m, params=dict(full=True, **p))) + "\n"
+                   for i, (m, p) in enumerate(requests))
+    result = subprocess.run([sys.argv[1], "serve"], input=data, text=True, capture_output=True,
+                            timeout=90, check=True)
+    rows = [json.loads(line) for line in result.stdout.splitlines()]
+    require(not result.stderr and [r["id"] for r in rows] == list(range(len(requests))), result.stderr)
+    for i, r in enumerate(rows):
+        if i in (0, 1, 6, 7, 8, 9):
+            require(r["ok"] is True and not r.get("omitted"), r)
+        elif i == 10:
+            require(r["ok"] is False and r["error"]["diagnostics"] and "result" not in r, r)
+        else:
+            require(r["ok"] is False and r["error"]["code"] == "E_STALE" and "result" not in r, r)
+    require(rows[6]["result"]["program_id"] == guest["program_id"], "lost original workspace")
+    require(rows[7]["result"] == rows[9]["result"] and rows[9]["result"]["success"] is False,
+            "reloaded and independent workspaces differ")
+
+
 def check_controls(root):
-    image = compile_fixture("tail_vm", root)
+    image, guest = compile_fixture("tail_vm", root)
+    stale_controls(image, guest)
     tests = run(image, "--allow-io", fail=True)
     expected = {
         "decrease": ("E_DEC_NOT_DECREASING", "zag", 4, 2),
@@ -127,9 +197,8 @@ def check_controls(root):
     events = [e for e in trace["events"] if e["event"] in ("call", "return")]
     require([e["depth"] for e in events] == [*range(1, 9), *range(8, 0, -1)], events)
     require(all(e.get("value") == 12 for e in events[8:]), events)
-    for n in range(1, 58):
+    for n, small in enumerate(boundaries(image, guest, tests.keys()), 1):
         opts = ["--max-steps", n]
-        small = run(image, *opts, fail=True)["small"]
         recorded = invoke("trace", image, "small", *opts, fail=n < 57)
         recorded.pop("trace")
         require(recorded == small, (n, recorded, small))

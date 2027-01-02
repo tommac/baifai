@@ -197,6 +197,23 @@ def projection_controls(module, vm=VM):
             row[arg] = saved
 
 
+def inject_faults(command, src, *edits):
+    """Apply independent VM faults against one checked part snapshot."""
+    names = [name for name, _, _ in edits]
+    require(names and len(set(names)) == len(names), ("duplicate or empty fault set", names))
+    part, uses, _ = command("part", src, *names, text=True).partition("\n;; uses\n")
+    header, *bodies = part.split("\nfn ")
+    request, _, tag = header.rpartition(" ")
+    require(uses and "\n;;" not in part and request == ";; part " + " ".join(names)
+            and len(tag) == 8 and all(c in "0123456789abcdef" for c in tag)
+            and len(bodies) == len(names), ("incomplete VM snapshot", names))
+    changed = [header]
+    for body, (name, old, new) in zip(bodies, edits):
+        require(body.startswith(name + "(") and body.count(old) == 1, name)
+        changed.append(body.replace(old, new))
+    command("put", src, data="\nfn ".join(changed) + "\n", text=True)
+
+
 def compile_vm(command, root, image, mutated):
     src, out = root / "vm_host.bfc", root / ("bad.bf" if mutated else "vm.bf")
     src.write_bytes(SOURCE.read_bytes())
@@ -204,11 +221,8 @@ def compile_vm(command, root, image, mutated):
     if mutated:
         # One fast quotient and one slow remainder fault. Check them in
         # isolation in Lean, then exercise both in a single real interpreter.
-        for name, old, new in (("vm_try_fast_inst", "(/ a b)", "(% a b)"),
-                               ("checked_mod_i64", "(% $0 $1)", "(/ $0 $1)")):
-            part = command("part", src, name, text=True).split("\n;;", 1)[0] + "\n"
-            require(part.startswith(";; part ") and part.count(old) == 1, name)
-            command("put", src, data=part.replace(old, new), text=True)
+        inject_faults(command, src, ("vm_try_fast_inst", "(/ a b)", "(% a b)"),
+                      ("checked_mod_i64", "(% $0 $1)", "(/ $0 $1)"))
 
     info = command("self-build", src, out, "--compiler", image, "--cross-check")
     require(info["success"] is True and info["cross_checked"] is True and info["partial"] is False

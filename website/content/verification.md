@@ -54,7 +54,7 @@ The [December 21, 2026 records](@CHECKS@/verification/results.json) cover 152,25
 
 Proofs assume shared primitive semantics and trust extraction, the VM and host parsing. General pass correctness and full VM semantics remain open.
 
-In 2.3.3, strict safety and termination checks cover 162 of 181 functions in the pinned download and all 182 in the guarded candidate. The candidate has 182 external result equations and two built-in postconditions. [AI review](https://github.com/tommac/baifai/blob/v2.3.3/verification/guarded-result-review.md) found 29 stronger requirements still open.
+In 2.4.0, strict safety and termination checks cover 162 of 181 functions in the pinned download and all 182 in the guarded candidate. The candidate has 182 external result equations and two built-in postconditions. [AI review](https://github.com/tommac/baifai/blob/v2.4.0/verification/guarded-result-review.md) found 29 stronger requirements still open.
 
 ## Native ARM64 checks
 

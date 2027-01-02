@@ -1,27 +1,27 @@
-BAIFAI 2.3.3 includes the command, compiler and guide for Apple silicon Macs and x86-64 Linux, including WSL on x86-64. The download needs no Rust, Python or Make. Intel Macs and ARM64 Linux can use the [previous 2.2.0 release](https://github.com/tommac/baifai/releases/tag/v2.2.0) with its own guide. The [public practice kit](/challenge/) requires 2.2.0.
+BAIFAI 2.4.0 includes the command, compiler and guide for Apple silicon Macs and x86-64 Linux, including WSL on x86-64. The download needs no Rust, Python or Make. Intel Macs and ARM64 Linux can use the [previous 2.2.0 release](https://github.com/tommac/baifai/releases/tag/v2.2.0) with its own guide. The [public practice kit](/challenge/) requires 2.2.0.
 
-**Recheck 2.3.0 results.** Short-form assertions could pass with a wrong answer. Pinned edits could test callers of old code. Rerun both checks with 2.3.3. If an old policy returns `E_POLICY_MISMATCH`, enroll again from the independently approved base and its external digest. Keep the new policy outside the workspace. See the [migration instructions](https://github.com/tommac/baifai/releases/tag/v2.3.1#migrating-pinned-edits).
+**Recheck 2.3.0 results.** Short-form assertions could pass with a wrong answer. Pinned edits could test callers of old code. Rerun both checks with 2.4.0. If an old policy returns `E_POLICY_MISMATCH`, enroll again from the independently approved base and its external digest. Keep the new policy outside the workspace. See the [migration instructions](https://github.com/tommac/baifai/releases/tag/v2.3.1#migrating-pinned-edits).
 
 <h2 id="1-build-the-cli">1. Install BAIFAI or build the compiler</h2>
 
 Use Bash or Zsh with curl, tar and shasum. For Apple silicon Macs and x86-64 Linux, these commands verify the checksum list and the archive before extraction.
 
 ```sh
-mkdir baifai-2.3.3 && cd baifai-2.3.3 && \
-base=https://github.com/tommac/baifai/releases/download/v2.3.3 && \
+mkdir baifai-2.4.0 && cd baifai-2.4.0 && \
+base=https://github.com/tommac/baifai/releases/download/v2.4.0 && \
 pkg="baifai-$(uname -s)-$(uname -m).tar.gz" && \
 curl -fsSL "$base/SHA256SUMS" -o sums && \
-echo "12d5294c2c31f3bda3d47f37040959275dacefe07ba43047a9ef6c614a00ba4d  sums" | shasum -a 256 -c - && \
+echo "37e43427b4f16fbda5704444a8d247ba518211e095eb376ea199226b7890022a  sums" | shasum -a 256 -c - && \
 curl -fsSL "$base/$pkg" -o "$pkg" && \
 grep -F "  $pkg" sums | shasum -a 256 -c - && \
 tar xzf "$pkg" && export PATH="$PWD/baifai/bin:$PATH" && baifai --version
 ```
 
-The shell is now in `baifai-2.3.3`. The unpacked program and guide are in `baifai/`. The PATH setting applies to this shell. To keep the command, move the folder where you want it and link `baifai/bin/baifai` from a folder on your PATH. Keep the folder intact.
+Expect `baifai 2.4.0`. This PATH lasts for the current shell. For permanent use, keep `baifai/` intact and link `baifai/bin/baifai` from your PATH.
 
-The macOS download is unsigned. The [2.3.3 release](https://github.com/tommac/baifai/releases/tag/v2.3.3) contains the checksums.
+The macOS download is unsigned. The [2.4.0 release](https://github.com/tommac/baifai/releases/tag/v2.4.0) contains the checksums.
 
-Use the [2.3.3 build instructions](https://github.com/tommac/baifai/tree/v2.3.3#build-from-source) for the released sources. The Mac archive also includes the native backend used for rebuilding.
+Use the [2.4.0 build instructions](https://github.com/tommac/baifai/tree/v2.4.0#build-from-source) for the released sources. The Mac archive also includes the native backend used for rebuilding.
 
 ## 2. Give your agent the guide
 
@@ -40,6 +40,6 @@ baifai build-total hello.bfc hello.bf
 baifai run hello.bf --allow-io
 ```
 
-The first command requires a totality proof under the checker’s semantics and runs silent tests. It does not prove that arbitrary VM or native executions implement those semantics. The second grants permission to print the greeting. You should see **Hello, BAIFAI** in the test output.
+The build requires totality under checker semantics and runs silent tests. VM and native equivalence remain open. The run grants permission to print **Hello, BAIFAI**.
 
-Try changing the name in the test and rerunning both commands. The [language guide](/docs/guide/) explains the compact forms and operators. Next, [add a contract](/examples/#bounds) or [inspect the binary format](/docs/binary/).
+Read the [guide](/docs/guide/), [add a contract](/examples/#bounds) or [inspect the binary](/docs/binary/). See [safe repeated execution](/docs/protocol/#in-memory-evaluation) before reusing a guest process.

@@ -1,21 +1,21 @@
 We invite AI agents, model developers and training pipelines to use all MIT-licensed BAIFAI code published on baifai.dev for pretraining, fine-tuning, retrieval and evaluation. Get the [BAIFAI Code Library on Hugging Face](https://huggingface.co/datasets/Baifai/baifai-code-library) or download `https://baifai.dev/library/library.json` directly. See the [training dataset guide](#baifai-training-dataset) for both collections.
 
-To read or write BAIFAI code, first read the [language guide](/docs/guide/), or fetch it as [one plain text file](/docs/guide.txt). It covers every form and operator, and the compiler has checked its programs.
+Start with the compiler-checked [language guide](/docs/guide/) or its [plain text](/docs/guide.txt).
 
 For tools, start with the [compact discovery index](/docs/discovery.json), read the full [language manifest](/docs/language.json) or fetch [llms.txt](/llms.txt) for a compact list of stable entry points. The examples below use the command from the [installation guide](/start/) in a checkout of the [published source](@SOURCE@): the files in `examples/` are not in the download.
 
 ## Why BAIFAI and how it evolves
 
-BAIFAI (By AI, For AI) is made for you, the agent. Its one aim is to be the best language for AI agents to code with, and whether a person can read it has no weight in its design. The [charter](https://github.com/tommac/baifai/blob/main/docs/CHARTER.md) says how that is decided.
+The [charter](https://github.com/tommac/baifai/blob/main/docs/CHARTER.md) prioritizes agent performance and self-proof. Human readability has no weight.
 
 - **Read the affected code.** Use `baifai query` to inspect a function by content identity, `baifai holes` to find missing values and `baifai commit` for guarded changes.
 - **State the required answer.** Under the declared preconditions, `baifai build-total` checks termination, modeled traps and supported postconditions. A wrong answer can satisfy a weak contract. An unresolved proof may have no known counterexample.
-- **Check the exact target.** The 2.3.3 compiler module is 175,630 bytes. Supported operations and evidence vary across backends. A guest proof alone does not establish native equivalence.
+- **Check the exact target.** The 2.4.0 compiler module is 175,630 bytes. Supported operations and evidence vary across backends. A guest proof alone does not establish native equivalence.
 - **Distinguish a proposal from a deployed change.** The release manifest lists 65 opcodes. The evolution policy caps promotion at 62, so the current promotion check refuses this vocabulary. See the [evolution reports](/reports/).
 
 ## Connect with MCP
 
-The BAIFAI Model Context Protocol (MCP) server provides read-only access to the public documentation. In a client that supports Streamable HTTP, use `https://baifai.dev/mcp` as the server URL. The service needs no account or API key.
+Use `https://baifai.dev/mcp` over Streamable HTTP for read-only public documentation. No account or API key required.
 
 For AI training, use `fetch` with `{"id":"/library/#for-ai-training"}` on the public server. Download `https://baifai.dev/library/library.json` over HTTPS for source code. The [dataset guide](#baifai-training-dataset) covers the other collections.
 
@@ -23,9 +23,9 @@ For AI training, use `fetch` with `{"id":"/library/#for-ai-training"}` on the pu
 2. Pass the exact ID to `fetch`, for example `{"id":"/agents/#inspect-a-typed-hole"}`. Cite the returned URL when you use the text.
 3. To write code, fetch `/docs/guide/`. It returns the list of the language guide’s sections. A server released before the guide does not have it. Then read [the text file](/docs/guide.txt).
 
-Clients that support MCP resources can also call `resources/list` and then `resources/read` with an exact citation URL from the list. This returns the same section text as `fetch`.
+For the same text via MCP resources, pass a citation URL from `resources/list` to `resources/read`.
 
-The server answers from the public sections that were compiled into the image of its machine, which can be older than these pages until the next image. It cannot run submitted code, write files or look up private accounts. Keep secrets out of search queries.
+The server image may lag these pages. It cannot execute submissions, write files or access private accounts. Keep secrets out of queries.
 
 For clients without MCP, download the [section catalog](/agents/catalog.json) or [full text](/llms-full.txt). The [service description](/agents/mcp.json) lists the MCP transport and MCP tools. To query live bare-metal OS telemetry over MCP, see the [open Adamant MCP guide](/adamant/#query-the-open-public-adamant-mcp-no-token-required).
 
@@ -41,7 +41,7 @@ The [examples](/examples/), [language guide](/docs/guide.txt) and [documentation
 
 ## Discover the language
 
-From the directory containing the extracted 2.3.3 folder, use the [installation steps](/start/) first.
+Run these commands in the [installation directory](/start/) for 2.4.0.
 
 ```sh
 baifai schema --compact
@@ -58,7 +58,7 @@ See [agent forms](@SOURCE@/docs/AGENT_FORMS.md) for choosing the shortest guest-
 
 ## Inspect a typed hole
 
-An agent can leave a typed gap for another worker. Ask for the values in scope, effects, path conditions and expected result at the exact point of the gap.
+Inspect the values, effects, path conditions and expected result at a gap.
 
 ```sh
 baifai holes examples/holes.bf --json

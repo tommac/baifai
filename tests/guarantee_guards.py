@@ -3,6 +3,7 @@
 Run python3 -B tests/guarantee_guards.py target/cli/baifai target/baifai/rebuilt.bf.
 Strict builds check all inputs. VM replays only check the listed witnesses.
 """
+from concurrent.futures import ThreadPoolExecutor
 import json
 import os
 from pathlib import Path
@@ -80,7 +81,6 @@ def replay(cli, image, pid, args, alias, reason):
 
 def guards(cli, guest, folder):
     hashes = digest(cli), digest(guest)
-    rows = []
 
     def build(command, src, output, *args):
         run = subprocess.run([cli, command, src, output, *args, "--json", "--full"],
@@ -91,7 +91,8 @@ def guards(cli, guest, folder):
                 and not reply.get("omitted"), (src, reply))
         return reply
 
-    for name, callee, result, body, inputs, expected in specimens():
+    def verify_one(specimen):
+        name, callee, result, body, inputs, expected = specimen
         src = folder / f"{name}.bfc"
         src.write_text(f"!bf2 trial\n{callee}\nfn check(I I)->I {result}:{body}\n")
         image, strict = src.with_suffix(".bf"), src.with_suffix(".cert.bf")
@@ -138,7 +139,15 @@ def guards(cli, guest, folder):
                         and details["counterexample"] == error["witness"]["call_stack"][0]["args"], (name, error))
                 replay(cli, image, pid, details["counterexample"], alias, expected)
                 row.update(strict="refuted", counterexample=details["counterexample"], raw_vm_calls=2)
-        rows.append(row)
+        return row
+
+    # Each chain owns its source, raw module and proof artifact. Keep builds,
+    # witnesses and certified replays ordered within a chain. Consume every
+    # result in declaration order, propagating worker failures to the gate.
+    jobs = list(specimens())
+    require(len({job[0] for job in jobs}) == len(jobs) == 27, "duplicate or missing guard input")
+    with ThreadPoolExecutor(max_workers=min(4, os.cpu_count() or 1)) as pool:
+        rows = list(pool.map(verify_one, jobs))
     require(len(rows) == len({row["program_id"] for row in rows}) == 27, "missing or duplicate guard variant")
     require(hashes == (digest(cli), digest(guest)), "toolchain changed during guard checks")
     return dict(cli_sha256=hashes[0], guest_sha256=hashes[1], results=rows)

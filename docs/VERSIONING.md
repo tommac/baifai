@@ -1,5 +1,11 @@
 # BAIFAI — Versioning and Release Boundary
 
+## Version 2.4.0
+
+The optional `require_artifact` field on guest `serve` requests advances the CLI minor version. It checks the SHA-256 of the exact module bytes in `load`, `run` and `call_export`. For each replacement, wait for a matching successful reply before continuing. After a failed replacement, the old workspace remains available for inspection and saving. Execution requires a successful replacement. See the [session rules](AGENT_PROTOCOL.md#repeated-execution).
+
+Grouped inspections and deferred native scans require no source changes. The language, binary encoding and guest compiler pin stay unchanged. Recheck proofs on their exact artifacts.
+
 ## Version 2.3.3
 
 The verifier checks additional loop, recursive call and result obligations. Re-run strict checks on the exact bytes. The release retains the v3 guest and the 2.3.2 VM. The guarded compiler and its separate result proofs are regression targets. They do not authorize replacing the pinned compiler. See [self-proof checks](VERIFICATION.md#self-proof-checks).

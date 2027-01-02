@@ -12,9 +12,7 @@ Each demand stands here once. Its state is what its small programs did when this
 
 | Demand | What will be true | Area | Cost | Refused | Places in programs | Rows | State |
 |---|---|---|---|---|---|---|---|
-| closing-brackets | A closing bracket that closes nothing is taken out when only one deletion compiles | language | 329 | 297 (343) |  | 14 | open |
 | what-a-verdict-rests-on | A verdict is never given over nothing or by mistake, and it says what it took as given and who made it | proof | 96 |  |  | 96 | open |
-| loops | A loop is said where it is used, can stop early and needs no written measure | language | 93 | 0 (7) | 8287 in 671 | 11 | open |
 | arithmetic-in-proofs | Safe arithmetic is one step for the prover, and ways that meet again are followed once | proof | 75 | 52 (134) | 175 in 113 | 22 | open |
 | type-from-place | none, (some x), (ok x) and (err e) take their type from the place they stand in | language | 58 | 20 (12) | 3541 in 251 | 3 | open |
 | free-names | A word is refused as a name only where it could be read in two ways | language | 47 | 46 (0) |  | 1 | open |
@@ -25,20 +23,20 @@ Each demand stands here once. Its state is what its small programs did when this
 | short-form-replies | The short form says where a check failed and with what, tries calls that nobody wrote, and ends calls that don't | short | 23 |  |  | 23 | partly, 1 of 2 |
 | everyday-operations | Sort, compare, split, find, slice, take, drop and repeat come with the language, for every type | language | 22 |  | 647 in 187 | 16 | open |
 | proof-within-a-budget | Each function is proven once within a budget in steps, and the reply names the one that used it up | proof | 22 | 11 (44) |  | 11 | open |
-| and-or-that-stop | "And" and "or" stop at the first argument that decides, and the prover knows it behind them | language | 18 |  | 1511 in 74 | 3 | open |
+| and-or-that-stop | "And" and "or" stop at the first argument that decides, and the prover knows it behind them | language | 19 |  | 1511 in 74 | 4 | open |
 | nothing-left-out-silently | A reply is short, says what it left out, and names a file that it can't read | reply | 17 |  |  | 17 | partly, 1 of 4 |
 | word-without-at | A word at the head that nothing defines is answered with what was meant: the call of a function, or the operator | reply | 16 | 14 (229) |  | 2 | open |
 | guide-in-parts | The guide gives only what a file or a word needs, and every example in it builds | tool | 15 |  |  | 15 | partly, 3 of 4 |
 | imports | An import says what it takes, what it replaces and which program it expects, and names everything that is missing | language | 15 |  |  | 15 | open |
 | tests-that-tell | A reply says what the tests left open: branches nobody asked about, tests that compare nothing, tests that didn't run | reply | 15 |  |  | 15 | open |
+| builds-as-programs | What is built from what is a BAIFAI program, each step runs once, and its results are stored under the hash of what it read | tool | 14 |  |  | 14 | open |
 | decode-by-type | A declared type reads and writes its own text and JSON, and every fault is named with its place | language | 14 |  |  | 14 | open |
 | tree-in-a-list | An adt may hold itself anywhere, also in a list | language | 14 | 12 (31) |  | 2 | open |
 | bare-machine | A function for a kernel takes booleans and bytes, runs in bounded stack and registers, and its machine code is checked | machine | 12 |  |  | 12 | open |
 | where-a-fault-is | Every fault has the line and the function that the author wrote, in generated helpers, in a stop at run time and in a native program too | reply | 12 |  |  | 12 | open |
 | equal-values | What is equal is one value for the prover: the same call twice, a product turned round, an argument known to be 3 | proof | 11 |  |  | 11 | partly, 1 of 3 |
 | types-of-one-base | Two types over the same base are different types, at no cost when running | language | 11 |  |  | 11 | open |
-| builds-as-programs | What is built from what is a BAIFAI program, each step runs once, and its results are stored under the hash of what it read | tool | 10 |  |  | 10 | open |
-| edit-in-parts | An agent reads and changes one declaration of a file, with as much around it as it asks for | tool | 9 |  |  | 9 | partly, 1 of 3 |
+| edit-in-parts | An agent reads and changes one declaration of a file, with as much around it as it asks for | tool | 10 |  |  | 10 | partly, 1 of 3 |
 | nested-types | A type between < and > is written as anywhere else: O<[I]>, R<{I S},S> | language | 9 | 8 (11) |  | 1 | open |
 | nothing-added | A module, and the C and WebAssembly made from it, hold what the program says and nothing more | machine | 8 |  |  | 8 | open |
 | text-of-many-parts | Texts, bytes and lists are joined in any number, with or without something between them | language | 8 |  | 731 in 154 | 1 | open |
@@ -113,6 +111,13 @@ Each demand stands here once. Its state is what its small programs did when this
 | open-places | A program with a place that is still open is checked, and the command says what belongs there |  |  | unused | keep for now: `baifai holes`, `fill_hole` and `--allow-partial` need the word. But none of the 1,034 refused versions in bench/replies had one, so ask again after the next trial |
 | second-names | A second, longer name for a word: list_fold for fold, bit_and for band, bi_add for bi+, (ctor Some x) for (Some x), (untag x) for x |  |  | unused | remove: no counted program and none of the 1,034 refused versions has one. Keep add, not, ushr and the like, which agents do write, and copy, which the compiler itself writes into a printed function |
 
+## Rejected
+
+| Demand | What is asked | Places in programs | Rows | State | Advice |
+|---|---|---|---|---|---|
+| closing-brackets | A closing bracket that closes nothing is taken out when only one deletion compiles |  | 14 | rejected | A unique compiling deletion can still change a grouping or postcondition. Keep diagnosis and explicit repair until intent is protected. |
+| loops | A loop is said where it is used, can stop early and needs no written measure | 8287 in 671 | 11 | rejected | Early exits and implicit measures still require termination and resource proofs. Keep the current explicit obligations. |
+
 ## Met
 
 | Demand | What is asked | Places in programs | Rows | State | Advice |
@@ -120,7 +125,7 @@ Each demand stands here once. Its state is what its small programs did when this
 | python-spelling | The short form takes Python as it is written, with Python's meaning or a refusal |  | 55 | met |  |
 | fields-in-a-word | Bit fields of a word have names, and a value that doesn't fit changes nothing | 100 in 29 | 9 | met |  |
 | requirements-stay | What an operator requires stays the same through every edit, also the next one |  | 10 | met |  |
-| folds | Map, filter, fold and scan go over lists, bytes and places, and an option's default is computed only if it is needed |  | 6 | met |  |
+| folds | Map, filter, fold and scan go over lists, bytes and places, and an option's default is computed only if it is needed |  | 7 | met |  |
 | loops-without-lists | A native loop over a range builds no list, and a check guards its speed |  | 4 | met |  |
 | case-over-keys | A case over numbers or texts computes one arm, several keys can share it, and no key stands twice |  | 2 | met |  |
 | half-open-searches | A search between two places that move towards each other is proven |  | 2 | met |  |
