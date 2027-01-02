@@ -13,7 +13,7 @@ Each demand stands here once. Its state is what its small programs did when this
 | Demand | What will be true | Area | Cost | Refused | Places in programs | Rows | State |
 |---|---|---|---|---|---|---|---|
 | closing-brackets | A closing bracket that closes nothing is taken out when only one deletion compiles | language | 329 | 297 (343) |  | 14 | open |
-| what-a-verdict-rests-on | A verdict is never given over nothing or by mistake, and it says what it took as given and who made it | proof | 95 |  |  | 95 | open |
+| what-a-verdict-rests-on | A verdict is never given over nothing or by mistake, and it says what it took as given and who made it | proof | 96 |  |  | 96 | open |
 | loops | A loop is said where it is used, can stop early and needs no written measure | language | 93 | 0 (7) | 8287 in 671 | 11 | open |
 | arithmetic-in-proofs | Safe arithmetic is one step for the prover, and ways that meet again are followed once | proof | 75 | 52 (134) | 175 in 113 | 22 | open |
 | type-from-place | none, (some x), (ok x) and (err e) take their type from the place they stand in | language | 58 | 20 (12) | 3541 in 251 | 3 | open |
@@ -35,17 +35,17 @@ Each demand stands here once. Its state is what its small programs did when this
 | tree-in-a-list | An adt may hold itself anywhere, also in a list | language | 14 | 12 (31) |  | 2 | open |
 | bare-machine | A function for a kernel takes booleans and bytes, runs in bounded stack and registers, and its machine code is checked | machine | 12 |  |  | 12 | open |
 | where-a-fault-is | Every fault has the line and the function that the author wrote, in generated helpers, in a stop at run time and in a native program too | reply | 12 |  |  | 12 | open |
+| builds-as-programs | What is built from what is a BAIFAI program, each step runs once, and its results are stored under the hash of what it read | tool | 11 |  |  | 11 | open |
 | equal-values | What is equal is one value for the prover: the same call twice, a product turned round, an argument known to be 3 | proof | 11 |  |  | 11 | partly, 1 of 3 |
 | types-of-one-base | Two types over the same base are different types, at no cost when running | language | 11 |  |  | 11 | open |
-| builds-as-programs | What is built from what is a BAIFAI program, each step runs once, and its results are stored under the hash of what it read | tool | 10 |  |  | 10 | open |
 | edit-in-parts | An agent reads and changes one declaration of a file, with as much around it as it asks for | tool | 9 |  |  | 9 | partly, 1 of 3 |
+| memory-limits | Every stage has a limit in memory as well as in steps, and what a test no longer needs is given back | machine | 9 |  |  | 9 | open |
 | nested-types | A type between < and > is written as anywhere else: O<[I]>, R<{I S},S> | language | 9 | 8 (11) |  | 1 | open |
 | nothing-added | A module, and the C and WebAssembly made from it, hold what the program says and nothing more | machine | 8 |  |  | 8 | open |
 | text-of-many-parts | Texts, bytes and lists are joined in any number, with or without something between them | language | 8 |  | 731 in 154 | 1 | open |
 | ways-to-say-a-condition | A condition proves the same however it is written: as a flag, with "or" or if, as a case, over texts or bits | proof | 8 |  |  | 8 | partly, 1 of 4 |
 | a-failing-input | A refusal shows an input that fails, the function it belongs to and the one that stopped | reply | 7 |  |  | 7 | partly, 1 of 2 |
 | closed-codes | A case over a declared set of codes names them all and needs no default | language | 7 |  |  | 7 | open |
-| memory-limits | Every stage has a limit in memory as well as in steps, and what a test no longer needs is given back | machine | 7 |  |  | 7 | open |
 | ranges-in-types | A type carries a range, which a caller has to keep and the prover knows | language | 7 |  |  | 7 | open |
 | maps-in-place | A map that only one value holds is changed where it stands, and looking up what was just put costs nothing | machine | 6 |  |  | 6 | open |
 | no-text-lost | What a source says is used or refused: leftover words, values nobody takes, names and keys given twice | language | 6 |  |  | 6 | open |
@@ -56,11 +56,13 @@ Each demand stands here once. Its state is what its small programs did when this
 | nothing-unread | What a program makes and nobody reads is named: parameters, parts of a result, constants passed on, functions out of reach | reply | 5 |  |  | 5 | partly, 1 of 3 |
 | planted-faults | The command plants faults in a program and its checks and names those that no test notices | tool | 5 |  |  | 5 | open |
 | range-with-end | A range is given by its two ends, and by a step | language | 5 |  | 202 in 75 | 3 | open |
+| remainders-and-shifts | A remainder and a shift to the right have a range that the prover knows | proof | 5 |  |  | 5 | open |
 | small-options | An option of a small value takes one machine word in lists, maps and tuples, so that nobody writes -1 for "none" | machine | 5 |  | 312 in 111 | 2 | open |
 | exact-command | A reply names the exact command and compiler, and a build can ask for one of them | tool | 4 |  |  | 4 | open |
 | foreign-callers | A caller in another language gets types for variants, and an input that breaks a precondition is refused the same way everywhere | tool | 4 |  |  | 4 | open |
 | lengths | The length of a list, text or map is at least 0 for the prover, at no extra cost | proof | 4 | 1 (22) |  | 3 | open |
-| remainders-and-shifts | A remainder and a shift to the right have a range that the prover knows | proof | 4 |  |  | 4 | open |
+| tail-transfer-evidence | A build can require a tail transfer and report its bound on live frames independently of call depth | machine | 4 |  |  | 4 | open |
+| text-with-holes | A text has named holes, and every value goes through the escaping that the text names | language | 4 |  |  | 4 | open |
 | vectors-and-scenes | Games ask for vectors in fixed point, tables in columns, scenes and replicated state as declarations | language | 4 |  |  | 4 | open |
 | append-wait-swap | A program appends to a file, waits for a change, and replaces a file only if it still is what was read | language | 3 |  |  | 3 | open |
 | compiler-as-functions | A BAIFAI program compiles, checks and runs another one with functions of the language | tool | 3 |  |  | 3 | open |
@@ -72,8 +74,6 @@ Each demand stands here once. Its state is what its small programs did when this
 | one-command | One call gives everything about a program that nobody trusts yet, and a file of the wrong kind is answered with the missing step | tool | 3 |  |  | 3 | open |
 | order-of-effects | A declared rule says what has to happen before or after an effect, and no path may leave it out | language | 3 |  |  | 3 | open |
 | steps-with-effects | The step of a fold or map may read files, call the net or belong to a recursion, and the loop shows it | language | 3 |  |  | 3 | open |
-| tail-transfer-evidence | A build can require a tail transfer and report its bound on live frames independently of call depth | machine | 3 |  |  | 3 | open |
-| text-with-holes | A text has named holes, and every value goes through the escaping that the text names | language | 3 |  |  | 3 | open |
 | difference-of-types | A type that doesn't fit is shown as the difference, and a wrong call with the operator's signature | reply | 2 |  |  | 2 | open |
 | file-in-program | A program takes the bytes of a file beside it into itself when it is built | language | 2 |  |  | 2 | open |
 | files-in-tests | The files of a test have folders and listings as on the disk | language | 2 |  |  | 2 | open |
