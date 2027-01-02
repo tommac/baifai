@@ -31,6 +31,17 @@ PINS = {
     "vm_mk_tuple": "ae765183f2e71e4934de0894c50c060049715355fea87b25e90fa1d323772689",
     "vm_push_slot": "b810a04f1dad7b8202b8f8f6c13d40da3445cedf52f532c5d23a5e8eed407552",
 }
+# The seven conversion bodies and signatures are identical. Their recursive
+# measures changed. Pin complete declarations for each whole family.
+NODE_PINS = {**PINS,
+    "val_from_json_map_one": "8f032009ee0a9114434623f6586c1131f644382f1d71c9636dec1a79698e67b3",
+    "val_from_json_node": "f90c1556b3209257957820033ebe36e67259d6a21dd373960a909f7ed63b8cdc",
+    "val_from_json_strobj_one": "96d81f5b5f9cc654aa1cc8a1dcdcfa81fe395edbf3d276965026d58ebe16a17d",
+    "vals_from_json_list_loop": "c627b26b36e7b0ed52d1a28d8127aba562dd42f2cf96f6287e440c20ebd2c41b",
+    "vals_from_json_map_loop": "e43aae3cdeb9a5eab1a80d82c49268791f01ae104379c0ef00916704e4750bc7",
+    "vals_from_json_strobj_loop": "a329aee1dd14e8607c3beedbc923f248fd73622e5d0135a93110d3008fb49d5f",
+    "vals_from_json_tuple_loop": "5b2b3f54f3c244af8590f5ff4a0f5215bf0d03987cf184629d3cfec78d664b8e",
+}
 CONVERTERS = {k for k in PINS if "_from_json_" in k}
 ALLOCATORS = set(PINS) - CONVERTERS
 OPAQUE = {"get_i","jnode_u","get_type_ent","get_map_i","get_s","bool_h","hex_decode",
@@ -131,9 +142,9 @@ def inspect(fn):
     return dict(calls=sorted(calls), blocks=len(reached), success_paths=len(accepted), loop_edges=len(back))
 
 
-def validate(fs):
+def validate(fs, node=False):
     rows = {}
-    for name,pin in PINS.items():
+    for name,pin in (NODE_PINS if node else PINS).items():
         fn = fs[name]
         require(fn["bind"]==name,"argument binding")
         rows[name] = inspect(fn)
@@ -151,7 +162,7 @@ def validate(fs):
     return rows
 
 
-def controls(fs):
+def controls(fs, node=False):
     mutations = [
         ("vm_push_slot",0,5,2,4,"slot fields"),
         ("vm_push_slot",0,12,8,"%9","slot fields"),
@@ -172,7 +183,7 @@ def controls(fs):
         changed = {**fs,name:deepcopy(fs[name])}
         changed[name]["body"]["b"][b]["i"][i][col] = value
         try:
-            validate(changed)
+            validate(changed, node)
         except AssertionError as exc:
             require(str(exc) == msg,(name,b,i,col,exc))
             rejected.append((name,b,i,col))

@@ -243,18 +243,28 @@ guarantees-trial: $(CLI)/baifai $(OUT)/rebuilt.bf
 	@$(PYTHON) -B tests/guarantee_trial.py $(CLI)/baifai $(OUT)/rebuilt.bf
 # This development model has a separate source pin from the released Prover.
 BAIFAI_MODEL ?= ../BAIFAIProver
-# Opt-in, independently pinned VM from the tail-call branch. This never
-# grants credit for the 2.3.1 invocation and control proofs below.
+# Select an independently pinned VM. This never grants credit for the
+# 2.3.1 invocation and control proofs below.
+VM_TAIL_PROFILE ?= --vm-node
 VM_TAIL_SOURCE ?= toolchain/vm_host.bfc
 .PHONY: vm-tail-post vm-tail-loader
 vm-tail-post: $(CLI)/baifai $(OUT)/rebuilt.bf
 	@$(PYTHON) -B tests/vm_tail_post.py $(CLI)/baifai $(OUT)/rebuilt.bf "$(VM_TAIL_SOURCE)"
 vm-tail-loader: $(CLI)/baifai $(OUT)/rebuilt.bf
-	@$(PYTHON) -B tests/vm_loader.py $(CLI)/baifai $(OUT)/rebuilt.bf "$(BAIFAI_MODEL)" --vm-2.3.2 "$(VM_TAIL_SOURCE)"
+	@$(PYTHON) -B tests/vm_loader.py $(CLI)/baifai $(OUT)/rebuilt.bf "$(BAIFAI_MODEL)" $(VM_TAIL_PROFILE) "$(VM_TAIL_SOURCE)"
+
+# Requires the pinned reference commit as well as Lean.
+.PHONY: vm-node vm-node-audit
+vm-node: $(CLI)/baifai $(OUT)/rebuilt.bf
+	@$(PYTHON) -B tests/vm_node.py $(CLI)/baifai $(OUT)/rebuilt.bf
+
+# Check the known strict failure and replay its witnesses. No safety credit.
+vm-node-audit: $(CLI)/baifai $(OUT)/rebuilt.bf $(CLI)/2/vm_host.bf
+	@$(PYTHON) -B tests/vm_node_audit.py $(CLI)/baifai $(OUT)/rebuilt.bf $(CLI)/2/vm_host.bf
 
 .PHONY: proof-pilots vm-refinement vm-tail-refinement
 vm-tail-refinement: $(CLI)/baifai $(OUT)/rebuilt.bf
-	@$(PYTHON) -B tests/vm_refinement.py $(CLI)/baifai $(OUT)/rebuilt.bf "$(BAIFAI_MODEL)" "$(BAIFAI_PROVER)" --vm-2.3.2
+	@$(PYTHON) -B tests/vm_refinement.py $(CLI)/baifai $(OUT)/rebuilt.bf "$(BAIFAI_MODEL)" "$(BAIFAI_PROVER)" $(VM_TAIL_PROFILE)
 vm-refinement: $(CLI)/baifai $(OUT)/rebuilt.bf
 	@$(PYTHON) -B tests/vm_refinement.py $(CLI)/baifai $(OUT)/rebuilt.bf "$(BAIFAI_MODEL)" "$(BAIFAI_PROVER)"
 proof-pilots: vm-tail-refinement

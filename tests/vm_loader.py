@@ -260,11 +260,13 @@ def check(cli, guest, root, report, *, vm_232=None):
     files = [cli, guest, Path(__file__), PROOF, vm, target, root / "checker.bf", root / "Loaded.lean"]
     tco = vm_232 is not None
     if tco:
-        require(report["vm"].get("profile") == "2.3.2-call-free" and
-                report["vm"]["source_sha256"] == digest(vm_232) == base.VM_232["source"] and
-                report["vm"]["original_sha256"] == base.VM_232["original"] and
-                report["vm"]["swapped_sha256"] == base.VM_232["swapped"] and
-                report["vm"]["corrupt_sha256"] == base.VM_232["boxed"], "wrong 2.3.2 profile")
+        profile = base.tail_profile(digest(vm_232))
+        name = "2.3.2-call-free" if profile is base.VM_232 else "node-call-free"
+        require(report["vm"].get("profile") == name and
+                report["vm"]["source_sha256"] == digest(vm_232) == profile["source"] and
+                report["vm"]["original_sha256"] == profile["original"] and
+                report["vm"]["swapped_sha256"] == profile["swapped"] and
+                report["vm"]["corrupt_sha256"] == profile["boxed"], "wrong tail profile")
     else:
         require("profile" not in report["vm"] and report["vm"]["original_sha256"] ==
                 "1a554d1fbf21597400e73e2459cf5cbab8dc7e05921b3c4d552399651d1b70db", "wrong 2.3.1 profile")
@@ -305,10 +307,12 @@ def check(cli, guest, root, report, *, vm_232=None):
 
 if __name__ == "__main__":
     with tempfile.TemporaryDirectory() as tmp:
-        require(len(sys.argv) == 4 or (len(sys.argv) == 6 and sys.argv[4] == "--vm-2.3.2"),
-                "expected CLI GUEST MODEL [--vm-2.3.2 SOURCE]")
+        require(len(sys.argv) == 4 or (len(sys.argv) == 6 and sys.argv[4] in base.TAIL_PROFILES),
+                "expected CLI GUEST MODEL [--vm-2.3.2|--vm-node SOURCE]")
         cli, guest, model = (Path(x).resolve() for x in sys.argv[1:4])
         source = Path(sys.argv[5]).resolve() if len(sys.argv) == 6 else None
+        if source:
+            require(digest(source) == base.TAIL_PROFILES[sys.argv[4]]["source"], "wrong profile")
         root = Path(tmp).resolve()
         report = base.exercise(cli, guest, model, root, vm_232=source)
         print(json.dumps(dict(loaded=report, loader=check(cli, guest, root, report, vm_232=source)), sort_keys=True))

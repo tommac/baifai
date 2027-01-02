@@ -16,7 +16,7 @@ import sys
 import tempfile
 
 import guest_division_results as guest
-from guarantee_loaded import vm_projection
+from guarantee_loaded import vm_projection, VM_NODE
 from guarantees import digest, require
 from self_proof import control, same
 import vm_arithmetic_lean
@@ -36,11 +36,18 @@ GRAPH = "1ca5d494950b7c057d73cf0478292ff8f3dbf7875f6df3d5292c04f863b1f1bb"
 SOURCE_231 = "63be7d2f91d265fc827b10b2241c752998c31d07fd9e61f5aeb650fab834a532"
 SOURCE_232 = "fcac1c54b523c6a5be91dbe98711fb010c15e543c758f2102a3b159e89feaa34"
 VM_232 = "8d8e857feb6d0208aca72cbeeda48d5cb07b154b2f94ff0d9b9364f89b56b828"
+NODE = VM_NODE["original"]
 MUTANTS = {VM: MUTANT, VM_232: "6911eb5ef360aae5735d14ccf80bdec83b3db35943e0ca45b796ef1bd456adb9"}
 GRAPHS = {VM: GRAPH, VM_232: "e3ece4bb567a670c5dbdba6c3afeff2e977584f4b567c6ccceeb8f17260304a2"}
 
 
+MUTANTS[NODE] = "d8a95d5087a8c5770e02f57810d0464987807ffb06b998524708f0b4a2beb6ed"
+GRAPHS[NODE] = "8dcfccd6d21154a30e7b1285bf0d8438d24cf46a3ffe974801bf3408277cd471"
+
+
 def reviewed(source):
+    if source == VM_NODE["source"]:
+        return NODE
     require(source in (SOURCE_231, SOURCE_232), "unreviewed interpreter source")
     return {SOURCE_231: VM, SOURCE_232: VM_232}[source]
 
@@ -52,14 +59,15 @@ def stamp(data):
 def block_projection(module, vm):
     if vm == VM:
         return vm_projection(module)
-    require(vm == VM_232, "unknown interpreter")
+    require(vm in (VM_232, NODE), "unknown interpreter")
     rows = list(module["declarations"])
     pos, = [i for i, fn in enumerate(rows) if fn["bind"] == "vm_eval_one_block"]
     fn = rows[pos] = deepcopy(rows[pos])
     # 2.3.2 passes a resume index and guards trace recording on entry. The
     # raw new declaration is pinned first. For the 2.3.1 branch/readback
     # checker only, recover the old register numbering and type indices.
-    require(stamp(fn) == "e2f2b63c10ba68dcf438d71810482adfcedf93c38a0db2ed3280cb57d41d9b56",
+    require(stamp(fn) == ("46a64ca9b452d7510d516b37e71a3f213614d52e4aefb1d0b91954efcc5595e4"
+                          if vm == NODE else "e2f2b63c10ba68dcf438d71810482adfcedf93c38a0db2ed3280cb57d41d9b56"),
             "changed resume, trace or branch path")
     blocks = fn["body"]["b"]
     require(fn["in"][-1] == "i64" and blocks[5]["i"][-1][-1] == "$15" and
@@ -90,7 +98,8 @@ def block_projection(module, vm):
                 row[0] -= 2
             if row[1] == "inj":
                 row[3] = old_type(row[3])
-    require(stamp(fn) == "a4f5f96379179a3fd9cb0c89c838c40a851fbcf698028e893d803e225389d557",
+    require(stamp(fn) == ("6d07f2c3becba75fafea98389b2af42380b250722e6c311a7b320fd20c651e71"
+                          if vm == NODE else "a4f5f96379179a3fd9cb0c89c838c40a851fbcf698028e893d803e225389d557"),
             "different post-dispatch behavior")
     return vm_projection(dict(module, declarations=rows))
 
@@ -170,7 +179,7 @@ def project(module, vm=VM):
 def projection_controls(module, vm=VM):
     control(lambda: project(module, VM_232 if vm == VM else VM), "mixed interpreter profile")
     fs = {f["bind"]: f["body"]["b"] for f in module["declarations"] if f["k"] == "fn"}
-    if vm == VM_232:
+    if vm in (VM_232, NODE):
         # Check both edges carrying the extra resume argument independently.
         for row, pos in ((fs["vm_eval_one_block"][5]["i"][-1], -1),
                          (fs["vm_eval_insts_cfg"][0]["t"][1], 1)):

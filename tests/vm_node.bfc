@@ -1,0 +1,60 @@
+!bf2 vm_node_controls
+!use "vm_host.bf" (@take_parts @take_text @slot_add @scope_add @json_parse_str_loop @r_uleb_step @r_sleb_step @pairs_insert_at_loop @vm_map_bsearch_loop @canonicalize_region @default_inst @default_term @default_block)
+type Pair = (* I I)
+type Entry = (* I [I])
+type Cell = (* I I I I S Bytes [I] [Pair])
+type Ins = (* I I I I I S Bytes [Pair])
+type End = (* I Pair [(* I [Pair])] S)
+type Blk = (* [I] B (+ U Pair) (+ U Pair) [Ins] End)
+
+test room:(let ((r (tup 21 17 "")) (stop (tup 3 4 "stop")) (low -9223372036854775808))
+  (do
+    (assert (== (@take_parts r 21) (tup 0 17 "")))
+    (assert (== (@take_text r 17) (tup 21 0 "")))
+    (assert (== (@take_parts stop low) stop))
+    (assert (== (@take_text stop low) stop))
+    (assert (== (@take_parts r low) (@take_parts r 22)))
+    (assert (== (@take_text r low) (@take_text r 18)))
+    (assert (!= (.2 (@take_parts r -1)) ""))
+    (assert (!= (.2 (@take_text r -1)) ""))))
+
+test omission:(let ((sc (tup (map_new S S) 11 0)) (sl (tup (list S) 11 0))
+                     (ts (list Entry)) (bad (list I -9223372036854775808)))
+  (do
+    (assert (== (@scope_add sc "k" 0 ts bad) (tup (map_new S S) 11 1)))
+    (assert (== (@slot_add sl "k" 0 "{" 0 ts bad) (tup (list S) 11 1)))
+    (assert (== (@slot_add sl "k" 0 "{" -10 ts (list I 1)) (tup (list S) 11 1)))))
+
+test varints:(do
+  (assert (match (@r_uleb_step b"80" 0 -1 0) ((_) true) ((_) false)))
+  (assert (match (@r_sleb_step b"00" 0 -1 0) ((_) true) ((_) false)))
+  (assert (match (@r_uleb_step b"ffffffff0f" 0 0 0) ((_) false) ((x) (== x (tup 4294967295 5)))))
+  (assert (match (@r_sleb_step b"7f" 0 0 0) ((_) false) ((x) (== x (tup -1 1))))))
+
+test pairs:(let ((a (tup 1 2)) (b (tup 3 4)) (xs (list Pair a)))
+  (do
+    (assert (== (@pairs_insert_at_loop (list Pair) 0 0 a) xs))
+    (assert (== (@pairs_insert_at_loop xs 1 0 b) (list Pair b a)))
+    (assert (== (@pairs_insert_at_loop xs 1 1 b) (list Pair a b)))
+    (assert (== (@vm_map_bsearch_loop (list Cell) (list Pair) 1 -9223372036854775808 9223372036854775807)
+                (tup false 9223372036854775807)))))
+
+test rename:(let ((no (none (+ U Pair))) (ins (@default_inst)) (end (@default_term))
+                  (p (list I)) (empty (@default_block))
+                  (shift (tup 7 0 0 0 0 "" b"" (list Pair)))
+                  (dense (list Blk empty (tup p false no no (list Ins ins) end)))
+                  (sparse (list Blk empty (tup p false no no (list Ins shift) end)))
+                  (unbound (list Blk (tup p false (some (+ U Pair) (tup 6 5)) no (list Ins ins) end)))
+                  (twice (list Blk (tup p false no no (list Ins ins ins) end))))
+  (do
+    (assert (== (@canonicalize_region dense) dense))
+    (assert (== (@canonicalize_region sparse) dense))
+    (assert (== (@canonicalize_region unbound) unbound))
+    (assert (== (@canonicalize_region twice) twice))))
+test scanner:(do
+  (assert (match (@json_parse_str_loop b"61" 0 9223372036854775807)
+    ((e) (== e "E_JSON: unescaped control character in string")) ((_) false)))
+  (assert (match (@json_parse_str_loop b"615c6e6222" 0 5)
+    ((_) false) ((s) (== s (tup "a\nb" 5)))))
+  (assert (match (@json_parse_str_loop b"5c75443833445c754445303022" 0 13)
+    ((_) false) ((s) (== s (tup "😀" 13))))))

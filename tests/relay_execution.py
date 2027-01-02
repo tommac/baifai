@@ -169,13 +169,14 @@ def controls(program, code):
     return bad + "end RelayExecution\n", expected
 
 
-def check(cli, compiler, image, root):
+def check(cli, compiler, image, root, expected_vm=tail_loaded.VM):
     """Run after tail_loaded.test, on that same freshly built strict artifact."""
     bf = root / "relay.bf"
     paths = [Path(__file__), TEMPLATE, CLOCK, tail_loaded.TEMPLATE, cli,
              compiler, image, tail_loaded.STRICT, bf]
     pins = list(map(digest, paths))
-    require(pins[-4:] == [tail_loaded.COMPILER, tail_loaded.VM, tail_loaded.STRICT_SHA,
+    require(expected_vm in (tail_loaded.VM, tail_loaded.VM_NODE["original"])
+            and pins[-4:] == [tail_loaded.COMPILER, expected_vm, tail_loaded.STRICT_SHA,
                           tail_loaded.STRICT_BF], "wrong relay bytes, compiler, VM or fixture")
     inspected = subprocess.run([cli, "inspect", bf, "--source", "--full", "--json"],
                                cwd=root, env=dict(os.environ, BAIFAI_COMPILER=str(compiler)),

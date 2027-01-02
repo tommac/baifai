@@ -15,7 +15,7 @@ import tail_nested
 import tail_turn
 import tail_loaded
 import vm_invocation as old
-from guarantee_loaded import VERSION, digest, require, same
+from guarantee_loaded import VERSION, VM_NODE, tail_profile, digest, require, same
 from vm_registers import COMPILER
 
 SOURCE = "fcac1c54b523c6a5be91dbe98711fb010c15e543c758f2102a3b159e89feaa34"
@@ -80,7 +80,7 @@ def render(fs):
     return common + proof.replace("-- TAIL_EQUATIONS", skip+"\n"+post).replace("-- TAIL_GUARD", guard)
 
 
-def check(fs, root):
+def check(fs, root, node=False):
     f = root / "TailPost.lean"
     f.write_text(render(fs))
     original = digest(f)
@@ -141,7 +141,7 @@ def check(fs, root):
     chain = tail_chain.check(fs, root, original, CLAIMS)
     cost = tail_cost.check(fs, root, chain["kernel_sha256"])
     nested = tail_nested.check(fs, root, cost["kernel_sha256"])
-    progress = tail_turn.check(fs, root, nested["kernel_sha256"])
+    progress = tail_turn.check(fs, root, nested["kernel_sha256"], node)
     return dict(kernel_sha256=original, axioms=dict(rows), chain=chain,
                 cost=cost, nested=nested, progress=progress,
                 rejected=len(mutations) + len(changes) + len(substitutions))
@@ -154,7 +154,9 @@ def test(cli, compiler, source):
     paths.extend([Path(relay_execution.__file__),relay_execution.TEMPLATE])
     paths.extend([Path(tail_loaded.__file__),tail_loaded.TEMPLATE,tail_loaded.FIXTURE,tail_loaded.STRICT])
     pins = list(map(digest, paths))
-    require(pins[1:3] == [COMPILER, SOURCE], "wrong tail-call source or compiler")
+    profile = tail_profile(pins[2])
+    expected = profile["original"]
+    require(pins[1:3] == [COMPILER, profile["source"]], "wrong tail-call source or compiler")
     with tempfile.TemporaryDirectory() as tmp:
         root = Path(tmp).resolve()
         def command(*args):
@@ -165,14 +167,14 @@ def test(cli, compiler, source):
         image = root / "vm_host.bf"
         built = command("self-build", source, image, "--compiler", compiler, "--cross-check")
         require(built["success"] is built["cross_checked"] is True and not built["partial"]
-                and built["sha256"] == digest(image) == IMAGE and built["compiler_sha256"] == COMPILER
-                and built["source_sha256"] == SOURCE, "wrong rebuilt interpreter")
+                and built["sha256"] == digest(image) == expected and built["compiler_sha256"] == COMPILER
+                and built["source_sha256"] == profile["source"], "wrong rebuilt interpreter")
         program = command("inspect", image, "--source")
-        checked = check({f["bind"]: f for f in program["declarations"] if f["k"] == "fn"}, root)
-        checked["loaded"] = tail_loaded.test(cli, compiler, image, root)
-        checked["relay"] = relay_execution.check(cli, compiler, image, root)
-        require(list(map(digest, paths)) == pins and digest(image) == IMAGE, "changed inputs")
-    return dict(vm_sha256=IMAGE, compiler_sha256=COMPILER, proof=checked,
+        checked = check({f["bind"]: f for f in program["declarations"] if f["k"] == "fn"}, root, profile is VM_NODE)
+        checked["loaded"] = tail_loaded.test(cli, compiler, image, root, expected)
+        checked["relay"] = relay_execution.check(cli, compiler, image, root, expected)
+        require(list(map(digest, paths)) == pins and digest(image) == expected, "changed inputs")
+    return dict(vm_sha256=expected, compiler_sha256=COMPILER, proof=checked,
                 scope="export and nested call accounting in the control projection plus finite loaded replays",
                 full_tail_transfer="unproven", complete_vm_refinement="unproven")
 

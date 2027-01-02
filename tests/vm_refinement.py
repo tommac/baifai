@@ -73,8 +73,8 @@ def test(cli, guest, model, prover):
 
 
 
-def tail(cli, guest, model, prover):
-    """Run only the separately reviewed 2.3.2 projections on the same interpreter."""
+def tail(cli, guest, model, prover, profile=guarantee_loaded.VM_232):
+    """Run only the selected tail interpreter projections on the same interpreter."""
     import vm_tail_post
 
     source = HERE.parent / "toolchain/vm_host.bfc"
@@ -83,7 +83,7 @@ def tail(cli, guest, model, prover):
     paths.extend([HERE / "relay_execution.py", HERE / "relay_execution.lean"])
     paths.extend(sorted(f for f in HERE.glob("tail_*") if f.suffix in {".bfc", ".lean", ".py"}))
     before = list(map(digest, paths))
-    require(before[2] == vm_tail_post.SOURCE, "wrong VM for tail-call proofs")
+    require(before[2] == profile["source"], "wrong VM for tail-call proofs")
     with tempfile.TemporaryDirectory() as tmp:
         root = Path(tmp).resolve()
         loaded = guarantee_loaded.exercise(cli, guest, model, root, vm_232=source)
@@ -91,11 +91,11 @@ def tail(cli, guest, model, prover):
                     returns=vm_tail_post.test(cli, guest, source),
                     arithmetic=vm_arithmetic.test(cli, guest, prover),
                     collections=vm_collections.test(cli, guest))
-        require(all(r["vm_sha256"] == vm_tail_post.IMAGE for r in rows.values())
-                and loaded["vm"]["original_sha256"] == vm_tail_post.IMAGE == digest(root / "vm.bf")
+        require(all(r["vm_sha256"] == profile["original"] for r in rows.values())
+                and loaded["vm"]["original_sha256"] == profile["original"] == digest(root / "vm.bf")
                 and before[:2] == [loaded["cli_sha256"], loaded["compiler_sha256"]]
                 and before == list(map(digest, paths)), "tail-call proofs use different inputs")
-        return dict(compiler_sha256=before[1], cli_sha256=before[0], vm_sha256=vm_tail_post.IMAGE,
+        return dict(compiler_sha256=before[1], cli_sha256=before[0], vm_sha256=profile["original"],
                     sources={p.name: h for p, h in zip(paths[2:], before[2:])}, checks=dict(loaded=loaded, **rows),
                     invocation_refinement="unproven", full_tail_transfer="unproven",
                     complete_vm_refinement="unproven", native_refinement="unproven",
@@ -103,6 +103,7 @@ def tail(cli, guest, model, prover):
 
 
 if __name__ == "__main__":
-    version = len(sys.argv) == 6 and sys.argv[5] == "--vm-2.3.2"
-    require(version or len(sys.argv) == 5, "expected CLI COMPILER MODEL PROVER [--vm-2.3.2]")
-    print(json.dumps((tail if version else test)(*(Path(p).resolve() for p in sys.argv[1:5])), sort_keys=True))
+    version = len(sys.argv) == 6 and sys.argv[5] in guarantee_loaded.TAIL_PROFILES
+    require(version or len(sys.argv) == 5, "expected CLI COMPILER MODEL PROVER [--vm-2.3.2|--vm-node]")
+    args = [Path(p).resolve() for p in sys.argv[1:5]]
+    print(json.dumps(tail(*args, guarantee_loaded.TAIL_PROFILES[sys.argv[5]]) if version else test(*args), sort_keys=True))

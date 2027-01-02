@@ -7,7 +7,7 @@ from pathlib import Path
 import re
 import subprocess
 
-from guarantee_loaded import VERSION, digest, require, same
+from guarantee_loaded import VERSION, VM_NODE, digest, require, same
 from vm_registers import COMPILER
 
 TEMPLATE = Path(__file__).with_suffix(".lean")
@@ -16,6 +16,8 @@ STRICT = TEMPLATE.with_suffix(".bfc")
 FIXTURE_SHA = "7e9bbe7b8895165245eb3fa609e09255151ace9656e7c3e4958b08d592a1723b"
 VM = "8d8e857feb6d0208aca72cbeeda48d5cb07b154b2f94ff0d9b9364f89b56b828"
 PROGRAM_ID = "d4e753315ddac465394ab8f764946dff955edda94cecd40d546b46f461bff87e"
+PROGRAMS = {VM: PROGRAM_ID,
+            VM_NODE["original"]: "75f79bab26a8fa61f5e94a5aa8c0f6d361567e29f6c82a78b622ec7e281279ba"}
 PINS = {
     "clocked": ("51f2d583f6a1da0313f7520681086c701890f5152313ba57b9f43b44c5286cb8",
                 "e3a7e8d125ce9b672f2d014b43b7326a456da5dfc34898b5dce4d9422392c0f8"),
@@ -210,7 +212,7 @@ def reject_witnesses(observed, expected):
     return len(controls)
 
 
-def exported(invoke, root, image):
+def exported(invoke, root, image, expected_vm):
     """The same VM's eval_export boundary used in the projected entry proof."""
     bf = root/"relay.bf"
     built = json.loads(invoke("build-total",STRICT,bf,"--full","--json"))
@@ -274,7 +276,7 @@ def exported(invoke, root, image):
             data="".join(json.dumps(q)+"\n" for q in queries)).splitlines()]
     require(same([r["id"] for r in rows],list(range(len(queries))))
             and all(r["ok"] is True and not r.get("omitted") and not r["result"].get("omitted") for r in rows)
-            and rows[0]["result"]["program_id"]==PROGRAM_ID
+            and rows[0]["result"]["program_id"]==PROGRAMS[expected_vm]
             and rows[0]["result"]["total_proven"] is False,"wrong relay replay")
     claims = {}
     for row,(name,n,v,limit,_,_) in zip(rows[1:],calls):
@@ -297,10 +299,11 @@ def exported(invoke, root, image):
     return claims,len(calls),reject_witnesses(observed,failures)
 
 
-def test(cli, compiler, image, root):
+def test(cli, compiler, image, root, expected_vm=VM):
     paths = [Path(__file__),TEMPLATE,FIXTURE,cli,compiler,image,STRICT]
     pins = list(map(digest,paths))
-    require(pins[2]==FIXTURE_SHA and pins[4:]==[COMPILER,VM,STRICT_SHA],"wrong guest, VM or fixture")
+    require(expected_vm in (VM, VM_NODE["original"]) and pins[2]==FIXTURE_SHA
+            and pins[4:]==[COMPILER,expected_vm,STRICT_SHA],"wrong guest, VM or fixture")
     env = dict(os.environ, BAIFAI_COMPILER=str(compiler))
 
     def invoke(*args, data="", fail=False):
@@ -351,7 +354,7 @@ def test(cli, compiler, image, root):
                data="".join(json.dumps(q)+"\n" for q in queries)).splitlines()]
     require(same([r["id"] for r in replies],list(range(len(queries))))
             and all(r["ok"] is True and not r.get("omitted") and not r["result"].get("omitted") for r in replies)
-            and replies[0]["result"]["program_id"]==PROGRAM_ID
+            and replies[0]["result"]["program_id"]==PROGRAMS[expected_vm]
             and replies[0]["result"]["total_proven"] is False,"wrong loaded VM or response")
     results = [r["result"]["value"] for r in replies[1:]]
     require(all(same(v["tag"],1) for v in results),"one guest program refused to load")
@@ -366,7 +369,7 @@ def test(cli, compiler, image, root):
         models[label] = f"run {limit} {depth} {str(allow).lower()} ({body})"
         checks.append(f"theorem {label} : {models[label]} = {observation(stop,*v)} := by rfl")
         checks.append("#print axioms "+label)
-    direct, count, witness_rejected = exported(invoke,root,image)
+    direct, count, witness_rejected = exported(invoke,root,image,expected_vm)
     for label,statement in direct.items():
         checks.extend([f"theorem {label} : {statement} := by rfl","#print axioms "+label])
     code = TEMPLATE.read_text().replace("-- OBSERVED","\n".join(checks))
@@ -411,7 +414,7 @@ def test(cli, compiler, image, root):
             and denied.stdout.count(": error")==len(expected), (expected,errors,denied.stdout[-700:]))
     require(before==digest(file) and pins==list(map(digest,paths))
             and all(digest(path)==PINS[name][0] for name,path in cases.items()),"loaded input changed")
-    return dict(vm_sha256=VM, guest_sha256=COMPILER, fixture_sha256=FIXTURE_SHA,
+    return dict(vm_sha256=expected_vm, guest_sha256=COMPILER, fixture_sha256=FIXTURE_SHA,
                 inputs={f.name:d for f,d in zip(paths,pins)}, artifacts={k:v[0] for k,v in PINS.items()},
                 kernel_sha256=before, axioms=dict(rows), rejected=len(expected), replays=len(results)+count,
                 witness_rejected=witness_rejected, strict_artifact_sha256=STRICT_BF, changed_artifact_sha256=BAD_BF, postcondition_control=True,

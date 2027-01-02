@@ -97,7 +97,7 @@ def inputs():
     return files
 
 
-def check(fs, root, previous):
+def check(fs, root, previous, node=False):
     prelude = root / "Nested.lean"
     paths = inputs()
     pins = list(map(digest, paths))
@@ -138,8 +138,8 @@ def check(fs, root, previous):
             all(set(a.split(", ")) <= {"","propext","Classical.choice","Quot.sound"} for _,a in all_rows),
             "missing or untrusted transition proof")
 
-    allocations = tail_allocation.validate(fs)
-    controls = tail_allocation.controls(fs) + tail_loop.controls(fs) + [x for _,m in FIRST for x in m.controls(fs)]
+    allocations = tail_allocation.validate(fs, node)
+    controls = tail_allocation.controls(fs, node) + tail_loop.controls(fs) + [x for _,m in FIRST for x in m.controls(fs)]
     # These constructors and loop headers are manually projected. A stale
     # projection must fail before Lean even if the change is type correct.
     for name in tail_region.PINS:

@@ -21,6 +21,22 @@ VM_232 = {
     "swapped": "8a48157abd319a5c7cda40cc58e85dac9e226081ea1c82f41a69f8f190ce20df",
     "boxed": "7eb552dfd17529a2585136b8c296b2f8f818b50d8e228c7a3c0d0473868060bd",
 }
+# A second, independent profile. Never derive any pin from the VM under test.
+VM_NODE = {
+    "source": "72849fdec68c7c5c55729b875cdf9f716d83a7022c670d32852871c794b7322f",
+    "original": "903faeab107e38748fa6569f4e986a1b03e5d2f10d77b2c6fcf6858690d14d97",
+    "swapped": "fe0babc298c0a87c70dbf9b1fd3570fbbd156f4c797cac552cf6930a5d816c37",
+    "boxed": "0e3fe5d3453ee128c22f1ae1155afbf2dad75fd9453ee7d2a434febdd72aad43",
+}
+TAIL_PROFILES = {"--vm-2.3.2": VM_232, "--vm-node": VM_NODE}
+
+
+def tail_profile(source):
+    profiles = {p["source"]: p for p in TAIL_PROFILES.values()}
+    require(source in profiles, "unreviewed tail interpreter")
+    return profiles[source]
+
+
 PIN = {
     "sentinel": ("choose", "a613128ec72b77c3b98932b12db61f60114387d976f786b733afc5ea41565633",
                  "a8adf4ebb7af6f8f27f6cb31f2870f5efc3ddc9240b6c0ec9afe97bc1e612d5b"),
@@ -650,7 +666,8 @@ def exercise_vm(cli, guest, command, root, sentinel, checker, *, vm_232=None):
     source = vm_232 if tco else HERE / "toolchain/vm_host.bfc"
     vm = root / "vm_host.bfc"
     vm.write_bytes(source.read_bytes())
-    pin = VM_232["source"] if tco else "63be7d2f91d265fc827b10b2241c752998c31d07fd9e61f5aeb650fab834a532"
+    profile = tail_profile(digest(source)) if tco else None
+    pin = profile["source"] if tco else "63be7d2f91d265fc827b10b2241c752998c31d07fd9e61f5aeb650fab834a532"
     require(digest(vm) == pin,
             "review this interpreter revision")
 
@@ -666,7 +683,7 @@ def exercise_vm(cli, guest, command, root, sentinel, checker, *, vm_232=None):
 
     original, swapped = root / "vm.bf", root / "swapped.bf"
     route, write, pid = compile_vm(original)
-    reviewed = VM_232["original"] if tco else "1a554d1fbf21597400e73e2459cf5cbab8dc7e05921b3c4d552399651d1b70db"
+    reviewed = profile["original"] if tco else "1a554d1fbf21597400e73e2459cf5cbab8dc7e05921b3c4d552399651d1b70db"
     require(digest(original) == reviewed,
             "unreviewed VM module")
 
@@ -693,8 +710,8 @@ def exercise_vm(cli, guest, command, root, sentinel, checker, *, vm_232=None):
     require(corrupt_pid not in {pid, bad_pid} and same_route == route
             and same(bad_write, -1), "wrong payload control")
     if tco:
-        require(digest(swapped) == VM_232["swapped"] and digest(source) == pin, "changed 2.3.2 VM")
-    broken = VM_232["boxed"] if tco else "20ba8837269b18ef14efdaf656eb14124c429a9e76c0c105a7e35ba1afa81b94"
+        require(digest(swapped) == profile["swapped"] and digest(source) == pin, "changed tail VM")
+    broken = profile["boxed"] if tco else "20ba8837269b18ef14efdaf656eb14124c429a9e76c0c105a7e35ba1afa81b94"
     require(digest(corrupt) == broken,
             "unreviewed VM payload mutant")
 
@@ -821,7 +838,10 @@ def exercise(cli, guest, model, root, *, vm_232=None):
     hashes = {k: digest(f) for k, f in images.items()}
     vm = exercise_vm(cli, guest, command, root, sentinel, checker, vm_232=vm_232)
     if vm_232 is not None:
-        vm.update(profile="2.3.2-call-free", source_sha256=VM_232["source"], tail_calls="unproven")
+        profile = tail_profile(digest(vm_232))
+        require(vm["original_sha256"] == profile["original"], "mixed VM profile")
+        vm.update(profile="2.3.2-call-free" if profile is VM_232 else "node-call-free",
+                  source_sha256=profile["source"], tail_calls="unproven")
     proof = kernel(model, root, images, vm)
     require(hashes == {k: digest(f) for k, f in images.items()} and ids == (digest(cli), digest(guest))
             and harness == digest(Path(__file__))

@@ -219,6 +219,12 @@ execution, call handling, register storage, arithmetic and collection lookups.
 Run `make vm-refinement` on the 2.3.1 interpreter. On this branch,
 `make proof-pilots` includes `make vm-tail-refinement`. The tail-call edition has
 separate source and image pins. No proof transfers by version number.
+
+The [node integrity replay](VM_NODE.md) checks the loader and VM changes
+against two exact guest images. `make vm-node` checks the projected proofs
+and negative controls. `make vm-node-audit` reproduces the strict rejection
+and audits the clock witnesses. Neither grants whole-VM proof credit.
+
 The [progress proof](../tests/tail_region.lean) derives the loop decrease and
 representable unwind length from valid initial counters in the projected
 interpreter. The [nesting proof](../tests/tail_depth_fixed.lean) derives a

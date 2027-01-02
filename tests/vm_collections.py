@@ -16,7 +16,7 @@ import tempfile
 from guarantees import digest, require, scope
 import guest_division_results as guest
 from self_proof import LOOKUPS, RULE, RULE_ID, control, lookup_args, same
-from vm_arithmetic import SOURCE, VM, VM_232, reviewed
+from vm_arithmetic import NODE, SOURCE, VM, VM_232, reviewed
 import vm_collections_lean
 
 PROBES = "1f9a91c988a34b5aadea05fe70669cc72eb26ac68e6db68bc04c2e561e424dfb"
@@ -24,6 +24,8 @@ MUTANT = "aa90cf7eaead75f7b993e40ce82200cbf39017082592a3951eb5124f9e1cf029"
 GRAPH = "a17f1d55447ac8ae7d837e919532f972c6017fc276b4ea37660599ef26add740"
 MUTANTS = {VM: MUTANT, VM_232: "470010785e8165e53c39a7b507e842bb0a73f1492740db65b361d58b1670b47e"}
 GRAPHS = {VM: GRAPH, VM_232: "2ea0005369aceb6de6c151fb638b99f32b8bfce035f23f100d0706f0ee479a27"}
+MUTANTS[NODE] = "62ca6fcd6ab60a53dbb3e8d46a64f7537e59c385fc246bf4f24d35459eed89f3"
+GRAPHS[NODE] = "dd80fd34680c6c79af1bd4fa8504d905d5c49a1199047fa62476141925a5d5eb"
 SCOPE = ("arena_init", "arena_init_u8_loop", "vm_try_fast_inst", "vm_exec_inst",
          "vm_eval_one_block", "vm_eval_insts_cfg", "vm_mk_sum", "vm_push_slot",
          "vm_map_bsearch", "vm_map_bsearch_loop", "get_pair", "get_val_slot",

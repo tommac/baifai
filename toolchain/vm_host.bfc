@@ -120,8 +120,7 @@ fn hex_encode(Bytes)->S:
     (b0 ()
       (%0 bytes_len $0)
       (%1 const_str "")
-      (%2 @pos_or0 %0)
-      (jmp (b1 0 %1 %2)))
+      (jmp (b1 0 %1 %0)))
     (b1 (I S I) loop dec=^2
       (%100 copy ^0)
       (%101 copy ^1)
@@ -138,8 +137,7 @@ fn hex_encode(Bytes)->S:
       (%9 str_concat %8 %7)
       (%10 w+ %100 1)
       (%11 w- %0 %10)
-      (%12 @pos_or0 %11)
-      (jmp (b1 %10 %9 %12))))
+      (jmp (b1 %10 %9 %11))))
 
 fn decode_hex_nibble(I)->(+ U I):
   (if (& (>= $0 48) (<= $0 57))
@@ -169,7 +167,7 @@ fn hex_decode_loop(Bytes I)->(+ S Bytes):
       (%100 copy ^0)
       (%101 copy ^1)
       (%102 copy ^2)
-      (%2 >= %100 $1)
+      (%2 >= %100 %1)
       (br %2 b2 b3))
     (b2 ()
       (%3 inj 1 (+ S Bytes) %101)
@@ -182,8 +180,7 @@ fn hex_decode_loop(Bytes I)->(+ S Bytes):
       (ret %5))
     (b5 (Bytes)
       (%6 w+ %100 1)
-      (%7 w- $1 %6)
-      (%8 @pos_or0 %7)
+      (%8 w- %1 %6)
       (jmp (b1 %6 ^0 %8))))
 
 fn hex_decode(S)->(+ S Bytes):
@@ -201,7 +198,7 @@ fn bytes_cmp_loop(Bytes Bytes I I I)->I:
     (b1 (I I) loop dec=^1
       (%100 copy ^0)
       (%101 copy ^1)
-      (%1 >= %100 $4)
+      (%1 >= %100 %0)
       (br %1 b2 b3))
     (b2 ()
       (%2 < $2 $3)
@@ -220,8 +217,7 @@ fn bytes_cmp_loop(Bytes Bytes I I I)->I:
       (ret %10))
     (b5 ()
       (%11 w+ %100 1)
-      (%12 w- $4 %11)
-      (%13 @pos_or0 %12)
+      (%13 w- %0 %11)
       (jmp (b1 %11 %13))))
 
 fn bytes_cmp(Bytes Bytes)->I:
@@ -259,7 +255,7 @@ fn json_str_loop(S Bytes I)->S:
       (%101 copy ^1)
       (%102 copy ^2)
       (%103 copy ^3)
-      (%2 >= %100 $2)
+      (%2 >= %100 %1)
       (br %2 b2 b3))
     (b2 ()
       (%3 == %101 0)
@@ -287,13 +283,11 @@ fn json_str_loop(S Bytes I)->S:
       (%17 @json_escape_byte %15)
       (%18 @cat3 %102 %16 %17)
       (%19 w+ %100 1)
-      (%20 w- $2 %19)
-      (%21 @pos_or0 %20)
+      (%21 w- %1 %19)
       (jmp (b1 %19 %19 %18 %21)))
     (b7 ()
       (%22 w+ %100 1)
-      (%23 w- $2 %22)
-      (%24 @pos_or0 %23)
+      (%24 w- %1 %22)
       (jmp (b1 %22 %101 %102 %24))))
 
 fn json_str(S)->S:
@@ -340,7 +334,7 @@ fn json_obj_map_loop({S S} [S] I)->S:
       (%100 copy ^0)
       (%101 copy ^1)
       (%102 copy ^2)
-      (%2 >= %100 $2)
+      (%2 >= %100 %1)
       (br %2 b2 b3))
     (b2 ()
       (%3 const_str "}")
@@ -356,8 +350,7 @@ fn json_obj_map_loop({S S} [S] I)->S:
       (%11 sel %8 %9 %10)
       (%12 @cat3 %101 %11 %7)
       (%13 w+ %100 1)
-      (%14 w- $2 %13)
-      (%15 @pos_or0 %14)
+      (%15 w- %1 %13)
       (jmp (b1 %13 %12 %15))))
 
 fn json_obj_map({S S})->S:
@@ -375,7 +368,7 @@ fn json_obj_pairs_loop([(* S S)] I)->S:
       (%100 copy ^0)
       (%101 copy ^1)
       (%102 copy ^2)
-      (%2 >= %100 $1)
+      (%2 >= %100 %1)
       (br %2 b2 b3))
     (b2 ()
       (%3 const_str "}")
@@ -392,8 +385,7 @@ fn json_obj_pairs_loop([(* S S)] I)->S:
       (%12 sel %9 %10 %11)
       (%13 @cat3 %101 %12 %8)
       (%14 w+ %100 1)
-      (%15 w- $1 %14)
-      (%16 @pos_or0 %15)
+      (%16 w- %1 %14)
       (jmp (b1 %14 %13 %16))))
 
 fn json_obj_pairs([(* S S)])->S:
@@ -502,23 +494,41 @@ fn sha256_add_h8(H8 H8)->H8:
     (band (w+ (.6 $0) (.6 $1)) 0xffffffff)
     (band (w+ (.7 $0) (.7 $1)) 0xffffffff))
 
+; Carry the eight working words directly on loop edges. The original
+; sha256_round_one is the reference for the instruction equivalence test.
 fn sha256_compress(H8 [I] [I])->H8:
   (cfg
-    (b0 () (jmp (b1 0 $0 64)))
-    (b1 (I H8 I) loop dec=^2
+    (b0 ()
+      (%50 proj 0 $0) (%51 proj 1 $0) (%52 proj 2 $0) (%53 proj 3 $0)
+      (%54 proj 4 $0) (%55 proj 5 $0) (%56 proj 6 $0) (%57 proj 7 $0)
+      (jmp (b1 0 %50 %51 %52 %53 %54 %55 %56 %57 64)))
+    (b1 (I I I I I I I I I I) loop dec=^9
       (%100 copy ^0)
-      (%101 copy ^1)
-      (%102 copy ^2)
-      (%0 >= %100 64)
-      (br %0 b2 b3))
+      (%0 copy ^1) (%1 copy ^2) (%2 copy ^3) (%3 copy ^4)
+      (%4 copy ^5) (%5 copy ^6) (%6 copy ^7) (%7 copy ^8)
+      (%99 >= %100 64)
+      (br %99 b2 b3))
     (b2 ()
-      (%1 @sha256_add_h8 $0 %101)
-      (ret %1))
+      (%60 tup %0 %1 %2 %3 %4 %5 %6 %7)
+      (%61 @sha256_add_h8 $0 %60)
+      (ret %61))
     (b3 ()
-      (%2 @sha256_round_one %101 %100 $1 $2)
-      (%3 w+ %100 1)
-      (%4 w- 64 %3)
-      (jmp (b1 %3 %2 %4))))
+      (%8 @rotr32 %4 6) (%9 @rotr32 %4 11) (%10 bxor %8 %9)
+      (%11 @rotr32 %4 25) (%12 bxor %10 %11)
+      (%13 band %4 %5) (%14 bxor %4 0xffffffff) (%15 band %14 %6)
+      (%16 bxor %13 %15)
+      (%17 @get_i $1 %100) (%18 @get_i $2 %100)
+      (%19 w+ %7 %12) (%20 w+ %19 %16) (%21 w+ %17 %18)
+      (%22 w+ %20 %21) (%23 band %22 0xffffffff)
+      (%24 @rotr32 %0 2) (%25 @rotr32 %0 13) (%26 bxor %24 %25)
+      (%27 @rotr32 %0 22) (%28 bxor %26 %27)
+      (%29 band %0 %1) (%30 band %0 %2) (%31 bxor %29 %30)
+      (%32 band %1 %2) (%33 bxor %31 %32)
+      (%34 w+ %28 %33) (%35 band %34 0xffffffff)
+      (%36 w+ %3 %23) (%37 band %36 0xffffffff)
+      (%38 w+ %23 %35) (%39 band %38 0xffffffff)
+      (%40 w+ %100 1) (%41 w- 64 %40)
+      (jmp (b1 %40 %39 %0 %1 %2 %37 %4 %5 %6 %41))))
 
 fn sha256_blocks(Bytes I [I] H8)->H8:
   (cfg
@@ -529,7 +539,7 @@ fn sha256_blocks(Bytes I [I] H8)->H8:
       (%100 copy ^0)
       (%101 copy ^1)
       (%102 copy ^2)
-      (%1 >= %100 $1)
+      (%1 >= %100 %0)
       (br %1 b2 b3))
     (b2 () (ret %101))
     (b3 ()
@@ -537,8 +547,7 @@ fn sha256_blocks(Bytes I [I] H8)->H8:
       (%3 @sha256_schedule $0 %2)
       (%4 @sha256_compress %101 $2 %3)
       (%5 w+ %100 1)
-      (%6 w- $1 %5)
-      (%7 @pos_or0 %6)
+      (%7 w- %0 %5)
       (jmp (b1 %5 %4 %7))))
 
 fn sha256_digest(Bytes)->Bytes:
@@ -656,13 +665,14 @@ fn json_decode_escape(Bytes I)->(+ S (* Bytes I)):
                   (ok (tup (@utf8_encode_codepoint cp) p2))))))
           (_ (err "E_JSON: unsupported string escape"))))))
 
+; The remaining distance already counts the current byte. Adding one
+; to a maximum distance wraps and makes the next measure increase.
 fn json_parse_str_loop(Bytes I I)->(+ S (* S I)):
   (cfg
     (b0 ()
       (%0 const_bytes b"")
       (%1 w- $2 $1)
-      (%2 w+ %1 1)
-      (%3 @pos_or0 %2)
+      (%3 @pos_or0 %1)
       (jmp (b1 $1 $1 %0 %3)))
     (b1 (I I Bytes I) loop dec=^3
       (%100 copy ^0)
@@ -714,8 +724,7 @@ fn json_parse_str_loop(Bytes I I)->(+ S (* S I)):
     (b11 ()
       (%27 w+ %100 1)
       (%28 w- $2 %27)
-      (%29 w+ %28 1)
-      (%30 @pos_or0 %29)
+      (%30 @pos_or0 %28)
       (jmp (b1 %27 %101 %102 %30)))
     (b12 (S)
       (%31 inj 0 (+ S (* S I)) ^0)
@@ -725,8 +734,7 @@ fn json_parse_str_loop(Bytes I I)->(+ S (* S I)):
       (%33 proj 1 ^0)
       (%34 bytes_concat %24 %32)
       (%35 w- $2 %33)
-      (%36 w+ %35 1)
-      (%37 @pos_or0 %36)
+      (%37 @pos_or0 %35)
       (jmp (b1 %33 %33 %34 %37))))
 
 fn json_parse_string(Bytes I)->(+ S (* S I)):
@@ -796,7 +804,7 @@ fn json_parse_int(Bytes I)->(+ S (* I I)):
               (err "E_JSON: expected digit")
               (@json_parse_int_loop $0 p0 n neg)))))))
 
-fn json_parse_value(I Bytes I [JNode])->(+ S (* I I [JNode])) ~ (clamp $0 0 1000000):
+fn json_parse_value(I Bytes I [JNode])->(+ S (* I I [JNode])) ~ (clamp (ssub $0 1) 0 9223372036854775807):
   (if (<= $0 8)
     (err "E_JSON: nesting depth exceeded")
     (let ((p (@json_skip_ws $1 $2))
@@ -843,7 +851,7 @@ fn json_parse_value(I Bytes I [JNode])->(+ S (* I I [JNode])) ~ (clamp $0 0 1000
                             (@json_parse_obj_loop (w- $0 1) $1 p1 n $3)))
                         (err "E_JSON: unexpected token"))))))))))))
 
-fn json_parse_arr_loop(I Bytes I I [JNode])->(+ S (* I I [JNode])) ~ (clamp $0 0 1000000):
+fn json_parse_arr_loop(I Bytes I I [JNode])->(+ S (* I I [JNode])) ~ (clamp (w- $0 1) 1 9223372036854775807):
   (cfg
     (b0 ()
       (%0 list_new I)
@@ -904,7 +912,7 @@ fn json_parse_arr_loop(I Bytes I I [JNode])->(+ S (* I I [JNode])) ~ (clamp $0 0
       (%30 @pos_or0 %29)
       (jmp (b1 %25 %8 %7 %30))))
 
-fn json_parse_obj_loop(I Bytes I I [JNode])->(+ S (* I I [JNode])) ~ (clamp $0 0 1000000):
+fn json_parse_obj_loop(I Bytes I I [JNode])->(+ S (* I I [JNode])) ~ (clamp (w- $0 1) 1 9223372036854775807):
   (cfg
     (b0 ()
       (%0 map_new S I)
@@ -990,7 +998,7 @@ fn json_parse(Bytes)->(+ S (* I [JNode])):
       (err "E_JSON: trailing characters after top-level JSON value")
       (ok (tup (.0 rv) (.2 rv)))))
 
-fn json_emit(I [JNode] I)->S ~ (clamp $0 0 1000000):
+fn json_emit(I [JNode] I)->S ~ (clamp (ssub $0 2) 0 9223372036854775807):
   (if (<= $0 8) "null"
     (let ((nd (@jnode_u $1 $2))
           (k (.0 nd)))
@@ -1002,7 +1010,7 @@ fn json_emit(I [JNode] I)->S ~ (clamp $0 0 1000000):
         (4 (@json_emit_arr (w- $0 1) $1 (.3 nd)))
         (_ (@json_emit_obj (w- $0 1) $1 (.4 nd))))))
 
-fn json_emit_arr_loop(I [JNode] [I] I)->S ~ (clamp $0 0 1000000):
+fn json_emit_arr_loop(I [JNode] [I] I)->S ~ (clamp (ssub (w- $0 1) 1) 1 9223372036854775807):
   (cfg
     (b0 ()
       (%0 const_str "[")
@@ -1032,11 +1040,11 @@ fn json_emit_arr_loop(I [JNode] [I] I)->S ~ (clamp $0 0 1000000):
       (%14 @pos_or0 %13)
       (jmp (b1 %12 %11 %14))))
 
-fn json_emit_arr(I [JNode] [I])->S ~ (clamp $0 0 1000000):
+fn json_emit_arr(I [JNode] [I])->S ~ (clamp (w- $0 2) 2 9223372036854775807):
   (let ((n (list_len $2)))
     (if (<= n 0) "[]" (@json_emit_arr_loop (w- $0 1) $1 $2 n)))
 
-fn json_emit_obj_loop(I [JNode] {S I} [S] I)->S ~ (clamp $0 0 1000000):
+fn json_emit_obj_loop(I [JNode] {S I} [S] I)->S ~ (clamp (ssub (w- $0 1) 1) 1 9223372036854775807):
   (cfg
     (b0 ()
       (%0 const_str "{")
@@ -1068,7 +1076,7 @@ fn json_emit_obj_loop(I [JNode] {S I} [S] I)->S ~ (clamp $0 0 1000000):
       (%16 @pos_or0 %15)
       (jmp (b1 %14 %13 %16))))
 
-fn json_emit_obj(I [JNode] {S I})->S ~ (clamp $0 0 1000000):
+fn json_emit_obj(I [JNode] {S I})->S ~ (clamp (w- $0 2) 2 9223372036854775807):
   (let ((ks (map_keys $2))
         (n (list_len ks)))
     (if (<= n 0) "{}" (@json_emit_obj_loop (w- $0 1) $1 $2 ks n)))
@@ -1104,7 +1112,7 @@ fn get_map_node({Bytes Node} Bytes)->Node:(get_or $0 $1 (@default_node))
 fn walk_steps(I)->I:(w+ (w* (clamp $0 0 100000000000) 2) 16)
 fn walk_ended()->I:(/ 1 0)
 
-fn hash_ty_bytes(I [TypeEnt] I)->Bytes ~ (clamp $0 0 1000000000000):
+fn hash_ty_bytes(I [TypeEnt] I)->Bytes ~ (clamp (ssub $0 1) 0 9223372036854775807):
   (if (| (<= $0 8) (< $2 0))
     (if (< $2 0) b"ff" (@u8_byte (@walk_ended)))
     (let ((te (get_or $1 $2 (@default_type_ent)))
@@ -1124,7 +1132,7 @@ fn hash_ty_bytes(I [TypeEnt] I)->Bytes ~ (clamp $0 0 1000000000000):
                 (@hash_ty_bytes (w- $0 1) $1 (@get_i cs 1)))
               b"ff"))))))
 
-fn hash_ty_children_loop(I [TypeEnt] [I] I Bytes)->Bytes ~ (clamp $0 0 1000000000000):
+fn hash_ty_children_loop(I [TypeEnt] [I] I Bytes)->Bytes ~ (clamp (w- $0 1) 1 9223372036854775807):
   (cfg
     (b0 ()
       (%0 @pos_or0 $3)
@@ -1166,7 +1174,7 @@ fn hash_opds_raw_loop([Opd] I Bytes)->Bytes:
       (%100 copy ^0)
       (%101 copy ^1)
       (%102 copy ^2)
-      (%1 >= %100 $1)
+      (%1 >= %100 %0)
       (br %1 b2 b3))
     (b2 () (ret %101))
     (b3 ()
@@ -1174,8 +1182,7 @@ fn hash_opds_raw_loop([Opd] I Bytes)->Bytes:
       (%3 @hash_opd_bytes %2)
       (%4 bytes_concat %101 %3)
       (%5 w+ %100 1)
-      (%6 w- $1 %5)
-      (%7 @pos_or0 %6)
+      (%7 w- %0 %5)
       (jmp (b1 %5 %4 %7))))
 
 fn hash_opds_vec([Opd])->Bytes:
@@ -1228,7 +1235,7 @@ fn hash_brts_loop([BrTarget] I Bytes)->Bytes:
       (%100 copy ^0)
       (%101 copy ^1)
       (%102 copy ^2)
-      (%1 >= %100 $1)
+      (%1 >= %100 %0)
       (br %1 b2 b3))
     (b2 () (ret %101))
     (b3 ()
@@ -1236,8 +1243,7 @@ fn hash_brts_loop([BrTarget] I Bytes)->Bytes:
       (%3 @hash_brt_bytes %2)
       (%4 bytes_concat %101 %3)
       (%5 w+ %100 1)
-      (%6 w- $1 %5)
-      (%7 @pos_or0 %6)
+      (%7 w- %0 %5)
       (jmp (b1 %5 %4 %7))))
 
 fn hash_term_bytes(Term)->Bytes:
@@ -1267,7 +1273,7 @@ fn remap_opds_loop([Opd] I {I I})->(* [Opd] B):
       (%100 copy ^0)
       (%101 copy ^1)
       (%102 copy ^2)
-      (%2 >= %100 $1)
+      (%2 >= %100 %1)
       (br %2 b2 b3))
     (b2 ()
       (%3 tup %101 true)
@@ -1283,8 +1289,7 @@ fn remap_opds_loop([Opd] I {I I})->(* [Opd] B):
       (%9 proj 0 %8)
       (%10 list_push %101 %9)
       (%11 w+ %100 1)
-      (%12 w- $1 %11)
-      (%13 @pos_or0 %12)
+      (%13 w- %1 %11)
       (jmp (b1 %11 %10 %13)))
     (b5 ()
       (%14 tup %101 false)
@@ -1307,7 +1312,7 @@ fn remap_brts_loop([BrTarget] I {I I})->(* [BrTarget] B):
       (%100 copy ^0)
       (%101 copy ^1)
       (%102 copy ^2)
-      (%2 >= %100 $1)
+      (%2 >= %100 %1)
       (br %2 b2 b3))
     (b2 ()
       (%3 tup %101 true)
@@ -1329,8 +1334,7 @@ fn remap_brts_loop([BrTarget] I {I I})->(* [BrTarget] B):
       (%15 tup %10 %14)
       (%16 list_push %101 %15)
       (%17 w+ %100 1)
-      (%18 w- $1 %17)
-      (%19 @pos_or0 %18)
+      (%19 w- %1 %17)
       (jmp (b1 %17 %16 %19)))
     (b5 ()
       (%20 tup %101 false)
@@ -1353,7 +1357,7 @@ fn collect_block_regs([Inst] I {I I} I)->(* {I I} I B):
       (%101 copy ^1)
       (%102 copy ^2)
       (%103 copy ^3)
-      (%1 >= %100 $1)
+      (%1 >= %100 %0)
       (br %1 b2 b3))
     (b2 ()
       (%2 tup %101 %102 true)
@@ -1369,8 +1373,7 @@ fn collect_block_regs([Inst] I {I I} I)->(* {I I} I B):
       (%8 map_put %101 %7 %102)
       (%9 w+ %102 1)
       (%10 w+ %100 1)
-      (%11 w- $1 %10)
-      (%12 @pos_or0 %11)
+      (%12 w- %0 %10)
       (jmp (b1 %10 %8 %9 %12)))
     (b5 (I)
       (%13 tup %101 %102 false)
@@ -1387,7 +1390,7 @@ fn collect_region_regs([Block] I)->(* {I I} B):
       (%101 copy ^1)
       (%102 copy ^2)
       (%103 copy ^3)
-      (%2 >= %100 $1)
+      (%2 >= %100 %1)
       (br %2 b2 b3))
     (b2 ()
       (%3 tup %101 true)
@@ -1407,8 +1410,7 @@ fn collect_region_regs([Block] I)->(* {I I} B):
       (%13 proj 0 %12)
       (%14 proj 1 %12)
       (%15 w+ %100 1)
-      (%16 w- $1 %15)
-      (%17 @pos_or0 %16)
+      (%17 w- %1 %15)
       (jmp (b1 %15 %13 %14 %17)))
     (b5 ()
       (%18 tup %101 false)
@@ -1424,7 +1426,7 @@ fn remap_insts_loop([Inst] I {I I})->(* [Inst] B):
       (%100 copy ^0)
       (%101 copy ^1)
       (%102 copy ^2)
-      (%2 >= %100 $1)
+      (%2 >= %100 %1)
       (br %2 b2 b3))
     (b2 ()
       (%3 tup %101 true)
@@ -1453,8 +1455,7 @@ fn remap_insts_loop([Inst] I {I I})->(* [Inst] B):
       (%22 tup %11 %12 %13 %14 %15 %16 %17 %21)
       (%23 list_push %101 %22)
       (%24 w+ %100 1)
-      (%25 w- $1 %24)
-      (%26 @pos_or0 %25)
+      (%26 w- %1 %24)
       (jmp (b1 %24 %23 %26)))
     (b5 ()
       (%27 tup %101 false)
@@ -1478,7 +1479,7 @@ fn remap_blocks_loop([Block] I {I I})->(* [Block] B):
       (%100 copy ^0)
       (%101 copy ^1)
       (%102 copy ^2)
-      (%2 >= %100 $1)
+      (%2 >= %100 %1)
       (br %2 b2 b3))
     (b2 ()
       (%3 tup %101 true)
@@ -1494,19 +1495,23 @@ fn remap_blocks_loop([Block] I {I I})->(* [Block] B):
       (%9 proj 0 %8)
       (%10 list_push %101 %9)
       (%11 w+ %100 1)
-      (%12 w- $1 %11)
-      (%13 @pos_or0 %12)
+      (%13 w- %1 %11)
       (jmp (b1 %11 %10 %13)))
     (b5 ()
       (%14 tup %101 false)
       (ret %14)))
 
+; Dense destinations would build the identity map. An unbound operand
+; also leaves the original region intact. Integrity checks still run.
 fn canonicalize_region([Block])->[Block]:
-  (let ((nb (list_len $0))
-        (cr (@collect_region_regs $0 nb)))
-    (if (== (.1 cr) false) $0
-      (let ((rb (@remap_blocks_loop $0 nb (.0 cr))))
-        (if (.1 rb) (.0 rb) $0))))
+  (match (.1 (@r_dense $0))
+    ((_) $0)
+    ((_)
+      (let ((nb (list_len $0))
+            (cr (@collect_region_regs $0 nb)))
+        (if (== (.1 cr) false) $0
+          (let ((rb (@remap_blocks_loop $0 nb (.0 cr))))
+            (if (.1 rb) (.0 rb) $0))))))
 
 fn hash_insts_loop([TypeEnt] [Inst] I Bytes)->Bytes:
   (cfg
@@ -1517,7 +1522,7 @@ fn hash_insts_loop([TypeEnt] [Inst] I Bytes)->Bytes:
       (%100 copy ^0)
       (%101 copy ^1)
       (%102 copy ^2)
-      (%1 >= %100 $2)
+      (%1 >= %100 %0)
       (br %1 b2 b3))
     (b2 () (ret %101))
     (b3 ()
@@ -1525,8 +1530,7 @@ fn hash_insts_loop([TypeEnt] [Inst] I Bytes)->Bytes:
       (%3 @hash_inst_bytes $0 %2)
       (%4 bytes_concat %101 %3)
       (%5 w+ %100 1)
-      (%6 w- $2 %5)
-      (%7 @pos_or0 %6)
+      (%7 w- %0 %5)
       (jmp (b1 %5 %4 %7))))
 
 fn hash_one_block([TypeEnt] Block)->Bytes:
@@ -1546,7 +1550,7 @@ fn hash_blocks_loop([TypeEnt] [Block] I Bytes)->Bytes:
       (%100 copy ^0)
       (%101 copy ^1)
       (%102 copy ^2)
-      (%1 >= %100 $2)
+      (%1 >= %100 %0)
       (br %1 b2 b3))
     (b2 () (ret %101))
     (b3 ()
@@ -1554,8 +1558,7 @@ fn hash_blocks_loop([TypeEnt] [Block] I Bytes)->Bytes:
       (%3 @hash_one_block $0 %2)
       (%4 bytes_concat %101 %3)
       (%5 w+ %100 1)
-      (%6 w- $2 %5)
-      (%7 @pos_or0 %6)
+      (%7 w- %0 %5)
       (jmp (b1 %5 %4 %7))))
 
 fn hash_opt_region([TypeEnt] OptRegn)->Bytes:
@@ -1575,7 +1578,7 @@ fn hash_i64_seq_loop([I] I Bytes)->Bytes:
       (%100 copy ^0)
       (%101 copy ^1)
       (%102 copy ^2)
-      (%1 >= %100 $1)
+      (%1 >= %100 %0)
       (br %1 b2 b3))
     (b2 () (ret %101))
     (b3 ()
@@ -1583,8 +1586,7 @@ fn hash_i64_seq_loop([I] I Bytes)->Bytes:
       (%3 @i64_le %2)
       (%4 bytes_concat %101 %3)
       (%5 w+ %100 1)
-      (%6 w- $1 %5)
-      (%7 @pos_or0 %6)
+      (%7 w- %0 %5)
       (jmp (b1 %5 %4 %7))))
 
 fn hash_opt_i64_seq((+ U [I]))->Bytes:
@@ -1601,7 +1603,7 @@ fn hash_blob_map_loop({S Bytes} [S] I Bytes)->Bytes:
       (%100 copy ^0)
       (%101 copy ^1)
       (%102 copy ^2)
-      (%1 >= %100 $2)
+      (%1 >= %100 %0)
       (br %1 b2 b3))
     (b2 () (ret %101))
     (b3 ()
@@ -1611,8 +1613,7 @@ fn hash_blob_map_loop({S Bytes} [S] I Bytes)->Bytes:
       (%6 @len_prefixed_bytes %4)
       (%7 @bcat3 %101 %5 %6)
       (%8 w+ %100 1)
-      (%9 w- $2 %8)
-      (%10 @pos_or0 %9)
+      (%10 w- %0 %8)
       (jmp (b1 %8 %7 %10))))
 
 fn hash_blob_map({S Bytes})->Bytes:
@@ -1652,7 +1653,7 @@ fn scc_hash_members_loop([TypeEnt] [Node] I Bytes)->Bytes:
       (%100 copy ^0)
       (%101 copy ^1)
       (%102 copy ^2)
-      (%1 >= %100 $2)
+      (%1 >= %100 %0)
       (br %1 b2 b3))
     (b2 () (ret %101))
     (b3 ()
@@ -1661,8 +1662,7 @@ fn scc_hash_members_loop([TypeEnt] [Node] I Bytes)->Bytes:
       (%4 @len_prefixed_bytes %3)
       (%5 bytes_concat %101 %4)
       (%6 w+ %100 1)
-      (%7 w- $2 %6)
-      (%8 @pos_or0 %7)
+      (%8 w- %0 %6)
       (jmp (b1 %6 %5 %8))))
 
 fn scc_member_ids_loop(Bytes I)->[Bytes]:
@@ -1675,7 +1675,7 @@ fn scc_member_ids_loop(Bytes I)->[Bytes]:
       (%100 copy ^0)
       (%101 copy ^1)
       (%102 copy ^2)
-      (%2 >= %100 $1)
+      (%2 >= %100 %1)
       (br %2 b2 b3))
     (b2 () (ret %101))
     (b3 ()
@@ -1685,8 +1685,7 @@ fn scc_member_ids_loop(Bytes I)->[Bytes]:
       (%6 @sha256_digest %5)
       (%7 list_push %101 %6)
       (%8 w+ %100 1)
-      (%9 w- $1 %8)
-      (%10 @pos_or0 %9)
+      (%10 w- %1 %8)
       (jmp (b1 %8 %7 %10))))
 
 fn scc_node_ids([TypeEnt] [Node])->[Bytes]:
@@ -1705,7 +1704,7 @@ fn gather_scc_nodes({Bytes Node} [Bytes] I)->(+ S [Node]):
       (%100 copy ^0)
       (%101 copy ^1)
       (%102 copy ^2)
-      (%2 >= %100 $2)
+      (%2 >= %100 %1)
       (br %2 b2 b3))
     (b2 ()
       (%3 inj 1 (+ S [Node]) %101)
@@ -1727,8 +1726,7 @@ fn gather_scc_nodes({Bytes Node} [Bytes] I)->(+ S [Node]):
       (%12 @get_map_node $0 %10)
       (%13 list_push %101 %12)
       (%14 w+ %100 1)
-      (%15 w- $2 %14)
-      (%16 @pos_or0 %15)
+      (%16 w- %1 %14)
       (jmp (b1 %14 %13 %16)))
     (b7 ()
       (%17 const_str "inconsistent scc_members list in SCC")
@@ -1779,15 +1777,14 @@ fn program_id_nids_loop([Bytes] I Bytes)->Bytes:
       (%100 copy ^0)
       (%101 copy ^1)
       (%102 copy ^2)
-      (%1 >= %100 $1)
+      (%1 >= %100 %0)
       (br %1 b2 b3))
     (b2 () (ret %101))
     (b3 ()
       (%2 @get_bytes $0 %100)
       (%3 bytes_concat %101 %2)
       (%4 w+ %100 1)
-      (%5 w- $1 %4)
-      (%6 @pos_or0 %5)
+      (%6 w- %0 %4)
       (jmp (b1 %4 %3 %6))))
 
 fn program_id_aliases_loop({S Bytes} [S] I Bytes)->Bytes:
@@ -1799,7 +1796,7 @@ fn program_id_aliases_loop({S Bytes} [S] I Bytes)->Bytes:
       (%100 copy ^0)
       (%101 copy ^1)
       (%102 copy ^2)
-      (%1 >= %100 $2)
+      (%1 >= %100 %0)
       (br %1 b2 b3))
     (b2 () (ret %101))
     (b3 ()
@@ -1808,8 +1805,7 @@ fn program_id_aliases_loop({S Bytes} [S] I Bytes)->Bytes:
       (%5 @len_prefixed_str %2)
       (%6 @bcat3 %101 %5 %4)
       (%7 w+ %100 1)
-      (%8 w- $2 %7)
-      (%9 @pos_or0 %8)
+      (%9 w- %0 %7)
       (jmp (b1 %7 %6 %9))))
 
 fn compute_program_id(Module)->S:
@@ -1868,7 +1864,7 @@ fn r_i64_le(Bytes I)->(+ Diag (* I I)):
     (ok (tup (bor (.0 lo) (<< (.0 hi) 32)) (.1 hi))))
 
 fn r_uleb_step(Bytes I I I)->(+ Diag (* I I)) ~ (clamp (w- 5 $2) 0 5):
-  (if (>= $2 5)
+  (if (| (< $2 0) (>= $2 5))
     (err (@decode_err "unterminated uleb128"))
     (let ((rb (@r_u8 $0 $1)?)
           (byte (.0 rb))
@@ -1890,7 +1886,7 @@ fn r_count(Bytes I)->(+ Diag (* I I)):
       (ok rc)))
 
 fn r_sleb_step(Bytes I I I)->(+ Diag (* I I)) ~ (clamp (w- 10 $2) 0 10):
-  (if (>= $2 10)
+  (if (| (< $2 0) (>= $2 10))
     (err (@decode_err "unterminated sleb64"))
     (let ((rb (@r_u8 $0 $1)?)
           (byte (.0 rb))
@@ -1947,7 +1943,7 @@ fn r_type_refs_loop(Bytes I I I)->(+ Diag (* [I] I)):
       (%101 copy ^1)
       (%102 copy ^2)
       (%103 copy ^3)
-      (%2 >= %100 $2)
+      (%2 >= %100 %1)
       (br %2 b2 b3))
     (b2 ()
       (%3 tup %102 %101)
@@ -1964,8 +1960,7 @@ fn r_type_refs_loop(Bytes I I I)->(+ Diag (* [I] I)):
       (%8 proj 1 ^0)
       (%9 list_push %102 %7)
       (%10 w+ %100 1)
-      (%11 w- $2 %10)
-      (%12 @pos_or0 %11)
+      (%12 w- %1 %10)
       (jmp (b1 %10 %8 %9 %12))))
 
 ; $3: entry 255 may be there
@@ -2010,7 +2005,7 @@ fn r_types_loop(Bytes I I B)->(+ Diag (* [TypeEnt] I)):
       (%101 copy ^1)
       (%102 copy ^2)
       (%103 copy ^3)
-      (%2 >= %100 $2)
+      (%2 >= %100 %1)
       (br %2 b2 b3))
     (b2 ()
       (%3 tup %102 %101)
@@ -2028,8 +2023,7 @@ fn r_types_loop(Bytes I I B)->(+ Diag (* [TypeEnt] I)):
       (%8 proj 1 ^0)
       (%9 list_push %102 %7)
       (%10 w+ %100 1)
-      (%11 w- $2 %10)
-      (%12 @pos_or0 %11)
+      (%12 w- %1 %10)
       (jmp (b1 %10 %8 %9 %12))))
 
 fn r_strings_loop(Bytes I I)->(+ Diag (* [S] I)):
@@ -2043,7 +2037,7 @@ fn r_strings_loop(Bytes I I)->(+ Diag (* [S] I)):
       (%101 copy ^1)
       (%102 copy ^2)
       (%103 copy ^3)
-      (%2 >= %100 $2)
+      (%2 >= %100 %1)
       (br %2 b2 b3))
     (b2 ()
       (%3 tup %102 %101)
@@ -2060,8 +2054,7 @@ fn r_strings_loop(Bytes I I)->(+ Diag (* [S] I)):
       (%8 proj 1 ^0)
       (%9 list_push %102 %7)
       (%10 w+ %100 1)
-      (%11 w- $2 %10)
-      (%12 @pos_or0 %11)
+      (%12 w- %1 %10)
       (jmp (b1 %10 %8 %9 %12))))
 
 fn r_blobs_loop(Bytes I I)->(+ Diag (* [Bytes] I)):
@@ -2075,7 +2068,7 @@ fn r_blobs_loop(Bytes I I)->(+ Diag (* [Bytes] I)):
       (%101 copy ^1)
       (%102 copy ^2)
       (%103 copy ^3)
-      (%2 >= %100 $2)
+      (%2 >= %100 %1)
       (br %2 b2 b3))
     (b2 ()
       (%3 tup %102 %101)
@@ -2092,8 +2085,7 @@ fn r_blobs_loop(Bytes I I)->(+ Diag (* [Bytes] I)):
       (%8 proj 1 ^0)
       (%9 list_push %102 %7)
       (%10 w+ %100 1)
-      (%11 w- $2 %10)
-      (%12 @pos_or0 %11)
+      (%12 w- %1 %10)
       (jmp (b1 %10 %8 %9 %12))))
 
 fn r_str_idx(Bytes I [S])->(+ Diag (* S I)):
@@ -2134,7 +2126,7 @@ fn r_operands_n_loop(Bytes I I)->(+ Diag (* [Opd] I)):
       (%101 copy ^1)
       (%102 copy ^2)
       (%103 copy ^3)
-      (%2 >= %100 $2)
+      (%2 >= %100 %1)
       (br %2 b2 b3))
     (b2 ()
       (%3 tup %102 %101)
@@ -2151,8 +2143,7 @@ fn r_operands_n_loop(Bytes I I)->(+ Diag (* [Opd] I)):
       (%8 proj 1 ^0)
       (%9 list_push %102 %7)
       (%10 w+ %100 1)
-      (%11 w- $2 %10)
-      (%12 @pos_or0 %11)
+      (%12 w- %1 %10)
       (jmp (b1 %10 %8 %9 %12))))
 
 fn r_operands_vec(Bytes I)->(+ Diag (* [Opd] I)):
@@ -2175,7 +2166,7 @@ fn r_brts_n_loop(Bytes I I)->(+ Diag (* [BrTarget] I)):
       (%101 copy ^1)
       (%102 copy ^2)
       (%103 copy ^3)
-      (%2 >= %100 $2)
+      (%2 >= %100 %1)
       (br %2 b2 b3))
     (b2 ()
       (%3 tup %102 %101)
@@ -2192,8 +2183,7 @@ fn r_brts_n_loop(Bytes I I)->(+ Diag (* [BrTarget] I)):
       (%8 proj 1 ^0)
       (%9 list_push %102 %7)
       (%10 w+ %100 1)
-      (%11 w- $2 %10)
-      (%12 @pos_or0 %11)
+      (%12 w- %1 %10)
       (jmp (b1 %10 %8 %9 %12))))
 
 fn r_inst(Bytes I I [S] [Bytes])->(+ Diag (* Inst I)):
@@ -2279,7 +2269,7 @@ fn r_insts_n_loop(Bytes I I I [S] [Bytes])->(+ Diag (* [Inst] I)):
       (%101 copy ^1)
       (%102 copy ^2)
       (%103 copy ^3)
-      (%2 >= %100 $2)
+      (%2 >= %100 %1)
       (br %2 b2 b3))
     (b2 ()
       (%3 tup %102 %101)
@@ -2296,8 +2286,7 @@ fn r_insts_n_loop(Bytes I I I [S] [Bytes])->(+ Diag (* [Inst] I)):
       (%8 proj 1 ^0)
       (%9 list_push %102 %7)
       (%10 w+ %100 1)
-      (%11 w- $2 %10)
-      (%12 @pos_or0 %11)
+      (%12 w- %1 %10)
       (jmp (b1 %10 %8 %9 %12))))
 
 fn r_opt_opd_flag(Bytes I B)->(+ Diag (* (+ U Opd) I)):
@@ -2355,7 +2344,7 @@ fn r_blocks_n_loop(Bytes I I I [S] [Bytes])->(+ Diag (* [Block] I)):
       (%101 copy ^1)
       (%102 copy ^2)
       (%103 copy ^3)
-      (%2 >= %100 $2)
+      (%2 >= %100 %1)
       (br %2 b2 b3))
     (b2 ()
       (%3 tup %102 %101)
@@ -2372,8 +2361,7 @@ fn r_blocks_n_loop(Bytes I I I [S] [Bytes])->(+ Diag (* [Block] I)):
       (%8 proj 1 ^0)
       (%9 list_push %102 %7)
       (%10 w+ %100 1)
-      (%11 w- $2 %10)
-      (%12 @pos_or0 %11)
+      (%12 w- %1 %10)
       (jmp (b1 %10 %8 %9 %12))))
 
 ; The id of a function counts its registers 0, 1, 2... in listed order. A file with other numbers would share that id and could be read as
@@ -2409,7 +2397,7 @@ fn r_nids_n_loop(Bytes I I)->(+ Diag (* [Bytes] I)):
       (%101 copy ^1)
       (%102 copy ^2)
       (%103 copy ^3)
-      (%2 >= %100 $2)
+      (%2 >= %100 %1)
       (br %2 b2 b3))
     (b2 ()
       (%3 tup %102 %101)
@@ -2426,8 +2414,7 @@ fn r_nids_n_loop(Bytes I I)->(+ Diag (* [Bytes] I)):
       (%8 proj 1 ^0)
       (%9 list_push %102 %7)
       (%10 w+ %100 1)
-      (%11 w- $2 %10)
-      (%12 @pos_or0 %11)
+      (%12 w- %1 %10)
       (jmp (b1 %10 %8 %9 %12))))
 
 fn r_i64_list_loop(Bytes I I)->(+ Diag (* [I] I)):
@@ -2441,7 +2428,7 @@ fn r_i64_list_loop(Bytes I I)->(+ Diag (* [I] I)):
       (%101 copy ^1)
       (%102 copy ^2)
       (%103 copy ^3)
-      (%2 >= %100 $2)
+      (%2 >= %100 %1)
       (br %2 b2 b3))
     (b2 ()
       (%3 tup %102 %101)
@@ -2458,8 +2445,7 @@ fn r_i64_list_loop(Bytes I I)->(+ Diag (* [I] I)):
       (%8 proj 1 ^0)
       (%9 list_push %102 %7)
       (%10 w+ %100 1)
-      (%11 w- $2 %10)
-      (%12 @pos_or0 %11)
+      (%12 w- %1 %10)
       (jmp (b1 %10 %8 %9 %12))))
 
 fn r_opt_mock_i64(Bytes I S)->(+ Diag (* (+ U [I]) I)):
@@ -2488,7 +2474,7 @@ fn r_mock_map_loop(Bytes I I [S] [Bytes])->(+ Diag (* {S Bytes} I)):
       (%101 copy ^1)
       (%102 copy ^2)
       (%103 copy ^3)
-      (%2 >= %100 $2)
+      (%2 >= %100 %1)
       (br %2 b2 b3))
     (b2 ()
       (%3 tup %102 %101)
@@ -2504,8 +2490,7 @@ fn r_mock_map_loop(Bytes I I [S] [Bytes])->(+ Diag (* {S Bytes} I)):
       (%7 proj 0 ^0)
       (%8 proj 1 ^0)
       (%9 w+ %100 1)
-      (%10 w- $2 %9)
-      (%11 @pos_or0 %10)
+      (%11 w- %1 %9)
       (jmp (b1 %9 %8 %7 %11))))
 
 fn r_mocks(Bytes I [S] [Bytes])->(+ Diag (* Mocks I)):
@@ -2570,7 +2555,7 @@ fn r_nodes_loop(Bytes I I I [S] [Bytes] B)->(+ Diag (* {Bytes Node} I)):
       (%103 copy ^3)
       (%104 copy ^4)
       (%105 copy ^5)
-      (%3 >= %100 $2)
+      (%3 >= %100 %2)
       (br %3 b2 b3))
     (b2 ()
       (%4 tup %102 %101)
@@ -2588,8 +2573,7 @@ fn r_nodes_loop(Bytes I I I [S] [Bytes] B)->(+ Diag (* {Bytes Node} I)):
       (%10 proj 2 ^0)
       (%11 map_put %102 %9 %8)
       (%12 w+ %100 1)
-      (%13 w- $2 %12)
-      (%14 @pos_or0 %13)
+      (%14 w- %2 %12)
       (jmp (b1 %12 %10 %11 %9 true %14))))
 
 fn r_one_alias(Bytes I [S] {Bytes Node} S B {S Bytes} {Bytes S})->(+ Diag (* {S Bytes} {Bytes S} S I)):
@@ -2621,7 +2605,7 @@ fn r_aliases_loop(Bytes I I [S] {Bytes Node})->(+ Diag (* {S Bytes} {Bytes S} I)
       (%104 copy ^4)
       (%105 copy ^5)
       (%106 copy ^6)
-      (%4 >= %100 $2)
+      (%4 >= %100 %3)
       (br %4 b2 b3))
     (b2 ()
       (%5 tup %102 %103 %101)
@@ -2639,8 +2623,7 @@ fn r_aliases_loop(Bytes I I [S] {Bytes Node})->(+ Diag (* {S Bytes} {Bytes S} I)
       (%11 proj 2 ^0)
       (%12 proj 3 ^0)
       (%13 w+ %100 1)
-      (%14 w- $2 %13)
-      (%15 @pos_or0 %14)
+      (%15 w- %3 %13)
       (jmp (b1 %13 %12 %9 %10 %11 true %15))))
 
 ; The fields of a certificate with the status $0, or of the diagnostic in one: (name, whether it may be missing, whether it may be null, type).
@@ -2733,7 +2716,7 @@ fn r_certs_loop(Bytes I I {Bytes Node})->(+ Diag (* {Bytes CertInfo} I)):
       (%101 copy ^1)
       (%102 copy ^2)
       (%103 copy ^3)
-      (%2 >= %100 $2)
+      (%2 >= %100 %1)
       (br %2 b2 b3))
     (b2 ()
       (%3 tup %102 %101)
@@ -2749,8 +2732,7 @@ fn r_certs_loop(Bytes I I {Bytes Node})->(+ Diag (* {Bytes CertInfo} I)):
       (%7 proj 0 ^0)
       (%8 proj 1 ^0)
       (%9 w+ %100 1)
-      (%10 w- $2 %9)
-      (%11 @pos_or0 %10)
+      (%11 w- %1 %9)
       (jmp (b1 %9 %8 %7 %11))))
 
 fn insts_have_holes([Inst] I)->B:
@@ -2761,7 +2743,7 @@ fn insts_have_holes([Inst] I)->B:
     (b1 (I I) loop dec=^1
       (%100 copy ^0)
       (%101 copy ^1)
-      (%1 >= %100 $1)
+      (%1 >= %100 %0)
       (br %1 b2 b3))
     (b2 () (ret false))
     (b3 ()
@@ -2772,8 +2754,7 @@ fn insts_have_holes([Inst] I)->B:
     (b4 () (ret true))
     (b5 ()
       (%5 w+ %100 1)
-      (%6 w- $1 %5)
-      (%7 @pos_or0 %6)
+      (%7 w- %0 %5)
       (jmp (b1 %5 %7))))
 
 fn blocks_have_holes([Block] I)->B:
@@ -2784,7 +2765,7 @@ fn blocks_have_holes([Block] I)->B:
     (b1 (I I) loop dec=^1
       (%100 copy ^0)
       (%101 copy ^1)
-      (%1 >= %100 $1)
+      (%1 >= %100 %0)
       (br %1 b2 b3))
     (b2 () (ret false))
     (b3 ()
@@ -2796,8 +2777,7 @@ fn blocks_have_holes([Block] I)->B:
     (b4 () (ret true))
     (b5 ()
       (%6 w+ %100 1)
-      (%7 w- $1 %6)
-      (%8 @pos_or0 %7)
+      (%8 w- %0 %6)
       (jmp (b1 %6 %8))))
 
 fn opt_region_has_holes(OptRegn)->B:
@@ -2818,7 +2798,7 @@ fn nodes_have_holes_loop({Bytes Node} [Bytes] I)->B:
     (b1 (I I) loop dec=^1
       (%100 copy ^0)
       (%101 copy ^1)
-      (%1 >= %100 $2)
+      (%1 >= %100 %0)
       (br %1 b2 b3))
     (b2 () (ret false))
     (b3 ()
@@ -2829,8 +2809,7 @@ fn nodes_have_holes_loop({Bytes Node} [Bytes] I)->B:
     (b4 () (ret true))
     (b5 ()
       (%6 w+ %100 1)
-      (%7 w- $2 %6)
-      (%8 @pos_or0 %7)
+      (%8 w- %0 %6)
       (jmp (b1 %6 %8))))
 
 fn module_has_holes(Module)->B:
@@ -2856,7 +2835,7 @@ fn check_total_proven_flag_loop({Bytes Node} {Bytes CertInfo} [Bytes] I)->(+ Dia
     (b1 (I I) loop dec=^1
       (%100 copy ^0)
       (%101 copy ^1)
-      (%1 >= %100 $3)
+      (%1 >= %100 %0)
       (br %1 b2 b3))
     (b2 ()
       (%2 inj 1 (+ Diag U) unit)
@@ -2870,8 +2849,7 @@ fn check_total_proven_flag_loop({Bytes Node} {Bytes CertInfo} [Bytes] I)->(+ Dia
       (ret %5))
     (b5 (U)
       (%6 w+ %100 1)
-      (%7 w- $3 %6)
-      (%8 @pos_or0 %7)
+      (%8 w- %0 %6)
       (jmp (b1 %6 %8))))
 
 ; What a module takes when every use of a type or a text is written out (docs/BINARY.md, "Size limits"). Here a type is a number and a text is
@@ -2894,13 +2872,13 @@ type Room = (* I I S)
 fn take_parts(Room I)->Room:
   (if (!= (.2 $0) "") $0
     (if (> $1 (@MAX_TYPE_PARTS)) (tup (.0 $0) (.1 $0) (@type_too_large))
-      (if (> $1 (.0 $0)) (tup 0 (.1 $0) (@types_too_large))
-        (tup (- (.0 $0) $1) (.1 $0) ""))))
+      (if (| (< $1 0) (> $1 (.0 $0))) (tup 0 (.1 $0) (@types_too_large))
+        (tup (ssub (.0 $0) $1) (.1 $0) ""))))
 fn take_type(Room I [I])->Room:(@take_parts $0 (@parts_of $2 $1))
 fn take_text(Room I)->Room:
   (if (!= (.2 $0) "") $0
-    (if (> $1 (.1 $0)) (tup (.0 $0) 0 (@cat3 "written out, the texts have more than " (i64_to_str (@MAX_MODULE_TEXT_BYTES)) " bytes"))
-      (tup (.0 $0) (- (.1 $0) $1) "")))
+    (if (| (< $1 0) (> $1 (.1 $0))) (tup (.0 $0) 0 (@cat3 "written out, the texts have more than " (i64_to_str (@MAX_MODULE_TEXT_BYTES)) " bytes"))
+      (tup (.0 $0) (ssub (.1 $0) $1) "")))
 fn take_entry((* [I] Room) TypeEnt)->(* [I] Room):
   (let ((parts (@entry_parts (.0 $0) $1))
         (r (fold (.1 $1) (.1 $0) @take_type (.0 $0))))
@@ -3079,7 +3057,7 @@ fn diags_to_json_loop([Diag] I)->[S]:
       (%100 copy ^0)
       (%101 copy ^1)
       (%102 copy ^2)
-      (%2 >= %100 $1)
+      (%2 >= %100 %1)
       (br %2 b2 b3))
     (b2 () (ret %101))
     (b3 ()
@@ -3087,15 +3065,13 @@ fn diags_to_json_loop([Diag] I)->[S]:
       (match %3 b4 b5))
     (b4 (U)
       (%4 w+ %100 1)
-      (%5 w- $1 %4)
-      (%6 @pos_or0 %5)
+      (%6 w- %1 %4)
       (jmp (b1 %4 %101 %6)))
     (b5 (Diag)
       (%7 @diag_to_json ^0)
       (%8 list_push %101 %7)
       (%9 w+ %100 1)
-      (%10 w- $1 %9)
-      (%11 @pos_or0 %10)
+      (%11 w- %1 %9)
       (jmp (b1 %9 %8 %11))))
 
 fn diags_to_json([Diag])->S:(@json_arr (@diags_to_json_loop $0 (list_len $0)))
@@ -3120,7 +3096,7 @@ fn str_list_to_json_loop([S] I)->[S]:
       (%100 copy ^0)
       (%101 copy ^1)
       (%102 copy ^2)
-      (%2 >= %100 $1)
+      (%2 >= %100 %1)
       (br %2 b2 b3))
     (b2 () (ret %101))
     (b3 ()
@@ -3128,8 +3104,7 @@ fn str_list_to_json_loop([S] I)->[S]:
       (%4 @json_str %3)
       (%5 list_push %101 %4)
       (%6 w+ %100 1)
-      (%7 w- $1 %6)
-      (%8 @pos_or0 %7)
+      (%8 w- %1 %6)
       (jmp (b1 %6 %5 %8))))
 
 fn str_list_to_json([S])->S:(@json_arr (@str_list_to_json_loop $0 (list_len $0)))
@@ -3144,7 +3119,7 @@ fn str_join_comma_loop([S] I)->S:
       (%100 copy ^0)
       (%101 copy ^1)
       (%102 copy ^2)
-      (%2 >= %100 $1)
+      (%2 >= %100 %1)
       (br %2 b2 b3))
     (b2 () (ret %101))
     (b3 ()
@@ -3155,8 +3130,7 @@ fn str_join_comma_loop([S] I)->S:
       (%7 sel %4 %5 %6)
       (%8 @cat3 %101 %7 %3)
       (%9 w+ %100 1)
-      (%10 w- $1 %9)
-      (%11 @pos_or0 %10)
+      (%11 w- %1 %9)
       (jmp (b1 %9 %8 %11))))
 
 fn str_join_pipe_loop([S] I)->S:
@@ -3169,7 +3143,7 @@ fn str_join_pipe_loop([S] I)->S:
       (%100 copy ^0)
       (%101 copy ^1)
       (%102 copy ^2)
-      (%2 >= %100 $1)
+      (%2 >= %100 %1)
       (br %2 b2 b3))
     (b2 () (ret %101))
     (b3 ()
@@ -3180,8 +3154,7 @@ fn str_join_pipe_loop([S] I)->S:
       (%7 sel %4 %5 %6)
       (%8 @cat3 %101 %7 %3)
       (%9 w+ %100 1)
-      (%10 w- $1 %9)
-      (%11 @pos_or0 %10)
+      (%11 w- %1 %9)
       (jmp (b1 %9 %8 %11))))
 
 fn effect_names_json(I)->S:(@str_list_to_json (@effect_names_list $0))
@@ -3190,7 +3163,7 @@ fn effect_names_debug(I)->S:
   (let ((xs (@effect_names_list $0)))
     (@cat3 "[" (@str_join_comma_loop (@str_list_to_json_loop xs (list_len xs)) (list_len xs)) "]"))
 
-fn type_to_json(I [TypeEnt] I)->S ~ (clamp $0 0 1000000):
+fn type_to_json(I [TypeEnt] I)->S ~ (clamp (ssub $0 1) 0 9223372036854775807):
   (if (| (<= $0 8) (< $2 0))
     "\"unknown\""
     (let ((te (@get_type_ent $1 $2))
@@ -3214,7 +3187,7 @@ fn type_to_json(I [TypeEnt] I)->S ~ (clamp $0 0 1000000):
           (@cat5 "{\"map\":[" (@type_to_json (w- $0 1) $1 (@get_i cs 0)) "," (@type_to_json (w- $0 1) $1 (@get_i cs 1)) "]}"))
         (_ "\"unknown\""))))
 
-fn types_to_json_list(I [TypeEnt] [I] I)->[S] ~ (clamp $0 0 1000000):
+fn types_to_json_list(I [TypeEnt] [I] I)->[S] ~ (clamp (w- $0 1) 1 9223372036854775807):
   (cfg
     (b0 ()
       (%0 list_new S)
@@ -3237,7 +3210,7 @@ fn types_to_json_list(I [TypeEnt] [I] I)->[S] ~ (clamp $0 0 1000000):
       (%8 @pos_or0 %7)
       (jmp (b1 %6 %5 %8))))
 
-fn type_display(I [TypeEnt] I)->S ~ (clamp $0 0 1000000):
+fn type_display(I [TypeEnt] I)->S ~ (clamp (ssub $0 1) 0 9223372036854775807):
   (if (| (<= $0 8) (< $2 0))
     "unknown"
     (let ((te (@get_type_ent $1 $2))
@@ -3263,7 +3236,7 @@ fn type_display(I [TypeEnt] I)->S ~ (clamp $0 0 1000000):
           (@cat5 "map(" (@type_display (w- $0 1) $1 (@get_i cs 0)) ", " (@type_display (w- $0 1) $1 (@get_i cs 1)) ")"))
         (_ "unknown"))))
 
-fn types_display_list(I [TypeEnt] [I] I)->[S] ~ (clamp $0 0 1000000):
+fn types_display_list(I [TypeEnt] [I] I)->[S] ~ (clamp (w- $0 1) 1 9223372036854775807):
   (cfg
     (b0 ()
       (%0 list_new S)
@@ -3294,7 +3267,7 @@ fn types_eq([TypeEnt] I I)->B:
 fn types_compatible([TypeEnt] I I)->B:
   (| (< $1 0) (| (< $2 0) (@types_eq $0 $1 $2)))
 
-fn type_contains_unknown(I [TypeEnt] I)->B ~ (clamp $0 0 1000000000000):
+fn type_contains_unknown(I [TypeEnt] I)->B ~ (clamp (ssub $0 1) 0 9223372036854775807):
   (if (<= $0 8) (== (@walk_ended) 0)
     (if (< $2 0) true
       (let ((te (@get_type_ent $1 $2))
@@ -3304,7 +3277,7 @@ fn type_contains_unknown(I [TypeEnt] I)->B ~ (clamp $0 0 1000000000000):
           (if (<= k 4) false
             (@types_contain_unknown_loop (w- $0 1) $1 cs (list_len cs)))))))
 
-fn types_contain_unknown_loop(I [TypeEnt] [I] I)->B ~ (clamp $0 0 1000000000000):
+fn types_contain_unknown_loop(I [TypeEnt] [I] I)->B ~ (clamp (w- $0 1) 1 9223372036854775807):
   (cfg
     (b0 ()
       (%0 @pos_or0 $3)
@@ -3337,7 +3310,7 @@ fn build_type_index_loop([TypeEnt] I)->{Bytes I}:
       (%100 copy ^0)
       (%101 copy ^1)
       (%102 copy ^2)
-      (%2 >= %100 $1)
+      (%2 >= %100 %1)
       (br %2 b2 b3))
     (b2 () (ret %101))
     (b3 ()
@@ -3352,13 +3325,11 @@ fn build_type_index_loop([TypeEnt] I)->{Bytes I}:
       (%5 @hash_ty_bytes %913 $0 %100)
       (%6 map_put %101 %5 %100)
       (%7 w+ %100 1)
-      (%8 w- $1 %7)
-      (%9 @pos_or0 %8)
+      (%9 w- %1 %7)
       (jmp (b1 %7 %6 %9)))
     (b5 (I)
       (%10 w+ %100 1)
-      (%11 w- $1 %10)
-      (%12 @pos_or0 %11)
+      (%12 w- %1 %10)
       (jmp (b1 %10 %101 %12))))
 
 fn intern_type(TypePool I [I])->(* TypePool I):
@@ -3454,7 +3425,7 @@ fn opds_to_json_list_loop([Opd] I [S])->[S]:
       (%100 copy ^0)
       (%101 copy ^1)
       (%102 copy ^2)
-      (%1 >= %100 $1)
+      (%1 >= %100 %0)
       (br %1 b2 b3))
     (b2 () (ret %101))
     (b3 ()
@@ -3462,8 +3433,7 @@ fn opds_to_json_list_loop([Opd] I [S])->[S]:
       (%3 @opd_to_json %2)
       (%4 list_push %101 %3)
       (%5 w+ %100 1)
-      (%6 w- $1 %5)
-      (%7 @pos_or0 %6)
+      (%7 w- %0 %5)
       (jmp (b1 %5 %4 %7))))
 
 fn brt_to_json(BrTarget)->S:
@@ -3481,7 +3451,7 @@ fn brts_to_json_list_loop([BrTarget] I)->[S]:
       (%100 copy ^0)
       (%101 copy ^1)
       (%102 copy ^2)
-      (%2 >= %100 $1)
+      (%2 >= %100 %1)
       (br %2 b2 b3))
     (b2 () (ret %101))
     (b3 ()
@@ -3489,8 +3459,7 @@ fn brts_to_json_list_loop([BrTarget] I)->[S]:
       (%4 @brt_to_json %3)
       (%5 list_push %101 %4)
       (%6 w+ %100 1)
-      (%7 w- $1 %6)
-      (%8 @pos_or0 %7)
+      (%8 w- %1 %6)
       (jmp (b1 %6 %5 %8))))
 
 fn term_to_json(Term)->S:
@@ -3548,7 +3517,7 @@ fn insts_to_json_loop([Inst] I Module Node)->[S]:
       (%100 copy ^0)
       (%101 copy ^1)
       (%102 copy ^2)
-      (%2 >= %100 $1)
+      (%2 >= %100 %1)
       (br %2 b2 b3))
     (b2 () (ret %101))
     (b3 ()
@@ -3556,8 +3525,7 @@ fn insts_to_json_loop([Inst] I Module Node)->[S]:
       (%4 @inst_to_json %3 $2 $3)
       (%5 list_push %101 %4)
       (%6 w+ %100 1)
-      (%7 w- $1 %6)
-      (%8 @pos_or0 %7)
+      (%8 w- %1 %6)
       (jmp (b1 %6 %5 %8))))
 
 fn block_to_json(Block Module Node)->S:
@@ -3583,7 +3551,7 @@ fn blocks_to_json_loop([Block] I Module Node)->[S]:
       (%100 copy ^0)
       (%101 copy ^1)
       (%102 copy ^2)
-      (%2 >= %100 $1)
+      (%2 >= %100 %1)
       (br %2 b2 b3))
     (b2 () (ret %101))
     (b3 ()
@@ -3591,8 +3559,7 @@ fn blocks_to_json_loop([Block] I Module Node)->[S]:
       (%4 @block_to_json %3 $2 $3)
       (%5 list_push %101 %4)
       (%6 w+ %100 1)
-      (%7 w- $1 %6)
-      (%8 @pos_or0 %7)
+      (%8 w- %1 %6)
       (jmp (b1 %6 %5 %8))))
 
 fn region_to_json([Block] Module Node)->S:
@@ -3608,7 +3575,7 @@ fn mock_map_to_json_loop({S Bytes} [S] I)->{S S}:
       (%100 copy ^0)
       (%101 copy ^1)
       (%102 copy ^2)
-      (%2 >= %100 $2)
+      (%2 >= %100 %1)
       (br %2 b2 b3))
     (b2 () (ret %101))
     (b3 ()
@@ -3618,8 +3585,7 @@ fn mock_map_to_json_loop({S Bytes} [S] I)->{S S}:
       (%6 @json_str %5)
       (%7 map_put %101 %3 %6)
       (%8 w+ %100 1)
-      (%9 w- $2 %8)
-      (%10 @pos_or0 %9)
+      (%10 w- %1 %8)
       (jmp (b1 %8 %7 %10))))
 
 fn i64_list_to_json_loop([I] I)->[S]:
@@ -3632,7 +3598,7 @@ fn i64_list_to_json_loop([I] I)->[S]:
       (%100 copy ^0)
       (%101 copy ^1)
       (%102 copy ^2)
-      (%2 >= %100 $1)
+      (%2 >= %100 %1)
       (br %2 b2 b3))
     (b2 () (ret %101))
     (b3 ()
@@ -3640,8 +3606,7 @@ fn i64_list_to_json_loop([I] I)->[S]:
       (%4 @i2s %3)
       (%5 list_push %101 %4)
       (%6 w+ %100 1)
-      (%7 w- $1 %6)
-      (%8 @pos_or0 %7)
+      (%8 w- %1 %6)
       (jmp (b1 %6 %5 %8))))
 
 fn mocks_is_empty(Mocks)->B:
@@ -3694,7 +3659,7 @@ fn bytes_list_hex_loop([Bytes] I)->[S]:
       (%100 copy ^0)
       (%101 copy ^1)
       (%102 copy ^2)
-      (%2 >= %100 $1)
+      (%2 >= %100 %1)
       (br %2 b2 b3))
     (b2 () (ret %101))
     (b3 ()
@@ -3702,8 +3667,7 @@ fn bytes_list_hex_loop([Bytes] I)->[S]:
       (%4 @hex_encode %3)
       (%5 list_push %101 %4)
       (%6 w+ %100 1)
-      (%7 w- $1 %6)
-      (%8 @pos_or0 %7)
+      (%8 w- %1 %6)
       (jmp (b1 %6 %5 %8))))
 
 fn nodes_to_wire_list_loop([Bytes] I Module)->[S]:
@@ -3716,7 +3680,7 @@ fn nodes_to_wire_list_loop([Bytes] I Module)->[S]:
       (%100 copy ^0)
       (%101 copy ^1)
       (%102 copy ^2)
-      (%2 >= %100 $1)
+      (%2 >= %100 %1)
       (br %2 b2 b3))
     (b2 () (ret %101))
     (b3 ()
@@ -3726,8 +3690,7 @@ fn nodes_to_wire_list_loop([Bytes] I Module)->[S]:
       (%6 @node_to_json %5 $2)
       (%7 list_push %101 %6)
       (%8 w+ %100 1)
-      (%9 w- $1 %8)
-      (%10 @pos_or0 %9)
+      (%10 w- %1 %8)
       (jmp (b1 %8 %7 %10))))
 
 fn aliases_to_wire_map_loop({S Bytes} [S] I B)->{S S}:
@@ -3740,7 +3703,7 @@ fn aliases_to_wire_map_loop({S Bytes} [S] I B)->{S S}:
       (%100 copy ^0)
       (%101 copy ^1)
       (%102 copy ^2)
-      (%2 >= %100 $2)
+      (%2 >= %100 %1)
       (br %2 b2 b3))
     (b2 () (ret %101))
     (b3 ()
@@ -3754,8 +3717,7 @@ fn aliases_to_wire_map_loop({S Bytes} [S] I B)->{S S}:
       (%10 @json_str %9)
       (%11 map_put %101 %3 %10)
       (%12 w+ %100 1)
-      (%13 w- $2 %12)
-      (%14 @pos_or0 %13)
+      (%14 w- %1 %12)
       (jmp (b1 %12 %11 %14))))
 
 fn module_to_wire_json(Module)->S:
@@ -3782,14 +3744,13 @@ fn make_bool_list(I B)->[B]:
       (%100 copy ^0)
       (%101 copy ^1)
       (%102 copy ^2)
-      (%2 >= %100 $0)
+      (%2 >= %100 %1)
       (br %2 b2 b3))
     (b2 () (ret %101))
     (b3 ()
       (%3 list_push %101 $1)
       (%4 w+ %100 1)
-      (%5 w- $0 %4)
-      (%6 @pos_or0 %5)
+      (%6 w- %1 %4)
       (jmp (b1 %4 %3 %6))))
 
 fn make_empty_ilists(I)->[[I]]:
@@ -3802,15 +3763,14 @@ fn make_empty_ilists(I)->[[I]]:
       (%100 copy ^0)
       (%101 copy ^1)
       (%102 copy ^2)
-      (%2 >= %100 $0)
+      (%2 >= %100 %1)
       (br %2 b2 b3))
     (b2 () (ret %101))
     (b3 ()
       (%3 list_new I)
       (%4 list_push %101 %3)
       (%5 w+ %100 1)
-      (%6 w- $0 %5)
-      (%7 @pos_or0 %6)
+      (%7 w- %1 %5)
       (jmp (b1 %5 %4 %7))))
 
 fn term_targets(Term)->[BrTarget]:
@@ -3827,7 +3787,7 @@ fn cfg_edges_brts_loop(I I [BrTarget] I [[I]] [[I]])->(* [[I]] [[I]]):
       (%101 copy ^1)
       (%102 copy ^2)
       (%103 copy ^3)
-      (%1 >= %100 $3)
+      (%1 >= %100 %0)
       (br %1 b2 b3))
     (b2 ()
       (%2 tup %101 %102)
@@ -3849,13 +3809,11 @@ fn cfg_edges_brts_loop(I I [BrTarget] I [[I]] [[I]])->(* [[I]] [[I]]):
       (%14 list_push %13 $0)
       (%15 @lset_ilist %102 %9 %14)
       (%16 w+ %100 1)
-      (%17 w- $3 %16)
-      (%18 @pos_or0 %17)
+      (%18 w- %0 %16)
       (jmp (b1 %16 %12 %15 %18)))
     (b5 ()
       (%19 w+ %100 1)
-      (%20 w- $3 %19)
-      (%21 @pos_or0 %20)
+      (%21 w- %0 %19)
       (jmp (b1 %19 %101 %102 %21))))
 
 fn build_cfg_edges([Block] I)->(* [[I]] [[I]]):
@@ -3870,7 +3828,7 @@ fn build_cfg_edges([Block] I)->(* [[I]] [[I]]):
       (%101 copy ^1)
       (%102 copy ^2)
       (%103 copy ^3)
-      (%3 >= %100 $1)
+      (%3 >= %100 %2)
       (br %3 b2 b3))
     (b2 ()
       (%4 tup %101 %102)
@@ -3884,8 +3842,7 @@ fn build_cfg_edges([Block] I)->(* [[I]] [[I]]):
       (%10 proj 0 %9)
       (%11 proj 1 %9)
       (%12 w+ %100 1)
-      (%13 w- $1 %12)
-      (%14 @pos_or0 %13)
+      (%14 w- %2 %12)
       (jmp (b1 %12 %10 %11 %14))))
 
 fn bfs_enqueue_succs([I] I [B] [I])->(* [B] [I]):
@@ -3898,7 +3855,7 @@ fn bfs_enqueue_succs([I] I [B] [I])->(* [B] [I]):
       (%101 copy ^1)
       (%102 copy ^2)
       (%103 copy ^3)
-      (%1 >= %100 $1)
+      (%1 >= %100 %0)
       (br %1 b2 b3))
     (b2 ()
       (%2 tup %101 %102)
@@ -3909,16 +3866,14 @@ fn bfs_enqueue_succs([I] I [B] [I])->(* [B] [I]):
       (br %4 b4 b5))
     (b4 ()
       (%5 w+ %100 1)
-      (%6 w- $1 %5)
-      (%7 @pos_or0 %6)
+      (%7 w- %0 %5)
       (jmp (b1 %5 %101 %102 %7)))
     (b5 ()
       (%8 @get_i $0 %100)
       (%9 @lset_b %101 %8 true)
       (%10 list_push %102 %8)
       (%11 w+ %100 1)
-      (%12 w- $1 %11)
-      (%13 @pos_or0 %12)
+      (%13 w- %0 %11)
       (jmp (b1 %11 %9 %10 %13))))
 
 fn compute_reachable_bfs([[I]] I)->[B]:
@@ -3965,7 +3920,7 @@ fn init_dom_sets([B] I)->[[B]]:
       (%100 copy ^0)
       (%101 copy ^1)
       (%102 copy ^2)
-      (%2 >= %100 $1)
+      (%2 >= %100 %1)
       (br %2 b2 b3))
     (b2 () (ret %101))
     (b3 ()
@@ -3977,8 +3932,7 @@ fn init_dom_sets([B] I)->[[B]]:
       (%8 sel %3 %6 %7)
       (%9 list_push %101 %8)
       (%10 w+ %100 1)
-      (%11 w- $1 %10)
-      (%12 @pos_or0 %11)
+      (%12 w- %1 %10)
       (jmp (b1 %10 %9 %12))))
 
 fn intersect_bool_lists([B] [B] I)->[B]:
@@ -3991,7 +3945,7 @@ fn intersect_bool_lists([B] [B] I)->[B]:
       (%100 copy ^0)
       (%101 copy ^1)
       (%102 copy ^2)
-      (%2 >= %100 $2)
+      (%2 >= %100 %1)
       (br %2 b2 b3))
     (b2 () (ret %101))
     (b3 ()
@@ -4000,8 +3954,7 @@ fn intersect_bool_lists([B] [B] I)->[B]:
       (%5 & %3 %4)
       (%6 list_push %101 %5)
       (%7 w+ %100 1)
-      (%8 w- $2 %7)
-      (%9 @pos_or0 %8)
+      (%9 w- %1 %7)
       (jmp (b1 %7 %6 %9))))
 
 fn dom_intersect_preds([I] I [B] [[B]] I)->(+ U [B]):
@@ -4014,7 +3967,7 @@ fn dom_intersect_preds([I] I [B] [[B]] I)->(+ U [B]):
       (%100 copy ^0)
       (%101 copy ^1)
       (%102 copy ^2)
-      (%2 >= %100 $1)
+      (%2 >= %100 %1)
       (br %2 b2 b3))
     (b2 () (ret %101))
     (b3 ()
@@ -4030,8 +3983,7 @@ fn dom_intersect_preds([I] I [B] [[B]] I)->(+ U [B]):
       (%8 @get_blist $3 %7)
       (%9 inj 1 (+ U [B]) %8)
       (%10 w+ %100 1)
-      (%11 w- $1 %10)
-      (%12 @pos_or0 %11)
+      (%12 w- %1 %10)
       (jmp (b1 %10 %9 %12)))
     (b6 ([B])
       (%13 @get_i $0 %100)
@@ -4039,13 +3991,11 @@ fn dom_intersect_preds([I] I [B] [[B]] I)->(+ U [B]):
       (%15 @intersect_bool_lists ^0 %14 $4)
       (%16 inj 1 (+ U [B]) %15)
       (%17 w+ %100 1)
-      (%18 w- $1 %17)
-      (%19 @pos_or0 %18)
+      (%19 w- %1 %17)
       (jmp (b1 %17 %16 %19)))
     (b7 ()
       (%20 w+ %100 1)
-      (%21 w- $1 %20)
-      (%22 @pos_or0 %21)
+      (%22 w- %1 %20)
       (jmp (b1 %20 %101 %22))))
 
 fn dom_pass_blocks(I [B] [[I]] [[B]])->(* [[B]] B):
@@ -4151,7 +4101,7 @@ fn non_dom_enqueue([I] I [[B]] I [B] [I])->(* [B] [I]):
       (%101 copy ^1)
       (%102 copy ^2)
       (%103 copy ^3)
-      (%1 >= %100 $1)
+      (%1 >= %100 %0)
       (br %1 b2 b3))
     (b2 ()
       (%2 tup %101 %102)
@@ -4164,16 +4114,14 @@ fn non_dom_enqueue([I] I [[B]] I [B] [I])->(* [B] [I]):
       (br %6 b4 b5))
     (b4 ()
       (%7 w+ %100 1)
-      (%8 w- $1 %7)
-      (%9 @pos_or0 %8)
+      (%9 w- %0 %7)
       (jmp (b1 %7 %101 %102 %9)))
     (b5 ()
       (%10 @get_i $0 %100)
       (%11 @lset_b %101 %10 true)
       (%12 list_push %102 %10)
       (%13 w+ %100 1)
-      (%14 w- $1 %13)
-      (%15 @pos_or0 %14)
+      (%15 w- %0 %13)
       (jmp (b1 %13 %11 %12 %15))))
 
 fn non_dom_reach_bfs([[I]] [[B]] I I I)->B:
@@ -4230,7 +4178,7 @@ fn collect_insts_deps([Inst] I Node {Bytes B})->{Bytes B}:
       (%100 copy ^0)
       (%101 copy ^1)
       (%102 copy ^2)
-      (%1 >= %100 $1)
+      (%1 >= %100 %0)
       (br %1 b2 b3))
     (b2 () (ret %101))
     (b3 ()
@@ -4246,13 +4194,11 @@ fn collect_insts_deps([Inst] I Node {Bytes B})->{Bytes B}:
       (%9 map_put %101 %6 true)
       (%10 sel %8 %9 %101)
       (%11 w+ %100 1)
-      (%12 w- $1 %11)
-      (%13 @pos_or0 %12)
+      (%13 w- %0 %11)
       (jmp (b1 %11 %10 %13)))
     (b5 ()
       (%14 w+ %100 1)
-      (%15 w- $1 %14)
-      (%16 @pos_or0 %15)
+      (%16 w- %0 %14)
       (jmp (b1 %14 %101 %16))))
 
 fn inst_callee_id(Inst Node)->Bytes:
@@ -4272,7 +4218,7 @@ fn collect_blocks_deps([Block] I Node {Bytes B})->{Bytes B}:
       (%100 copy ^0)
       (%101 copy ^1)
       (%102 copy ^2)
-      (%1 >= %100 $1)
+      (%1 >= %100 %0)
       (br %1 b2 b3))
     (b2 () (ret %101))
     (b3 ()
@@ -4281,8 +4227,7 @@ fn collect_blocks_deps([Block] I Node {Bytes B})->{Bytes B}:
       (%4 list_len %3)
       (%5 @collect_insts_deps %3 %4 $2 %101)
       (%6 w+ %100 1)
-      (%7 w- $1 %6)
-      (%8 @pos_or0 %7)
+      (%8 w- %0 %6)
       (jmp (b1 %6 %5 %8))))
 
 fn collect_opt_reg_deps(OptRegn Node {Bytes B})->{Bytes B}:
@@ -4309,7 +4254,7 @@ fn enqueue_node_deps([Bytes] I {Bytes B} [Bytes])->(* {Bytes B} [Bytes]):
       (%101 copy ^1)
       (%102 copy ^2)
       (%103 copy ^3)
-      (%1 >= %100 $1)
+      (%1 >= %100 %0)
       (br %1 b2 b3))
     (b2 ()
       (%2 tup %101 %102)
@@ -4323,13 +4268,11 @@ fn enqueue_node_deps([Bytes] I {Bytes B} [Bytes])->(* {Bytes B} [Bytes]):
       (%6 map_put %101 %5 true)
       (%7 list_push %102 %5)
       (%8 w+ %100 1)
-      (%9 w- $1 %8)
-      (%10 @pos_or0 %9)
+      (%10 w- %0 %8)
       (jmp (b1 %8 %6 %7 %10)))
     (b5 (B)
       (%11 w+ %100 1)
-      (%12 w- $1 %11)
-      (%13 @pos_or0 %12)
+      (%13 w- %0 %11)
       (jmp (b1 %11 %101 %102 %13))))
 
 fn node_cycle_bfs({Bytes Node} Bytes {Bytes B} [Bytes] I)->B:
@@ -4439,8 +4382,8 @@ fn chk_keep_type(ChkCtx I Coord)->(* ChkCtx I):
 type Scope = (* {S S} I I)
 fn scope_add(Scope S I [TypeEnt] [I])->Scope:
   (let ((parts (@parts_of $4 $2)))
-    (if (> parts (.1 $0)) (tup (.0 $0) (.1 $0) (sadd (.2 $0) 1))
-      (tup (map_put (.0 $0) $1 (@type_to_json 4096 $3 $2)) (- (.1 $0) parts) (.2 $0))))
+    (if (| (< parts 0) (> parts (.1 $0))) (tup (.0 $0) (.1 $0) (sadd (.2 $0) 1))
+      (tup (map_put (.0 $0) $1 (@type_to_json 4096 $3 $2)) (ssub (.1 $0) parts) (.2 $0))))
 fn scope_param(Scope I S [I] [TypeEnt] [I])->Scope:(@scope_add $0 (str_concat $2 (i64_to_str $1)) (@get_i $3 $1) $4 $5)
 ; The latest values first: they are the likeliest to matter when not all fit. $1 counts from the last register of $2.
 fn scope_reg(Scope I [I] {I RegDef} [[B]] I I [TypeEnt] [I])->Scope:
@@ -4991,7 +4934,7 @@ fn chk_prescan_insts(ChkCtx [Inst] I S I {I RegDef})->(* ChkCtx {I RegDef}):
       (%101 copy ^1)
       (%102 copy ^2)
       (%103 copy ^3)
-      (%1 >= %100 $2)
+      (%1 >= %100 %0)
       (br %1 b2 b3))
     (b2 ()
       (%2 tup %101 %102)
@@ -5007,8 +4950,7 @@ fn chk_prescan_insts(ChkCtx [Inst] I S I {I RegDef})->(* ChkCtx {I RegDef}):
       (%8 tup $4 %100 -1 %6)
       (%9 map_put %102 %7 %8)
       (%10 w+ %100 1)
-      (%11 w- $2 %10)
-      (%12 @pos_or0 %11)
+      (%12 w- %0 %10)
       (jmp (b1 %10 %101 %9 %12)))
     (b5 (RegDef)
       (%13 @get_inst $1 %100)
@@ -5022,8 +4964,7 @@ fn chk_prescan_insts(ChkCtx [Inst] I S I {I RegDef})->(* ChkCtx {I RegDef}):
       (%29 tup $4 %100 -1 %13)
       (%30 map_put %102 %14 %29)
       (%31 w+ %100 1)
-      (%32 w- $2 %31)
-      (%33 @pos_or0 %32)
+      (%33 w- %0 %31)
       (jmp (b1 %31 %28 %30 %33))))
 
 fn chk_prescan_blocks(ChkCtx [Block] I S)->(* ChkCtx {I RegDef}):
@@ -5037,7 +4978,7 @@ fn chk_prescan_blocks(ChkCtx [Block] I S)->(* ChkCtx {I RegDef}):
       (%101 copy ^1)
       (%102 copy ^2)
       (%103 copy ^3)
-      (%2 >= %100 $2)
+      (%2 >= %100 %1)
       (br %2 b2 b3))
     (b2 ()
       (%3 tup %101 %102)
@@ -5062,8 +5003,7 @@ fn chk_prescan_blocks(ChkCtx [Block] I S)->(* ChkCtx {I RegDef}):
       (%18 proj 0 %17)
       (%19 proj 1 %17)
       (%20 w+ %100 1)
-      (%21 w- $2 %20)
-      (%22 @pos_or0 %21)
+      (%22 w- %1 %20)
       (jmp (b1 %20 %18 %19 %22)))
     (b5 ()
       (%23 @get_block $1 %100)
@@ -5073,8 +5013,7 @@ fn chk_prescan_blocks(ChkCtx [Block] I S)->(* ChkCtx {I RegDef}):
       (%27 proj 0 %26)
       (%28 proj 1 %26)
       (%29 w+ %100 1)
-      (%30 w- $2 %29)
-      (%31 @pos_or0 %30)
+      (%31 w- %1 %29)
       (jmp (b1 %29 %27 %28 %31))))
 
 fn chk_branch_args_loop(ChkCtx [Opd] I [I] I [Block] S [[B]] {I RegDef} I I B Coord)->ChkCtx:
@@ -5086,7 +5025,7 @@ fn chk_branch_args_loop(ChkCtx [Opd] I [I] I [Block] S [[B]] {I RegDef} I I B Co
       (%100 copy ^0)
       (%101 copy ^1)
       (%102 copy ^2)
-      (%1 >= %100 $2)
+      (%1 >= %100 %0)
       (br %1 b2 b3))
     (b2 () (ret %101))
     (b3 ()
@@ -5096,8 +5035,7 @@ fn chk_branch_args_loop(ChkCtx [Opd] I [I] I [Block] S [[B]] {I RegDef} I I B Co
       (%5 @chk_expect_opd %101 %2 %4 $5 $6 $7 $8 $9 $10 $11 $12)
       (%6 proj 0 %5)
       (%7 w+ %100 1)
-      (%8 w- $2 %7)
-      (%9 @pos_or0 %8)
+      (%9 w- %0 %7)
       (jmp (b1 %7 %6 %9))))
 
 fn chk_branch_edge(ChkCtx BrTarget B I [Block] S [[B]] {I RegDef} I I B B I Coord)->(* ChkCtx I):
@@ -5162,7 +5100,7 @@ fn chk_match_arms_loop(ChkCtx [BrTarget] I [I] [Block] S [[B]] {I RegDef} I I B 
       (%101 copy ^1)
       (%102 copy ^2)
       (%103 copy ^3)
-      (%1 >= %100 $2)
+      (%1 >= %100 %0)
       (br %1 b2 b3))
     (b2 ()
       (%2 tup %101 %102)
@@ -5177,8 +5115,7 @@ fn chk_match_arms_loop(ChkCtx [BrTarget] I [I] [Block] S [[B]] {I RegDef} I I B 
       (%9 proj 0 %8)
       (%10 proj 1 %8)
       (%11 w+ %100 1)
-      (%12 w- $2 %11)
-      (%13 @pos_or0 %12)
+      (%13 w- %0 %11)
       (jmp (b1 %11 %9 %10 %13))))
 
 fn chk_block_insts_loop(ChkCtx [Inst] I [Block] S [[B]] {I RegDef} I B I)->(* ChkCtx {I RegDef} I):
@@ -5511,9 +5448,9 @@ fn region_values(OptRegn [I])->I:(match $0 ((_) 0) ((blocks) (fold blocks 0 @add
 ; Slots: the values in scope, the JSON values that may still come, and how many did not fit
 type Slots = (* [S] I I)
 fn slot_add(Slots S I S I [TypeEnt] [I])->Slots:
-  (let ((n (sadd (sadd 1 (@parts_of $6 $2)) $4)))
-    (if (> n (.1 $0)) (tup (.0 $0) (.1 $0) (sadd (.2 $0) 1))
-      (tup (list_push (.0 $0) (@cat5 $3 "\"ref\":" (@json_str $1) ",\"type\":" (str_concat (@type_to_json 4096 $5 $2) "}"))) (- (.1 $0) n) (.2 $0))))
+  (let ((parts (@parts_of $6 $2)) (n (sadd (sadd 1 parts) $4)))
+    (if (| (| (< parts 0) (< $4 0)) (> n (.1 $0))) (tup (.0 $0) (.1 $0) (sadd (.2 $0) 1))
+      (tup (list_push (.0 $0) (@cat5 $3 "\"ref\":" (@json_str $1) ",\"type\":" (str_concat (@type_to_json 4096 $5 $2) "}"))) (ssub (.1 $0) n) (.2 $0))))
 fn slot_param(Slots I S [I] [TypeEnt] [I])->Slots:(@slot_add $0 (str_concat $2 (i64_to_str $1)) (@get_i $3 $1) "{" 0 $4 $5)
 fn slot_reg(Slots I Module Node [[B]] {I RegDef} I I [I])->Slots:
   (let ((d (@get_reg_def $5 $1)))
@@ -5679,7 +5616,7 @@ fn is_all_hex_loop(Bytes I)->B:
     (b1 (I I) loop dec=^1
       (%100 copy ^0)
       (%101 copy ^1)
-      (%1 >= %100 $1)
+      (%1 >= %100 %0)
       (br %1 b2 b3))
     (b2 () (ret true))
     (b3 ()
@@ -5689,8 +5626,7 @@ fn is_all_hex_loop(Bytes I)->B:
     (b4 (U) (ret false))
     (b5 (I)
       (%4 w+ %100 1)
-      (%5 w- $1 %4)
-      (%6 @pos_or0 %5)
+      (%6 w- %0 %4)
       (jmp (b1 %4 %6))))
 
 fn match_hex_prefix_nodes([Bytes] I S)->[Bytes]:
@@ -5703,7 +5639,7 @@ fn match_hex_prefix_nodes([Bytes] I S)->[Bytes]:
       (%100 copy ^0)
       (%101 copy ^1)
       (%102 copy ^2)
-      (%2 >= %100 $1)
+      (%2 >= %100 %1)
       (br %2 b2 b3))
     (b2 () (ret %101))
     (b3 ()
@@ -5715,13 +5651,11 @@ fn match_hex_prefix_nodes([Bytes] I S)->[Bytes]:
       (%6 @get_bytes $0 %100)
       (%7 list_push %101 %6)
       (%8 w+ %100 1)
-      (%9 w- $1 %8)
-      (%10 @pos_or0 %9)
+      (%10 w- %1 %8)
       (jmp (b1 %8 %7 %10)))
     (b5 ()
       (%11 w+ %100 1)
-      (%12 w- $1 %11)
-      (%13 @pos_or0 %12)
+      (%13 w- %1 %11)
       (jmp (b1 %11 %101 %13))))
 
 fn resolve_module_node(Module S)->(+ U Node):
@@ -5757,7 +5691,7 @@ fn aliases_for_node_loop({S Bytes} [S] I Bytes)->[S]:
       (%100 copy ^0)
       (%101 copy ^1)
       (%102 copy ^2)
-      (%2 >= %100 $2)
+      (%2 >= %100 %1)
       (br %2 b2 b3))
     (b2 () (ret %101))
     (b3 ()
@@ -5769,13 +5703,11 @@ fn aliases_for_node_loop({S Bytes} [S] I Bytes)->[S]:
       (%6 @get_s $1 %100)
       (%7 list_push %101 %6)
       (%8 w+ %100 1)
-      (%9 w- $2 %8)
-      (%10 @pos_or0 %9)
+      (%10 w- %1 %8)
       (jmp (b1 %8 %7 %10)))
     (b5 ()
       (%11 w+ %100 1)
-      (%12 w- $2 %11)
-      (%13 @pos_or0 %12)
+      (%13 w- %1 %11)
       (jmp (b1 %11 %101 %13))))
 
 fn graph_nodes_loop(Module [Bytes] I [S])->[S]:
@@ -5788,7 +5720,7 @@ fn graph_nodes_loop(Module [Bytes] I [S])->[S]:
       (%100 copy ^0)
       (%101 copy ^1)
       (%102 copy ^2)
-      (%2 >= %100 $2)
+      (%2 >= %100 %1)
       (br %2 b2 b3))
     (b2 () (ret %101))
     (b3 ()
@@ -5796,8 +5728,7 @@ fn graph_nodes_loop(Module [Bytes] I [S])->[S]:
       (%4 @graph_one_node_json $0 %3 $3)
       (%5 list_push %101 %4)
       (%6 w+ %100 1)
-      (%7 w- $2 %6)
-      (%8 @pos_or0 %7)
+      (%8 w- %1 %6)
       (jmp (b1 %6 %5 %8))))
 
 fn graph_one_node_json(Module Bytes [S])->S:
@@ -5836,7 +5767,7 @@ fn bytes_list_contains([Bytes] I Bytes)->B:
     (b1 (I I) loop dec=^1
       (%100 copy ^0)
       (%101 copy ^1)
-      (%1 >= %100 $1)
+      (%1 >= %100 %0)
       (br %1 b2 b3))
     (b2 () (ret false))
     (b3 ()
@@ -5846,8 +5777,7 @@ fn bytes_list_contains([Bytes] I Bytes)->B:
     (b4 () (ret true))
     (b5 ()
       (%4 w+ %100 1)
-      (%5 w- $1 %4)
-      (%6 @pos_or0 %5)
+      (%6 w- %0 %4)
       (jmp (b1 %4 %6))))
 
 fn find_direct_callers({Bytes Node} [Bytes] I Bytes)->[Bytes]:
@@ -5860,7 +5790,7 @@ fn find_direct_callers({Bytes Node} [Bytes] I Bytes)->[Bytes]:
       (%100 copy ^0)
       (%101 copy ^1)
       (%102 copy ^2)
-      (%2 >= %100 $2)
+      (%2 >= %100 %1)
       (br %2 b2 b3))
     (b2 () (ret %101))
     (b3 ()
@@ -5874,13 +5804,11 @@ fn find_direct_callers({Bytes Node} [Bytes] I Bytes)->[Bytes]:
       (%8 @get_bytes $1 %100)
       (%9 list_push %101 %8)
       (%10 w+ %100 1)
-      (%11 w- $2 %10)
-      (%12 @pos_or0 %11)
+      (%12 w- %1 %10)
       (jmp (b1 %10 %9 %12)))
     (b5 ()
       (%13 w+ %100 1)
-      (%14 w- $2 %13)
-      (%15 @pos_or0 %14)
+      (%15 w- %1 %13)
       (jmp (b1 %13 %101 %15))))
 
 fn filter_test_nodes_loop({Bytes Node} [Bytes] I)->[Bytes]:
@@ -5893,7 +5821,7 @@ fn filter_test_nodes_loop({Bytes Node} [Bytes] I)->[Bytes]:
       (%100 copy ^0)
       (%101 copy ^1)
       (%102 copy ^2)
-      (%2 >= %100 $2)
+      (%2 >= %100 %1)
       (br %2 b2 b3))
     (b2 () (ret %101))
     (b3 ()
@@ -5906,13 +5834,11 @@ fn filter_test_nodes_loop({Bytes Node} [Bytes] I)->[Bytes]:
       (%7 @get_bytes $1 %100)
       (%8 list_push %101 %7)
       (%9 w+ %100 1)
-      (%10 w- $2 %9)
-      (%11 @pos_or0 %10)
+      (%11 w- %1 %9)
       (jmp (b1 %9 %8 %11)))
     (b5 ()
       (%12 w+ %100 1)
-      (%13 w- $2 %12)
-      (%14 @pos_or0 %13)
+      (%14 w- %1 %12)
       (jmp (b1 %12 %101 %14))))
 
 fn affected_tests_bfs({Bytes Node} [Bytes] I Bytes I)->{Bytes B}:
@@ -5964,7 +5890,7 @@ fn query_deps_json_loop(Module [Bytes] I)->[S]:
       (%100 copy ^0)
       (%101 copy ^1)
       (%102 copy ^2)
-      (%2 >= %100 $2)
+      (%2 >= %100 %1)
       (br %2 b2 b3))
     (b2 () (ret %101))
     (b3 ()
@@ -5974,15 +5900,13 @@ fn query_deps_json_loop(Module [Bytes] I)->[S]:
       (match %5 b4 b5))
     (b4 (U)
       (%6 w+ %100 1)
-      (%7 w- $2 %6)
-      (%8 @pos_or0 %7)
+      (%8 w- %1 %6)
       (jmp (b1 %6 %101 %8)))
     (b5 (Node)
       (%9 @query_one_dep_json $0 ^0)
       (%10 list_push %101 %9)
       (%11 w+ %100 1)
-      (%12 w- $2 %11)
-      (%13 @pos_or0 %12)
+      (%13 w- %1 %11)
       (jmp (b1 %11 %10 %13))))
 
 fn opt_alias_json({Bytes S} Bytes)->S:
@@ -6010,7 +5934,7 @@ fn query_callers_json_loop(Module [Bytes] I)->[S]:
       (%100 copy ^0)
       (%101 copy ^1)
       (%102 copy ^2)
-      (%2 >= %100 $2)
+      (%2 >= %100 %1)
       (br %2 b2 b3))
     (b2 () (ret %101))
     (b3 ()
@@ -6034,8 +5958,7 @@ fn query_callers_json_loop(Module [Bytes] I)->[S]:
       (%20 @cat3 %19 %14 %18)
       (%21 list_push %101 %20)
       (%22 w+ %100 1)
-      (%23 w- $2 %22)
-      (%24 @pos_or0 %23)
+      (%24 w- %1 %22)
       (jmp (b1 %22 %21 %24))))
 
 fn query_tests_json_loop(Module [Bytes] I)->[S]:
@@ -6048,7 +5971,7 @@ fn query_tests_json_loop(Module [Bytes] I)->[S]:
       (%100 copy ^0)
       (%101 copy ^1)
       (%102 copy ^2)
-      (%2 >= %100 $2)
+      (%2 >= %100 %1)
       (br %2 b2 b3))
     (b2 () (ret %101))
     (b3 ()
@@ -6063,8 +5986,7 @@ fn query_tests_json_loop(Module [Bytes] I)->[S]:
       (%11 @cat5 %8 %5 %9 %7 %10)
       (%12 list_push %101 %11)
       (%13 w+ %100 1)
-      (%14 w- $2 %13)
-      (%15 @pos_or0 %14)
+      (%15 w- %1 %13)
       (jmp (b1 %13 %12 %15))))
 
 fn module_query_json(Module S)->(+ Diag S):
@@ -6424,7 +6346,7 @@ fn val_bytes([ValSlot] I)->Bytes:(.5 (@get_val_slot $0 (>>> $1 1)))
 fn val_kind([ValSlot] I)->I:
   (if (!= (band $1 1) 0) 2 (.0 (@get_val_slot $0 (>>> $1 1))))
 
-fn val_cmp_list_loop(I [ValSlot] [I] [I] I)->I ~ (clamp $0 0 1000000000000):
+fn val_cmp_list_loop(I [ValSlot] [I] [I] I)->I ~ (clamp (w- $0 1) 1 9223372036854775807):
   (cfg
     (b0 ()
       (%0 @pos_or0 $4)
@@ -6449,7 +6371,7 @@ fn val_cmp_list_loop(I [ValSlot] [I] [I] I)->I ~ (clamp $0 0 1000000000000):
       (%11 @pos_or0 %10)
       (jmp (b1 %9 %11))))
 
-fn val_cmp_pairs_loop(I [ValSlot] [(* I I)] [(* I I)] I)->I ~ (clamp $0 0 1000000000000):
+fn val_cmp_pairs_loop(I [ValSlot] [(* I I)] [(* I I)] I)->I ~ (clamp (w- $0 1) 1 9223372036854775807):
   (cfg
     (b0 ()
       (%0 @pos_or0 $4)
@@ -6488,7 +6410,7 @@ fn val_cmp_pairs_loop(I [ValSlot] [(* I I)] [(* I I)] I)->I ~ (clamp $0 0 100000
 
 fn i64_cmp_val(I I)->I:(if (== $0 $1) 0 (if (< $0 $1) -1 1))
 
-fn val_cmp(I [ValSlot] I I)->I ~ (clamp $0 0 1000000000000):
+fn val_cmp(I [ValSlot] I I)->I ~ (clamp (ssub $0 1) 0 9223372036854775807):
   (if (| (<= $0 8) (== $2 $3))
     (if (== $2 $3) 0 (@walk_ended))
     (if (& (!= (band $2 1) 0) (!= (band $3 1) 0))
@@ -6540,11 +6462,16 @@ fn vm_map_bsearch([ValSlot] [(* I I)] I)->(* B I):
   (let ((n (list_len $1)))
     (@vm_map_bsearch_loop $0 $1 $2 0 n))
 
+; A signed interval can have unsigned width up to 2^64-1. Rank by
+; width below four, and by three plus the top 62 bits otherwise.
 fn vm_map_bsearch_loop([ValSlot] [(* I I)] I I I)->(* B I):
   (cfg
     (b0 ()
       (%0 w- $4 $3)
-      (%1 @pos_or0 %0)
+      (%40 >>> %0 2)
+      (%41 == %40 0)
+      (%42 w+ %40 3)
+      (%1 sel %41 %0 %42)
       (jmp (b1 $3 $4 %1)))
     (b1 (I I I) loop dec=^2
       (%100 copy ^0)
@@ -6586,15 +6513,18 @@ fn vm_map_bsearch_loop([ValSlot] [(* I I)] I I I)->(* B I):
       (%23 sel %21 %22 %100)
       (%24 sel %21 %101 %17)
       (%25 w- %24 %23)
-      (%26 @pos_or0 %25)
+      (%44 >>> %25 2)
+      (%45 == %44 0)
+      (%46 w+ %44 3)
+      (%26 sel %45 %25 %46)
       (jmp (b1 %23 %24 %26))))
 
+; The last push exits directly. Even a maximum signed count needs no n+1 rank.
 fn pairs_insert_at_loop([(* I I)] I I (* I I))->[(* I I)]:
   (cfg
     (b0 ()
       (%0 list_new (* I I))
-      (%1 w+ $1 1)
-      (%2 @pos_or0 %1)
+      (%2 @pos_or0 $1)
       (jmp (b1 0 %0 %2)))
     (b1 (I [(* I I)] I) loop dec=^2
       (%100 copy ^0)
@@ -6608,22 +6538,24 @@ fn pairs_insert_at_loop([(* I I)] I I (* I I))->[(* I I)]:
       (br %4 b4 b5))
     (b4 ()
       (%5 list_push %101 $3)
-      (%6 w+ %100 1)
-      (%7 w+ $1 1)
-      (%8 w- %7 %6)
-      (%9 @pos_or0 %8)
-      (jmp (b1 %6 %5 %9)))
+      (jmp (b6 %5)))
     (b5 ()
       (%10 < %100 $2)
       (%11 w- %100 1)
       (%12 sel %10 %100 %11)
       (%13 @get_pair $0 %12)
       (%14 list_push %101 %13)
+      (jmp (b6 %14)))
+    (b6 ([(* I I)])
+      (%20 copy ^0)
+      (%21 == %100 $1)
+      (br %21 b7 b8))
+    (b7 () (ret %20))
+    (b8 ()
       (%15 w+ %100 1)
-      (%16 w+ $1 1)
-      (%17 w- %16 %15)
+      (%17 w- $1 %15)
       (%18 @pos_or0 %17)
-      (jmp (b1 %15 %14 %18))))
+      (jmp (b1 %15 %20 %18))))
 
 fn pairs_remove_at_loop([(* I I)] I I)->[(* I I)]:
   (cfg
@@ -6635,7 +6567,7 @@ fn pairs_remove_at_loop([(* I I)] I I)->[(* I I)]:
       (%100 copy ^0)
       (%101 copy ^1)
       (%102 copy ^2)
-      (%2 >= %100 $1)
+      (%2 >= %100 %1)
       (br %2 b2 b3))
     (b2 () (ret %101))
     (b3 ()
@@ -6643,15 +6575,13 @@ fn pairs_remove_at_loop([(* I I)] I I)->[(* I I)]:
       (br %3 b4 b5))
     (b4 ()
       (%4 w+ %100 1)
-      (%5 w- $1 %4)
-      (%6 @pos_or0 %5)
+      (%6 w- %1 %4)
       (jmp (b1 %4 %101 %6)))
     (b5 ()
       (%7 @get_pair $0 %100)
       (%8 list_push %101 %7)
       (%9 w+ %100 1)
-      (%10 w- $1 %9)
-      (%11 @pos_or0 %10)
+      (%11 w- %1 %9)
       (jmp (b1 %9 %8 %11))))
 
 fn pairs_keys_loop([(* I I)] I)->[I]:
@@ -6664,7 +6594,7 @@ fn pairs_keys_loop([(* I I)] I)->[I]:
       (%100 copy ^0)
       (%101 copy ^1)
       (%102 copy ^2)
-      (%2 >= %100 $1)
+      (%2 >= %100 %1)
       (br %2 b2 b3))
     (b2 () (ret %101))
     (b3 ()
@@ -6672,8 +6602,7 @@ fn pairs_keys_loop([(* I I)] I)->[I]:
       (%4 proj 0 %3)
       (%5 list_push %101 %4)
       (%6 w+ %100 1)
-      (%7 w- $1 %6)
-      (%8 @pos_or0 %7)
+      (%8 w- %1 %6)
       (jmp (b1 %6 %5 %8))))
 
 fn vm_map_put_pairs([ValSlot] [(* I I)] I I)->[(* I I)]:
@@ -6690,7 +6619,7 @@ fn vm_map_del_pairs([ValSlot] [(* I I)] I)->[(* I I)]:
 
 ; --- Value JSON Serialization, Display, Runtime Type & JSON Deserialization ---
 
-fn val_to_json(I [ValSlot] I)->S ~ (clamp $0 0 1000000):
+fn val_to_json(I [ValSlot] I)->S ~ (clamp (ssub $0 1) 0 9223372036854775807):
   (if (<= $0 8) "null"
     (if (!= (band $2 1) 0)
       (i64_to_str (>> $2 1))
@@ -6714,7 +6643,7 @@ fn val_to_json(I [ValSlot] I)->S ~ (clamp $0 0 1000000):
             (let ((ps (.7 sl)))
               (@cat3 "{\"map\":" (@json_arr (@pairs_to_json_list (w- $0 1) $1 ps (list_len ps))) "}")))))))
 
-fn vals_to_json_list(I [ValSlot] [I] I)->[S] ~ (clamp $0 0 1000000):
+fn vals_to_json_list(I [ValSlot] [I] I)->[S] ~ (clamp (w- $0 1) 1 9223372036854775807):
   (cfg
     (b0 ()
       (%0 list_new S)
@@ -6737,7 +6666,7 @@ fn vals_to_json_list(I [ValSlot] [I] I)->[S] ~ (clamp $0 0 1000000):
       (%8 @pos_or0 %7)
       (jmp (b1 %6 %5 %8))))
 
-fn pairs_to_json_list(I [ValSlot] [(* I I)] I)->[S] ~ (clamp $0 0 1000000):
+fn pairs_to_json_list(I [ValSlot] [(* I I)] I)->[S] ~ (clamp (w- $0 1) 1 9223372036854775807):
   (cfg
     (b0 ()
       (%0 list_new S)
@@ -6781,7 +6710,7 @@ fn val_display([ValSlot] I)->S:
         (4 (.4 sl))
         (_ (@val_to_json 4096 $0 $1)))))
 
-fn val_runtime_type(I VmSt I PrimTys)->(* VmSt I) ~ (clamp $0 0 1000000):
+fn val_runtime_type(I VmSt I PrimTys)->(* VmSt I) ~ (clamp (ssub $0 1) 0 9223372036854775807):
   (if (<= $0 8) (tup $1 -1)
     (if (!= (band $2 1) 0)
       (tup $1 (.2 $3))
@@ -6813,7 +6742,7 @@ fn val_runtime_type(I VmSt I PrimTys)->(* VmSt I) ~ (clamp $0 0 1000000):
                   (@vm_intern_ty $1 19 (list I (.1 sl) (.2 sl)))))))
           (_ (tup $1 -1))))))
 
-fn vals_runtime_types_loop(I VmSt [I] I PrimTys)->(* VmSt [I]) ~ (clamp $0 0 1000000):
+fn vals_runtime_types_loop(I VmSt [I] I PrimTys)->(* VmSt [I]) ~ (clamp (w- $0 1) 1 9223372036854775807):
   (cfg
     (b0 ()
       (%0 list_new I)
@@ -6841,7 +6770,7 @@ fn vals_runtime_types_loop(I VmSt [I] I PrimTys)->(* VmSt [I]) ~ (clamp $0 0 100
       (%11 @pos_or0 %10)
       (jmp (b1 %9 %6 %8 %11))))
 
-fn val_from_json_node(I VmSt [JNode] I I PrimTys)->(+ S (* VmSt I)) ~ (clamp $0 0 1000000):
+fn val_from_json_node(I VmSt [JNode] I I PrimTys)->(+ S (* VmSt I)) ~ (clamp (ssub $0 2) 0 9223372036854775807):
   (if (<= $0 8)
     (err "E_ARG_JSON: maximum value nesting depth exceeded")
     (let ((te (@get_type_ent (.1 $1) $4))
@@ -6932,7 +6861,7 @@ fn val_from_json_node(I VmSt [JNode] I I PrimTys)->(+ S (* VmSt I)) ~ (clamp $0 
                       (err "E_ARG_JSON: expected {\"map\":[[k,v],...]} for non-str map"))))))))
         (_ (err "E_ARG_JSON: unsupported target parameter type")))))
 
-fn vals_from_json_tuple_loop(I VmSt [JNode] [I] [I] I PrimTys)->(+ S (* VmSt [I])) ~ (clamp $0 0 1000000):
+fn vals_from_json_tuple_loop(I VmSt [JNode] [I] [I] I PrimTys)->(+ S (* VmSt [I])) ~ (clamp (ssub (w- $0 1) 1) 1 9223372036854775807):
   (cfg
     (b0 ()
       (%0 list_new I)
@@ -6967,7 +6896,7 @@ fn vals_from_json_tuple_loop(I VmSt [JNode] [I] [I] I PrimTys)->(+ S (* VmSt [I]
       (%14 @pos_or0 %13)
       (jmp (b1 %12 %9 %11 %14))))
 
-fn vals_from_json_list_loop(I VmSt [JNode] [I] I I PrimTys)->(+ S (* VmSt [I])) ~ (clamp $0 0 1000000):
+fn vals_from_json_list_loop(I VmSt [JNode] [I] I I PrimTys)->(+ S (* VmSt [I])) ~ (clamp (ssub (w- $0 1) 1) 1 9223372036854775807):
   (cfg
     (b0 ()
       (%0 list_new I)
@@ -7001,7 +6930,7 @@ fn vals_from_json_list_loop(I VmSt [JNode] [I] I I PrimTys)->(+ S (* VmSt [I])) 
       (%13 @pos_or0 %12)
       (jmp (b1 %11 %8 %10 %13))))
 
-fn val_from_json_map_one(I VmSt [JNode] I I I PrimTys [(* I I)])->(+ S (* VmSt [(* I I)])) ~ (clamp $0 0 1000000):
+fn val_from_json_map_one(I VmSt [JNode] I I I PrimTys [(* I I)])->(+ S (* VmSt [(* I I)])) ~ (clamp (ssub (w- $0 1) 1) 1 9223372036854775807):
   (let ((pnd (@jnode_u $2 $3)))
     (if (| (!= (.0 pnd) 4) (!= (list_len (.3 pnd)) 2))
       (err "E_ARG_JSON: map entry must be [key, val]")
@@ -7011,7 +6940,7 @@ fn val_from_json_map_one(I VmSt [JNode] I I I PrimTys [(* I I)])->(+ S (* VmSt [
             (ps1 (@vm_map_put_pairs (.0 st2) $7 (.1 rk) (.1 rv))))
         (ok (tup st2 ps1)))))
 
-fn vals_from_json_map_loop(I VmSt [JNode] [I] I I I PrimTys)->(+ S (* VmSt [(* I I)])) ~ (clamp $0 0 1000000):
+fn vals_from_json_map_loop(I VmSt [JNode] [I] I I I PrimTys)->(+ S (* VmSt [(* I I)])) ~ (clamp (w- $0 2) 2 9223372036854775807):
   (cfg
     (b0 ()
       (%0 list_new (* I I))
@@ -7044,14 +6973,14 @@ fn vals_from_json_map_loop(I VmSt [JNode] [I] I I I PrimTys)->(+ S (* VmSt [(* I
       (%12 @pos_or0 %11)
       (jmp (b1 %10 %8 %9 %12))))
 
-fn val_from_json_strobj_one(I VmSt [JNode] S I I PrimTys [(* I I)])->(+ S (* VmSt [(* I I)])) ~ (clamp $0 0 1000000):
+fn val_from_json_strobj_one(I VmSt [JNode] S I I PrimTys [(* I I)])->(+ S (* VmSt [(* I I)])) ~ (clamp (ssub (w- $0 1) 1) 1 9223372036854775807):
   (let ((rk (@vm_mk_str $1 $3 $6))
         (rv (@val_from_json_node (w- $0 1) (.0 rk) $2 $4 $5 $6)?)
         (st2 (.0 rv))
         (ps1 (@vm_map_put_pairs (.0 st2) $7 (.1 rk) (.1 rv))))
     (ok (tup st2 ps1)))
 
-fn vals_from_json_strobj_loop(I VmSt [JNode] {S I} [S] I I PrimTys)->(+ S (* VmSt [(* I I)])) ~ (clamp $0 0 1000000):
+fn vals_from_json_strobj_loop(I VmSt [JNode] {S I} [S] I I PrimTys)->(+ S (* VmSt [(* I I)])) ~ (clamp (w- $0 2) 2 9223372036854775807):
   (cfg
     (b0 ()
       (%0 list_new (* I I))
@@ -7155,7 +7084,7 @@ fn reg_env_read_opds_loop(RegEnv [Opd] I)->[I]:
       (%100 copy ^0)
       (%101 copy ^1)
       (%102 copy ^2)
-      (%2 >= %100 $2)
+      (%2 >= %100 %1)
       (br %2 b2 b3))
     (b2 () (ret %101))
     (b3 ()
@@ -7163,8 +7092,7 @@ fn reg_env_read_opds_loop(RegEnv [Opd] I)->[I]:
       (%4 @reg_env_read $0 %3)
       (%5 list_push %101 %4)
       (%6 w+ %100 1)
-      (%7 w- $2 %6)
-      (%8 @pos_or0 %7)
+      (%8 w- %1 %6)
       (jmp (b1 %6 %5 %8))))
 
 ; Note: Opd::I64(n) can hold full 64-bit literals outside 63-bit inline range, so use vm_read_opd!
@@ -7262,15 +7190,14 @@ fn vm_pop_frame_loop([Frame] I)->[Frame]:
       (%100 copy ^0)
       (%101 copy ^1)
       (%102 copy ^2)
-      (%2 >= %100 $1)
+      (%2 >= %100 %1)
       (br %2 b2 b3))
     (b2 () (ret %101))
     (b3 ()
       (%3 @get_frame $0 %100)
       (%4 list_push %101 %3)
       (%5 w+ %100 1)
-      (%6 w- $1 %5)
-      (%7 @pos_or0 %6)
+      (%6 w- %1 %5)
       (jmp (b1 %5 %4 %6))))
 
 fn vm_pop_frame(VmSt)->VmSt:
@@ -7288,7 +7215,7 @@ fn witness_locals_params([ValSlot] [I] I {S S})->{S S}:
       (%100 copy ^0)
       (%101 copy ^1)
       (%102 copy ^2)
-      (%1 >= %100 $2)
+      (%1 >= %100 %0)
       (br %1 b2 b3))
     (b2 () (ret %101))
     (b3 ()
@@ -7299,8 +7226,7 @@ fn witness_locals_params([ValSlot] [I] I {S S})->{S S}:
       (%6 @val_to_json 4096 $0 %2)
       (%7 map_put %101 %5 %6)
       (%8 w+ %100 1)
-      (%9 w- $2 %8)
-      (%10 @pos_or0 %9)
+      (%10 w- %0 %8)
       (jmp (b1 %8 %7 %10))))
 
 fn witness_locals_bparams([ValSlot] [I] I {S S})->{S S}:
@@ -7312,7 +7238,7 @@ fn witness_locals_bparams([ValSlot] [I] I {S S})->{S S}:
       (%100 copy ^0)
       (%101 copy ^1)
       (%102 copy ^2)
-      (%1 >= %100 $2)
+      (%1 >= %100 %0)
       (br %1 b2 b3))
     (b2 () (ret %101))
     (b3 ()
@@ -7323,8 +7249,7 @@ fn witness_locals_bparams([ValSlot] [I] I {S S})->{S S}:
       (%6 @val_to_json 4096 $0 %2)
       (%7 map_put %101 %5 %6)
       (%8 w+ %100 1)
-      (%9 w- $2 %8)
-      (%10 @pos_or0 %9)
+      (%10 w- %0 %8)
       (jmp (b1 %8 %7 %10))))
 
 fn witness_locals_regs([ValSlot] [I] I {S S})->{S S}:
@@ -7336,7 +7261,7 @@ fn witness_locals_regs([ValSlot] [I] I {S S})->{S S}:
       (%100 copy ^0)
       (%101 copy ^1)
       (%102 copy ^2)
-      (%1 >= %100 $2)
+      (%1 >= %100 %0)
       (br %1 b2 b3))
     (b2 () (ret %101))
     (b3 ()
@@ -7351,13 +7276,11 @@ fn witness_locals_regs([ValSlot] [I] I {S S})->{S S}:
       (%8 @val_to_json 4096 $0 %4)
       (%9 map_put %101 %7 %8)
       (%10 w+ %100 1)
-      (%11 w- $2 %10)
-      (%12 @pos_or0 %11)
+      (%12 w- %0 %10)
       (jmp (b1 %10 %9 %12)))
     (b5 ()
       (%13 w+ %100 1)
-      (%14 w- $2 %13)
-      (%15 @pos_or0 %14)
+      (%15 w- %0 %13)
       (jmp (b1 %13 %101 %15))))
 
 fn witness_operands_loop(VmSt RegEnv [Opd] I PrimTys)->(* VmSt [S]):
@@ -7371,7 +7294,7 @@ fn witness_operands_loop(VmSt RegEnv [Opd] I PrimTys)->(* VmSt [S]):
       (%101 copy ^1)
       (%102 copy ^2)
       (%103 copy ^3)
-      (%2 >= %100 $3)
+      (%2 >= %100 %1)
       (br %2 b2 b3))
     (b2 ()
       (%3 tup %101 %102)
@@ -7383,8 +7306,7 @@ fn witness_operands_loop(VmSt RegEnv [Opd] I PrimTys)->(* VmSt [S]):
       (%7 proj 1 %5)
       (%8 list_push %102 %7)
       (%9 w+ %100 1)
-      (%10 w- $3 %9)
-      (%11 @pos_or0 %10)
+      (%11 w- %1 %9)
       (jmp (b1 %9 %6 %8 %11))))
 
 fn witness_one_operand(VmSt RegEnv Opd PrimTys)->(* VmSt S):
@@ -7421,7 +7343,7 @@ fn witness_frames_loop([ValSlot] Module [Frame] I)->[S]:
       (%100 copy ^0)
       (%101 copy ^1)
       (%102 copy ^2)
-      (%2 >= %100 $3)
+      (%2 >= %100 %1)
       (br %2 b2 b3))
     (b2 () (ret %101))
     (b3 ()
@@ -7429,8 +7351,7 @@ fn witness_frames_loop([ValSlot] Module [Frame] I)->[S]:
       (%4 @witness_frame_json $0 $1 %3)
       (%5 list_push %101 %4)
       (%6 w+ %100 1)
-      (%7 w- $3 %6)
-      (%8 @pos_or0 %7)
+      (%8 w- %1 %6)
       (jmp (b1 %6 %5 %8))))
 
 ; The precondition of $1 is broken, in words. The call is wrong, not what it calls, so this names the caller. A function that a front end added, for `map`
@@ -7628,7 +7549,7 @@ fn find_inst_by_dst_in_insts([Inst] I I)->(+ U Inst):
     (b1 (I I) loop dec=^1
       (%100 copy ^0)
       (%101 copy ^1)
-      (%1 >= %100 $1)
+      (%1 >= %100 %0)
       (br %1 b2 b3))
     (b2 ()
       (%2 inj 0 (+ U Inst) unit)
@@ -7644,8 +7565,7 @@ fn find_inst_by_dst_in_insts([Inst] I I)->(+ U Inst):
       (ret %7))
     (b5 ()
       (%8 w+ %100 1)
-      (%9 w- $1 %8)
-      (%10 @pos_or0 %9)
+      (%10 w- %0 %8)
       (jmp (b1 %8 %10))))
 
 fn find_inst_by_dst_in_region([Block] I I)->(+ U Inst):
@@ -7656,7 +7576,7 @@ fn find_inst_by_dst_in_region([Block] I I)->(+ U Inst):
     (b1 (I I) loop dec=^1
       (%100 copy ^0)
       (%101 copy ^1)
-      (%1 >= %100 $1)
+      (%1 >= %100 %0)
       (br %1 b2 b3))
     (b2 ()
       (%2 inj 0 (+ U Inst) unit)
@@ -7669,8 +7589,7 @@ fn find_inst_by_dst_in_region([Block] I I)->(+ U Inst):
       (match %6 b4 b5))
     (b4 (U)
       (%7 w+ %100 1)
-      (%8 w- $1 %7)
-      (%9 @pos_or0 %8)
+      (%9 w- %0 %7)
       (jmp (b1 %7 %9)))
     (b5 (Inst)
       (%10 inj 1 (+ U Inst) ^0)
@@ -7684,7 +7603,7 @@ fn vm_set_cdepth(VmSt I)->VmSt:
 fn vm_append_output(VmSt S)->VmSt:
   (tup (.0 $0) (.1 $0) (.2 $0) (.3 $0) (.4 $0) (.5 $0) (@cat3 (.6 $0) $1 "\n") (.7 $0) (.8 $0) (.9 $0))
 
-fn vm_exec_inst(I VmSt VmCtx Node [Block] Inst RegEnv (+ U I))->EvalRes ~ (clamp $0 0 100000000):
+fn vm_exec_inst(I VmSt VmCtx Node [Block] Inst RegEnv (+ U I))->EvalRes ~ (clamp (ssub $0 7) 0 9223372036854775807):
   (let ((prims (.3 $2))
         (cfg (.1 $2))
         (mocks (.2 $2))
@@ -8281,7 +8200,7 @@ fn vm_eval_insts_loop(I VmSt VmCtx Node [Block] [Inst] I RegEnv (+ U I))->(+ (* 
     (err (@vm_fail $1 $2 $3 "E_RESOURCE" "VM internal call fuel exhausted" (@mk_coord_block (.0 $7) (.5 $7)) (list Opd) $7))
     (@vm_eval_insts_cfg (w- $0 1) $1 $2 $3 $4 $5 $6 $7 $8 0))
 
-fn vm_eval_inst_one(I VmSt VmCtx Node [Block] Inst RegEnv (+ U I))->(+ (* Diag VmSt) (* RegEnv VmSt)) ~ (clamp $0 0 100000000):
+fn vm_eval_inst_one(I VmSt VmCtx Node [Block] Inst RegEnv (+ U I))->(+ (* Diag VmSt) (* RegEnv VmSt)) ~ (clamp (ssub $0 7) 0 9223372036854775807):
   (let ((dst (.0 $5))
         (ic (@mk_coord_inst (.0 $6) (.5 $6) dst (@inst_name (.1 $5) (.2 $5))))
         (st1 (@vm_tick $1 $2 $3 ic $6)?))
@@ -8292,7 +8211,7 @@ fn vm_eval_inst_one(I VmSt VmCtx Node [Block] Inst RegEnv (+ U I))->(+ (* Diag V
             (env1 (tup (.0 $6) (.1 $6) (.2 $6) (.3 $6) regs1 (.5 $6))))
         (ok (tup env1 (.1 rv))))))
 
-fn vm_eval_insts_cfg(I VmSt VmCtx Node [Block] [Inst] I RegEnv (+ U I) I)->(+ (* Diag VmSt) (* RegEnv VmSt)) ~ (clamp $0 0 100000000):
+fn vm_eval_insts_cfg(I VmSt VmCtx Node [Block] [Inst] I RegEnv (+ U I) I)->(+ (* Diag VmSt) (* RegEnv VmSt)) ~ (clamp (ssub (w- $0 1) 6) 1 9223372036854775807):
   (cfg
     (b0 ()
       (%0 @pos_or0 $6)
@@ -8398,7 +8317,7 @@ fn blocks_have_loop_dec([Block] I)->B:
     (b1 (I I) loop dec=^1
       (%100 copy ^0)
       (%101 copy ^1)
-      (%1 >= %100 $1)
+      (%1 >= %100 %0)
       (br %1 b2 b3))
     (b2 () (ret false))
     (b3 ()
@@ -8408,16 +8327,14 @@ fn blocks_have_loop_dec([Block] I)->B:
       (match %4 b4 b5))
     (b4 (U)
       (%5 w+ %100 1)
-      (%6 w- $1 %5)
-      (%7 @pos_or0 %6)
+      (%7 w- %0 %5)
       (jmp (b1 %5 %7)))
     (b5 (Opd)
       (br %3 b6 b7))
     (b6 () (ret true))
     (b7 ()
       (%8 w+ %100 1)
-      (%9 w- $1 %8)
-      (%10 @pos_or0 %9)
+      (%10 w- %0 %8)
       (jmp (b1 %8 %10))))
 
 ; BlockStepOut:
@@ -8456,15 +8373,14 @@ fn precompute_module_doms_loop({Bytes Node} [Bytes] I)->{Bytes [[B]]}:
       (%100 copy ^0)
       (%101 copy ^1)
       (%102 copy ^2)
-      (%2 >= %100 $2)
+      (%2 >= %100 %1)
       (br %2 b2 b3))
     (b2 () (ret %101))
     (b3 ()
       (%3 @get_bytes $1 %100)
       (%4 @precompute_module_doms_one $0 %3 %101)
       (%5 w+ %100 1)
-      (%6 w- $2 %5)
-      (%7 @pos_or0 %6)
+      (%7 w- %1 %5)
       (jmp (b1 %5 %4 %7))))
 
 fn precompute_module_doms(Module)->{Bytes [[B]]}:
@@ -8475,7 +8391,7 @@ fn precompute_module_doms(Module)->{Bytes [[B]]}:
 fn mk_vm_ctx(Module VmCfg Mocks PrimTys)->VmCtx:
   (tup $0 $1 $2 $3 (@precompute_module_doms $0) (list Frame) 0 false)
 
-fn vm_eval_one_block(I VmSt VmCtx Node [Block] [[B]] S [I] I I I [I] [I] {I I} (+ U I) I)->(+ (* Diag VmSt) BlockCont) ~ (clamp $0 0 100000000):
+fn vm_eval_one_block(I VmSt VmCtx Node [Block] [[B]] S [I] I I I [I] [I] {I I} (+ U I) I)->(+ (* Diag VmSt) BlockCont) ~ (clamp (ssub $0 7) 0 9223372036854775807):
   (if (<= $0 16)
     (let ((env0 (tup $6 $7 $8 $11 $12 $9)))
       (err (@vm_fail $1 $2 $3 "E_RESOURCE" "VM internal call fuel exhausted" (@mk_coord_block $6 $9) (list Opd) env0)))
@@ -8585,18 +8501,17 @@ fn prepend_i(I [I] I)->[I]:
       (%100 copy ^0)
       (%101 copy ^1)
       (%102 copy ^2)
-      (%2 >= %100 $2)
+      (%2 >= %100 %1)
       (br %2 b2 b3))
     (b2 () (ret %101))
     (b3 ()
       (%3 @get_i $1 %100)
       (%4 list_push %101 %3)
       (%5 w+ %100 1)
-      (%6 w- $2 %5)
-      (%7 @pos_or0 %6)
+      (%7 w- %1 %5)
       (jmp (b1 %5 %4 %7))))
 
-fn vm_eval_region(I VmSt VmCtx Node [Block] S [I] I (+ U I))->EvalRes ~ (clamp $0 0 100000000):
+fn vm_eval_region(I VmSt VmCtx Node [Block] S [I] I (+ U I))->EvalRes ~ (clamp (ssub $0 7) 0 9223372036854775807):
   (if (<= $0 16)
     (let ((env0 (tup $5 $6 $7 (list I) (list I) 0)))
       (err (@vm_fail $1 $2 $3 "E_RESOURCE" "VM internal call fuel exhausted" (@mk_coord_region $5) (list Opd) env0)))
@@ -8607,7 +8522,7 @@ fn vm_eval_region(I VmSt VmCtx Node [Block] S [I] I (+ U I))->EvalRes ~ (clamp $
                    (list [B])))))
       (@vm_plain_region (@vm_eval_region_loop (w- $0 1) $1 $2 $3 $4 dom $5 $6 $7 $8 (@vm_start) false))))
 
-fn vm_eval_region_loop(I VmSt VmCtx Node [Block] [[B]] S [I] I (+ U I) VmStart B)->VmRegion ~ (clamp $0 0 100000000):
+fn vm_eval_region_loop(I VmSt VmCtx Node [Block] [[B]] S [I] I (+ U I) VmStart B)->VmRegion ~ (clamp (ssub (w- $0 3) 4) 3 9223372036854775807):
   (cfg
     (b0 ()
       (%0 proj 1 $10)
@@ -8662,7 +8577,7 @@ fn vm_eval_region_loop(I VmSt VmCtx Node [Block] [[B]] S [I] I (+ U I) VmStart B
       (%26 tup $6 $7 $8 %102 %103 %100)
       (%27 @vm_tail_prefix %900 %105 $2 $3 $4 %26 $9 %23)
       (ret %27)))
-fn vm_tail_prefix(I VmSt VmCtx Node [Block] RegEnv O<I> VmSite)->VmRegion ~ (clamp $0 0 100000000):
+fn vm_tail_prefix(I VmSt VmCtx Node [Block] RegEnv O<I> VmSite)->VmRegion ~ (clamp (ssub (w- $0 2) 5) 2 9223372036854775807):
   (let ((cfg (.1 $2)) (idx (.0 $7)) (b (.5 $5)) (ins (.4 (@get_block $4 b)))
         (st (if (.3 cfg) (@vm_record_block_trace $1 cfg $3 "body" b (.3 $5)) $1))
         (r (@vm_eval_insts_cfg (w- $0 1) st $2 $3 $4 ins idx $5 $6 0)?)
@@ -8701,7 +8616,7 @@ fn vm_record_return_trace(VmSt VmCfg Node I I)->VmSt:
           (ev (@cat5 "{\"depth\":" (i64_to_str $3) ",\"event\":\"return\",\"node_id\":" nid_j (@cat3 ",\"value\":" val_j "}"))))
       (@vm_record_event $0 true ev)))
 
-fn vm_invoke_body(I VmSt VmCtx Node [I] (+ U I) B)->VmRegion ~ (clamp $0 0 100000000):
+fn vm_invoke_body(I VmSt VmCtx Node [I] (+ U I) B)->VmRegion ~ (clamp (ssub $0 7) 0 9223372036854775807):
   (if (<= $0 16)
     (let ((env0 (tup "entry" $4 -2 (list I) (list I) 0)))
       (err (@vm_fail $1 $2 $3 "E_RESOURCE" "VM internal call fuel exhausted" (@mk_coord_region "entry") (list Opd) env0)))
@@ -8762,7 +8677,7 @@ fn vm_invoke_body(I VmSt VmCtx Node [I] (+ U I) B)->VmRegion ~ (clamp $0 0 10000
       (@vm_eval_region_loop (w- $0 2) st_after_dec $2 $3 bblks dom "body" $4 -2 my_dec (@vm_start) true)))
 fn vm_elide_post(VmCtx Node)->B:
   (if (.2 (.1 $0)) (== (.0 (@get_cert (.5 (.0 $0)) (.0 $1))) 1) false)
-fn vm_post(I VmSt VmCtx Node [I] I)->EvalRes ~ (clamp $0 0 100000000):
+fn vm_post(I VmSt VmCtx Node [I] I)->EvalRes ~ (clamp (ssub (w- $0 1) 6) 1 9223372036854775807):
   (let ((st_after_body $1) (regs (.6 $3)) (ret_h $5))
       (if (@vm_elide_post $2 $3)
         (ok (tup ret_h st_after_body))
@@ -8784,7 +8699,7 @@ fn vm_post(I VmSt VmCtx Node [I] I)->EvalRes ~ (clamp $0 0 100000000):
                             (d1 (@diag_with_detail (.0 fp) "result" res_j)))
                         (err (tup d1 (.1 fp)))))))))))))
 
-fn vm_invoke_fn(I VmSt VmCtx Node [I] O<I> B)->EvalRes ~ (clamp $0 0 100000000):
+fn vm_invoke_fn(I VmSt VmCtx Node [I] O<I> B)->EvalRes ~ (clamp (ssub $0 7) 0 9223372036854775807):
   (let ((cfg (.1 $2)) (depth (@vm_depth $2)))
     (if (| (<= $0 16) (>= depth (.5 cfg)))
       (let ((d0 (@diag_with_detail (@diag_with_detail (@mk_diag "E_RESOURCE" (str_concat "call depth exceeded " (i64_to_str (.5 cfg)))) "resource" "\"call_depth\"") "limit" (i64_to_str (.5 cfg)))))
@@ -8802,7 +8717,7 @@ fn vm_detailed_start(VmNext)->VmNext:
 ; including mock cursors and buffered output. Never commit either run twice.
 fn vm_detailed((+ EvalRes U) VmSt)->EvalRes:
   (match $0 ((r) r) ((_) (err (tup (@mk_diag "E_INTERNAL" "tail return could not be reconstructed") $1))))
-fn vm_chain(I VmNext B)->(+ EvalRes U) ~ (clamp $0 0 100000000):
+fn vm_chain(I VmNext B)->(+ EvalRes U) ~ (clamp (w- $0 7) 7 9223372036854775807):
   (cfg
     (b0 ()
       (%0 @vm_left $1)
@@ -8821,7 +8736,7 @@ fn vm_chain(I VmNext B)->(+ EvalRes U) ~ (clamp $0 0 100000000):
 fn vm_left(VmNext)->I:
   (let ((c (.0 $0))) (@vm_rem_ticks (.1 (.1 c)) (.0 c)))
 fn vm_blocks(Node)->[Block]:(match (.3 (.6 $0)) ((_) (list Block)) ((bs) bs))
-fn vm_turn(I VmNext B)->VmTurn ~ (clamp $0 0 100000000):
+fn vm_turn(I VmNext B)->VmTurn ~ (clamp (ssub (w- $0 3) 4) 3 9223372036854775807):
   (let ((c (.0 $1)) (cx (.1 c)) (f (.2 c)) (args (.3 c))
         (st (if (.3 (.1 cx)) (@vm_record_call_trace (.0 c) cx f args (@vm_depth cx)) (.0 c)))
         (skip (@vm_elide_post cx f))
@@ -8842,17 +8757,17 @@ fn vm_turn(I VmNext B)->VmTurn ~ (clamp $0 0 100000000):
                   (if save
                     (inj 1 VmTurn (tup child (list_push (.1 $1) (tup cx f env idx (.2 $1))) 0))
                     (inj 1 VmTurn (tup child (.1 $1) (sadd (.2 $1) (.3 jump)))))))))))))
-fn vm_finish(I VmCtx Node [I] (* I VmSt))->EvalRes ~ (clamp $0 0 100000000):
+fn vm_finish(I VmCtx Node [I] (* I VmSt))->EvalRes ~ (clamp (ssub (w- $0 2) 5) 2 9223372036854775807):
   (let ((r (@vm_post (w- $0 1) (.1 $4) $1 $2 $3 (.0 $4))?) (cfg (.1 $1)))
     (if (.3 cfg) (ok (tup (.0 r) (@vm_record_return_trace (.1 r) cfg $2 (@vm_depth $1) (.0 r)))) (ok r)))
-fn vm_resume(I VmPending (* I VmSt))->EvalRes ~ (clamp $0 0 100000000):
+fn vm_resume(I VmPending (* I VmSt))->EvalRes ~ (clamp (ssub (w- $0 4) 3) 4 9223372036854775807):
   (let ((cx (.0 $1)) (f (.1 $1)) (env (.2 $1)) (idx (.3 $1)) (bs (@vm_blocks f))
         (block (.5 env)) (ins (.4 (@get_block bs block))) (dst (.0 (@get_inst ins idx)))
         (start (tup block (.3 env) (@regs_write (.4 env) dst (.0 $2)) (w+ idx 1)))
         (dom (get_or (.4 cx) (.0 f) (list [B])))
         (r (@vm_plain_region (@vm_eval_region_loop (w- $0 1) (.1 $2) cx f bs dom "body" (.1 env) -2 (none O<I>) start false))?))
     (@vm_charge (.1 cx) (.4 $1) (@vm_finish (w- $0 1) cx f (.1 env) r)))
-fn vm_unwind(I [VmPending] EvalRes)->EvalRes ~ (clamp $0 0 100000000):
+fn vm_unwind(I [VmPending] EvalRes)->EvalRes ~ (clamp (ssub (w- $0 5) 2) 5 9223372036854775807):
   (cfg
     (b0 ()
       (%0 list_len $1)
@@ -8881,7 +8796,7 @@ fn vm_missing_return((* I VmSt))->EvalRes:
   (err (tup (@mk_diag "E_INTERNAL" "missing tail return") (.1 $0)))
 ; Charge the skipped copies and terminators only after the callee succeeds.
 ; On exhaustion, execute the suffixes in order to name the exact failed step.
-fn vm_complete(I VmNext EvalRes VmNext)->(+ EvalRes U) ~ (clamp $0 0 100000000):
+fn vm_complete(I VmNext EvalRes VmNext)->(+ EvalRes U) ~ (clamp (ssub (w- $0 6) 1) 6 9223372036854775807):
   (let ((cx (.1 (.0 $1))) (prior (.6 (.1 (.0 $3)))) (pending (.1 $1))
         (r (@vm_charge (.1 cx) (.2 $1) $2))
         (res (if (== (list_len pending) 0) r (@vm_unwind (w- $0 1) pending r))))
@@ -8910,7 +8825,7 @@ fn trace_node_steps_map_loop({S I} [S] I)->{S S}:
       (%100 copy ^0)
       (%101 copy ^1)
       (%102 copy ^2)
-      (%2 >= %100 $2)
+      (%2 >= %100 %1)
       (br %2 b2 b3))
     (b2 () (ret %101))
     (b3 ()
@@ -8919,8 +8834,7 @@ fn trace_node_steps_map_loop({S I} [S] I)->{S S}:
       (%5 @i2s %4)
       (%6 map_put %101 %3 %5)
       (%7 w+ %100 1)
-      (%8 w- $2 %7)
-      (%9 @pos_or0 %8)
+      (%9 w- %1 %7)
       (jmp (b1 %7 %6 %9))))
 
 fn trace_to_json(TraceSt)->S:
@@ -8989,7 +8903,7 @@ fn collect_aliased_tests_loop(Module [S] I B {Bytes B} {Bytes B} [Node])->(* {By
       (%101 copy ^1)
       (%102 copy ^2)
       (%103 copy ^3)
-      (%1 >= %100 $2)
+      (%1 >= %100 %0)
       (br %1 b2 b3))
     (b2 ()
       (%2 tup %101 %102)
@@ -9009,13 +8923,11 @@ fn collect_aliased_tests_loop(Module [S] I B {Bytes B} {Bytes B} [Node])->(* {By
       (%12 map_put %101 %9 true)
       (%13 list_push %102 %11)
       (%14 w+ %100 1)
-      (%15 w- $2 %14)
-      (%16 @pos_or0 %15)
+      (%16 w- %0 %14)
       (jmp (b1 %14 %12 %13 %16)))
     (b5 ()
       (%17 w+ %100 1)
-      (%18 w- $2 %17)
-      (%19 @pos_or0 %18)
+      (%19 w- %0 %17)
       (jmp (b1 %17 %101 %102 %19))))
 
 fn should_pick_test(Module Bytes B {Bytes B} {Bytes B})->B:
@@ -9035,7 +8947,7 @@ fn collect_unaliased_tests_loop(Module [Bytes] I B {Bytes B} {Bytes B} [Node])->
       (%101 copy ^1)
       (%102 copy ^2)
       (%103 copy ^3)
-      (%1 >= %100 $2)
+      (%1 >= %100 %0)
       (br %1 b2 b3))
     (b2 () (ret %102))
     (b3 ()
@@ -9049,13 +8961,11 @@ fn collect_unaliased_tests_loop(Module [Bytes] I B {Bytes B} {Bytes B} [Node])->
       (%7 map_put %101 %4 true)
       (%8 list_push %102 %6)
       (%9 w+ %100 1)
-      (%10 w- $2 %9)
-      (%11 @pos_or0 %10)
+      (%11 w- %0 %9)
       (jmp (b1 %9 %7 %8 %11)))
     (b5 ()
       (%12 w+ %100 1)
-      (%13 w- $2 %12)
-      (%14 @pos_or0 %13)
+      (%14 w- %0 %12)
       (jmp (b1 %12 %101 %102 %14))))
 
 fn collect_ordered_tests(Module B {Bytes B})->[Node]:
@@ -9080,7 +8990,7 @@ fn run_tests_exec_loop(Module VmCfg TypePool PrimTys {Bytes [[B]]} [Node] I)->(*
       (%104 copy ^4)
       (%105 copy ^5)
       (%106 copy ^6)
-      (%4 >= %100 $6)
+      (%4 >= %100 %3)
       (br %4 b2 b3))
     (b2 ()
       (%5 tup %101 %102 %103 %104 %105)
@@ -9098,8 +9008,7 @@ fn run_tests_exec_loop(Module VmCfg TypePool PrimTys {Bytes [[B]]} [Node] I)->(*
       (%15 str_concat %104 %14)
       (%16 list_push %105 %7)
       (%17 w+ %100 1)
-      (%18 w- $6 %17)
-      (%19 @pos_or0 %18)
+      (%19 w- %3 %17)
       (jmp (b1 %17 %9 %11 %13 %15 %16 %19))))
 
 fn format_one_test_human(TestExecOut)->S:
@@ -9190,7 +9099,7 @@ fn search_eval(Search VmSt Bytes [I] I B I)->(* I Diag):
                ((_) (tup 1 none_yet)))))))
 
 ; the failures among the results $0, from $1 on
-fn search_failures([TestExecOut] I [S])->[S] ~ (clamp (- (list_len $0) $1) 0 9223372036854775807):
+fn search_failures([TestExecOut] I [S])->[S] ~ (clamp (ssub (list_len $0) $1) 0 9223372036854775807):
   (match (list_get $0 $1)
     ((_) $2)
     ((t) (@search_failures $0 (+ $1 1) (match (.5 t) ((_) $2) ((d) (list_push $2 (@diag_to_json d)))))))
@@ -9233,7 +9142,7 @@ fn resolve_targets_filter_loop(Module [S] I)->(+ Diag {Bytes B}):
       (%100 copy ^0)
       (%101 copy ^1)
       (%102 copy ^2)
-      (%2 >= %100 $2)
+      (%2 >= %100 %1)
       (br %2 b2 b3))
     (b2 ()
       (%3 inj 1 (+ Diag {Bytes B}) %101)
@@ -9251,8 +9160,7 @@ fn resolve_targets_filter_loop(Module [S] I)->(+ Diag {Bytes B}):
       (%9 proj 0 ^0)
       (%10 map_put %101 %9 true)
       (%11 w+ %100 1)
-      (%12 w- $2 %11)
-      (%13 @pos_or0 %12)
+      (%13 w- %1 %11)
       (jmp (b1 %11 %10 %13))))
 
 fn mk_unknown_target_diag(S)->Diag:
@@ -9341,7 +9249,7 @@ fn eval_export(Bytes S S B B I I)->(+ S (* S S I I)):
                                         (ok (tup rj (.6 stf) (.3 stf) (.4 stf))))))))))))))))))))))
 
 ; A type as Rust prints it, which is how `serve` names one.
-fn type_debug(I [TypeEnt] I)->S ~ (clamp $0 0 1000):
+fn type_debug(I [TypeEnt] I)->S ~ (clamp $0 0 9223372036854775807):
   (if (<= $0 0) "Unknown"
     (let ((te (@get_type_ent $1 $2)) (cs (.1 te)))
       (case (.0 te)
@@ -9352,7 +9260,7 @@ fn type_debug(I [TypeEnt] I)->S ~ (clamp $0 0 1000):
         (19 (@cat5 "Map(" (@type_debug (- $0 1) $1 (@get_i cs 0)) ", " (@type_debug (- $0 1) $1 (@get_i cs 1)) ")"))
         (_ "Unknown"))))
 
-fn type_debugs(I [TypeEnt] [I] I S)->S ~ (clamp $0 0 1000):
+fn type_debugs(I [TypeEnt] [I] I S)->S ~ (clamp $0 0 9223372036854775807):
   (if (<= $0 0) $4
     (match (list_get $2 $3)
       ((_) $4)
@@ -9434,7 +9342,7 @@ fn decode_guest_raw_args_loop(VmSt [Bytes] [I] I PrimTys)->(+ S (* VmSt [I])):
       (%101 copy ^1)
       (%102 copy ^2)
       (%103 copy ^3)
-      (%2 >= %100 $3)
+      (%2 >= %100 %1)
       (br %2 b2 b3))
     (b2 ()
       (%3 tup %101 %102)
@@ -9453,8 +9361,7 @@ fn decode_guest_raw_args_loop(VmSt [Bytes] [I] I PrimTys)->(+ S (* VmSt [I])):
       (%10 proj 1 ^0)
       (%11 list_push %102 %10)
       (%12 w+ %100 1)
-      (%13 w- $3 %12)
-      (%14 @pos_or0 %13)
+      (%14 w- %1 %12)
       (jmp (b1 %12 %9 %11 %14))))
 
 fn encode_guest_val_bytes([ValSlot] I)->Bytes:
@@ -9518,7 +9425,7 @@ fn eval_guest_fn(Bytes S [Bytes] I)->(+ S (* Bytes I I)):
 
 ; --- Memoized JSON Emitter & Zero-Copy DAG expand_type_pool_json ---
 
-fn json_emit_memo(I [JNode] I {I S})->S ~ (clamp $0 0 1000000):
+fn json_emit_memo(I [JNode] I {I S})->S ~ (clamp (ssub $0 2) 0 9223372036854775807):
   (if (<= $0 8) "null"
     (match (map_get $3 $2)
       ((_)
@@ -9533,7 +9440,7 @@ fn json_emit_memo(I [JNode] I {I S})->S ~ (clamp $0 0 1000000):
             (_ (@json_emit_memo_obj (w- $0 1) $1 (.4 nd) $3)))))
       ((cached) cached)))
 
-fn json_emit_memo_arr_loop(I [JNode] [I] I {I S})->S ~ (clamp $0 0 1000000):
+fn json_emit_memo_arr_loop(I [JNode] [I] I {I S})->S ~ (clamp (ssub (w- $0 1) 1) 1 9223372036854775807):
   (cfg
     (b0 ()
       (%0 const_str "[")
@@ -9563,11 +9470,11 @@ fn json_emit_memo_arr_loop(I [JNode] [I] I {I S})->S ~ (clamp $0 0 1000000):
       (%14 @pos_or0 %13)
       (jmp (b1 %12 %11 %14))))
 
-fn json_emit_memo_arr(I [JNode] [I] {I S})->S ~ (clamp $0 0 1000000):
+fn json_emit_memo_arr(I [JNode] [I] {I S})->S ~ (clamp (w- $0 2) 2 9223372036854775807):
   (let ((n (list_len $2)))
     (if (<= n 0) "[]" (@json_emit_memo_arr_loop (w- $0 1) $1 $2 n $3)))
 
-fn json_emit_memo_obj_loop(I [JNode] {S I} [S] I {I S})->S ~ (clamp $0 0 1000000):
+fn json_emit_memo_obj_loop(I [JNode] {S I} [S] I {I S})->S ~ (clamp (ssub (w- $0 1) 1) 1 9223372036854775807):
   (cfg
     (b0 ()
       (%0 const_str "{")
@@ -9601,12 +9508,12 @@ fn json_emit_memo_obj_loop(I [JNode] {S I} [S] I {I S})->S ~ (clamp $0 0 1000000
       (%18 @pos_or0 %17)
       (jmp (b1 %16 %15 %18))))
 
-fn json_emit_memo_obj(I [JNode] {S I} {I S})->S ~ (clamp $0 0 1000000):
+fn json_emit_memo_obj(I [JNode] {S I} {I S})->S ~ (clamp (w- $0 2) 2 9223372036854775807):
   (let ((ks (map_keys $2))
         (n (list_len ks)))
     (if (<= n 0) "{}" (@json_emit_memo_obj_loop (w- $0 1) $1 $2 ks n $3)))
 
-fn validate_closed_type_jnode(I [JNode] I)->(+ S U) ~ (clamp $0 0 1000000):
+fn validate_closed_type_jnode(I [JNode] I)->(+ S U) ~ (clamp (ssub $0 1) 0 9223372036854775807):
   (if (<= $0 8)
     (err "E_WIRE: maximum type nesting depth exceeded")
     (let ((nd (@jnode_u $1 $2))
@@ -9644,7 +9551,7 @@ fn validate_closed_type_jnode(I [JNode] I)->(+ S U) ~ (clamp $0 0 1000000):
                         (err "E_WIRE: unknown compound type constructor"))))))))
           (err "E_WIRE: type_pool entry must be a closed type, not an integer or scalar")))))
 
-fn validate_closed_type_arr(I [JNode] [I] I)->(+ S U) ~ (clamp $0 0 1000000):
+fn validate_closed_type_arr(I [JNode] [I] I)->(+ S U) ~ (clamp (w- $0 1) 1 9223372036854775807):
   (cfg
     (b0 ()
       (%0 @pos_or0 $3)
@@ -9689,7 +9596,7 @@ fn precompute_type_pool_loop([JNode] [I] I)->(+ S (* [I] {I S})):
       (%101 copy ^1)
       (%102 copy ^2)
       (%103 copy ^3)
-      (%3 >= %100 $2)
+      (%3 >= %100 %2)
       (br %3 b2 b3))
     (b2 ()
       (%4 tup %101 %102)
@@ -9706,8 +9613,7 @@ fn precompute_type_pool_loop([JNode] [I] I)->(+ S (* [I] {I S})):
       (%9 proj 0 ^0)
       (%10 proj 1 ^0)
       (%11 w+ %100 1)
-      (%12 w- $2 %11)
-      (%13 @pos_or0 %12)
+      (%12 w- %2 %11)
       (jmp (b1 %11 %9 %10 %12))))
 
 fn jnodes_push_arr([JNode] [I])->(* [JNode] I):
@@ -9721,7 +9627,7 @@ fn jnodes_push_obj([JNode] {S I})->(* [JNode] I):
     (tup j1 nid))
 
 ; Returns (jnodes, new_jid, new_budget)
-fn expand_one_type_jnode(I [JNode] I [I] [I] I)->(+ S (* [JNode] I I)) ~ (clamp $0 0 1000000):
+fn expand_one_type_jnode(I [JNode] I [I] [I] I)->(+ S (* [JNode] I I)) ~ (clamp (ssub $0 3) 0 9223372036854775807):
   (if (<= $0 8)
     (err "E_WIRE: maximum type nesting depth exceeded")
     (let ((nd (@jnode_u $1 $2))
@@ -9744,7 +9650,7 @@ fn expand_one_type_jnode(I [JNode] I [I] [I] I)->(+ S (* [JNode] I I)) ~ (clamp 
               (ok (tup (.0 ro) $2 (.3 ro)))))
           (ok (tup $1 $2 $5))))))
 
-fn expand_type_arr_loop(I [JNode] [I] I [I] [I] I)->(+ S (* [JNode] [I] B I)) ~ (clamp $0 0 1000000):
+fn expand_type_arr_loop(I [JNode] [I] I [I] [I] I)->(+ S (* [JNode] [I] B I)) ~ (clamp (ssub (w- $0 1) 2) 1 9223372036854775807):
   (cfg
     (b0 ()
       (%0 list_new I)
@@ -9784,7 +9690,7 @@ fn expand_type_arr_loop(I [JNode] [I] I [I] [I] I)->(+ S (* [JNode] [I] B I)) ~ 
       (%17 @pos_or0 %16)
       (jmp (b1 %15 %8 %14 %13 %10 %17))))
 
-fn expand_type_obj_field_one(I [JNode] {S I} S [I] [I] I)->(+ S (* [JNode] {S I} B I)) ~ (clamp $0 0 1000000):
+fn expand_type_obj_field_one(I [JNode] {S I} S [I] [I] I)->(+ S (* [JNode] {S I} B I)) ~ (clamp (ssub (w- $0 2) 1) 2 9223372036854775807):
   (let ((cid (@get_map_i $2 $3)))
     (if (== $3 "list")
       (let ((re (@expand_one_type_jnode (w- $0 1) $1 cid $4 $5 $6)?))
@@ -9800,7 +9706,7 @@ fn expand_type_obj_field_one(I [JNode] {S I} S [I] [I] I)->(+ S (* [JNode] {S I}
               (ok (tup (.0 ra) $2 false (.3 ra)))))
           (ok (tup $1 $2 false $6))))))
 
-fn expand_type_obj_fields_loop(I [JNode] {S I} [S] I [I] [I] I)->(+ S (* [JNode] {S I} B I)) ~ (clamp $0 0 1000000):
+fn expand_type_obj_fields_loop(I [JNode] {S I} [S] I [I] [I] I)->(+ S (* [JNode] {S I} B I)) ~ (clamp (w- $0 3) 3 9223372036854775807):
   (cfg
     (b0 ()
       (%0 @pos_or0 $4)
@@ -9889,7 +9795,7 @@ fn expand_insts_arr_loop([JNode] [I] I [I] [I] I)->(+ S (* [JNode] [I] B I)):
       (%103 copy ^3)
       (%104 copy ^4)
       (%105 copy ^5)
-      (%2 >= %100 $2)
+      (%2 >= %100 %1)
       (br %2 b2 b3))
     (b2 ()
       (%3 tup %101 %102 %103 %104)
@@ -9910,8 +9816,7 @@ fn expand_insts_arr_loop([JNode] [I] I [I] [I] I)->(+ S (* [JNode] [I] B I)):
       (%12 | %103 %10)
       (%13 list_push %102 %9)
       (%14 w+ %100 1)
-      (%15 w- $2 %14)
-      (%16 @pos_or0 %15)
+      (%16 w- %1 %14)
       (jmp (b1 %14 %8 %13 %12 %11 %16))))
 
 fn expand_one_block_jnode([JNode] I [I] [I] I)->(+ S (* [JNode] I B I)):
@@ -9965,7 +9870,7 @@ fn expand_blocks_arr_loop([JNode] [I] I [I] [I] I)->(+ S (* [JNode] [I] B I)):
       (%103 copy ^3)
       (%104 copy ^4)
       (%105 copy ^5)
-      (%2 >= %100 $2)
+      (%2 >= %100 %1)
       (br %2 b2 b3))
     (b2 ()
       (%3 tup %101 %102 %103 %104)
@@ -9986,8 +9891,7 @@ fn expand_blocks_arr_loop([JNode] [I] I [I] [I] I)->(+ S (* [JNode] [I] B I)):
       (%12 | %103 %10)
       (%13 list_push %102 %9)
       (%14 w+ %100 1)
-      (%15 w- $2 %14)
-      (%16 @pos_or0 %15)
+      (%16 w- %1 %14)
       (jmp (b1 %14 %8 %13 %12 %11 %16))))
 
 fn expand_decl_region_field([JNode] {S I} S [I] [I] B I)->(+ S (* [JNode] {S I} B I)):
@@ -10057,7 +9961,7 @@ fn expand_decls_arr_loop([JNode] [I] I [I] [I] I)->(+ S (* [JNode] [I] I)):
       (%102 copy ^2)
       (%103 copy ^3)
       (%104 copy ^4)
-      (%2 >= %100 $2)
+      (%2 >= %100 %1)
       (br %2 b2 b3))
     (b2 ()
       (%3 tup %101 %102 %103)
@@ -10076,8 +9980,7 @@ fn expand_decls_arr_loop([JNode] [I] I [I] [I] I)->(+ S (* [JNode] [I] I)):
       (%10 proj 2 ^0)
       (%11 list_push %102 %9)
       (%12 w+ %100 1)
-      (%13 w- $2 %12)
-      (%14 @pos_or0 %13)
+      (%14 w- %1 %12)
       (jmp (b1 %12 %8 %11 %10 %14))))
 
 fn expand_type_pool_json(Bytes)->(+ S Bytes):
@@ -10123,7 +10026,7 @@ fn nodes_have_any_effects_loop({Bytes Node} [Bytes] I)->B:
     (b1 (I I) loop dec=^1
       (%100 copy ^0)
       (%101 copy ^1)
-      (%1 >= %100 $2)
+      (%1 >= %100 %0)
       (br %1 b2 b3))
     (b2 () (ret false))
     (b3 ()
@@ -10135,8 +10038,7 @@ fn nodes_have_any_effects_loop({Bytes Node} [Bytes] I)->B:
     (b4 () (ret true))
     (b5 ()
       (%6 w+ %100 1)
-      (%7 w- $2 %6)
-      (%8 @pos_or0 %7)
+      (%8 w- %0 %6)
       (jmp (b1 %6 %8))))
 
 fn verify_compiler_abi_one(Module S [I] I)->(+ S U):
@@ -10167,7 +10069,7 @@ fn types_list_eq_loop([TypeEnt] [I] [I] I)->B:
     (b1 (I I) loop dec=^1
       (%100 copy ^0)
       (%101 copy ^1)
-      (%1 >= %100 $3)
+      (%1 >= %100 %0)
       (br %1 b2 b3))
     (b2 () (ret true))
     (b3 ()
@@ -10178,8 +10080,7 @@ fn types_list_eq_loop([TypeEnt] [I] [I] I)->B:
     (b4 () (ret false))
     (b5 ()
       (%5 w+ %100 1)
-      (%6 w- $3 %5)
-      (%7 @pos_or0 %6)
+      (%7 w- %0 %5)
       (jmp (b1 %5 %7))))
 
 fn load_guest_compiler(Bytes)->(+ S (* Module TypePool PrimTys)):
@@ -10219,7 +10120,7 @@ fn first_diff_offset_loop(Bytes Bytes I)->I:
     (b1 (I I) loop dec=^1
       (%100 copy ^0)
       (%101 copy ^1)
-      (%1 >= %100 $2)
+      (%1 >= %100 %0)
       (br %1 b2 b3))
     (b2 () (ret $2))
     (b3 ()
@@ -10230,8 +10131,7 @@ fn first_diff_offset_loop(Bytes Bytes I)->I:
     (b4 () (ret %100))
     (b5 ()
       (%5 w+ %100 1)
-      (%6 w- $2 %5)
-      (%7 @pos_or0 %6)
+      (%7 w- %0 %5)
       (jmp (b1 %5 %7))))
 
 fn compare_bf_bytes(S Bytes Bytes)->(+ S U):
@@ -10387,7 +10287,7 @@ fn replay_guest_tests_loop(S [JNode] [I] [TestExecOut] I [S])->(+ S [S]):
       (%100 copy ^0)
       (%101 copy ^1)
       (%102 copy ^2)
-      (%1 >= %100 $4)
+      (%1 >= %100 %0)
       (br %1 b2 b3))
     (b2 ()
       (%2 inj 1 (+ S [S]) %101)
@@ -10403,8 +10303,7 @@ fn replay_guest_tests_loop(S [JNode] [I] [TestExecOut] I [S])->(+ S [S]):
     (b5 (S)
       (%7 list_push %101 ^0)
       (%8 w+ %100 1)
-      (%9 w- $4 %8)
-      (%10 @pos_or0 %9)
+      (%10 w- %0 %8)
       (jmp (b1 %8 %7 %10))))
 
 fn replay_guest_tests(Module TypePool PrimTys S Bytes B I [S])->(+ S [S]):
@@ -10451,7 +10350,7 @@ fn bootstrap_corpus_loop(Module TypePool PrimTys [(* S Bytes Bytes)] I I)->(+ S 
       (%101 copy ^1)
       (%102 copy ^2)
       (%103 copy ^3)
-      (%3 >= %100 $4)
+      (%3 >= %100 %2)
       (br %3 b2 b3))
     (b2 ()
       (%4 tup %101 %102)
@@ -10468,8 +10367,7 @@ fn bootstrap_corpus_loop(Module TypePool PrimTys [(* S Bytes Bytes)] I I)->(+ S 
       (%9 proj 0 ^0)
       (%10 proj 1 ^0)
       (%11 w+ %100 1)
-      (%12 w- $4 %11)
-      (%13 @pos_or0 %12)
+      (%13 w- %2 %11)
       (jmp (b1 %11 %9 %10 %13))))
 
 fn test_exec_jsons_loop([TestExecOut] I)->[S]:
@@ -10482,7 +10380,7 @@ fn test_exec_jsons_loop([TestExecOut] I)->[S]:
       (%100 copy ^0)
       (%101 copy ^1)
       (%102 copy ^2)
-      (%2 >= %100 $1)
+      (%2 >= %100 %1)
       (br %2 b2 b3))
     (b2 () (ret %101))
     (b3 ()
@@ -10490,8 +10388,7 @@ fn test_exec_jsons_loop([TestExecOut] I)->[S]:
       (%4 proj 6 %3)
       (%5 list_push %101 %4)
       (%6 w+ %100 1)
-      (%7 w- $1 %6)
-      (%8 @pos_or0 %7)
+      (%8 w- %1 %6)
       (jmp (b1 %6 %5 %8))))
 
 ; bootstrap_verify_json(compiler_wire, stage0_or_pin_bf, has_explicit_pin, seed_bf_opt, corpus, max_steps) -> (+ S (* Bytes S))
