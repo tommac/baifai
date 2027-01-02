@@ -17,3 +17,15 @@ offline image built with 207 catalog documents. Unicorn failed during
 CPU initialization and the hypervisor could not allocate shared memory.
 Neither attempt reached the website, so neither establishes boot or live
 deployment. Keep the storage and transfer limits unchanged.
+
+After publication, the v2.3.2 tag resolved to 40df4c39 and both downloads
+matched the published SHA256SUMS. The installer and three indexes now pin
+that file at 4d24c3440b14c2dc72e15dfcb64e9412d0d9caa0348cbf0150eea73e35083382.
+The offline check passed with 1,105 library programs, a byte-identical
+guide and 111 files using 5,627,384 aligned bytes. The final image and
+disk built. Unicorn stopped while registering an ARM64 hook and the
+hypervisor was denied shared memory before boot. The live guide check
+could not resolve GitHub. Boot and deployment remain unverified.
+The final website diff used 2,907 visible o200k_base tokens. The passing
+site log used 340 and the failed live check used 53. Provider totals
+are unavailable.

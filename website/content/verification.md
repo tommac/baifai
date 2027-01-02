@@ -1,8 +1,8 @@
-A test checks specific cases. A proof covers a stated claim under its preconditions. Treat an unsupported operation, resource limit or stale certificate as unresolved. A matching digest identifies bytes. Verify their origin and the claim separately.
+Tests check cases. Proofs establish claims under preconditions. Unsupported operations, resource limits and stale certificates leave claims open. Digests identify bytes. Verify origin and claim separately.
 
 ## Write a postcondition
 
-Save the [bounds example](/examples/bounds.bfc) as `bounds.bfc`. The line beginning with `!` states that the result must be between 0 and 100, inclusive.
+Save [bounds.bfc](/examples/bounds.bfc). The `!` line requires a result from 0 through 100.
 
 @BOUNDS@
 
@@ -15,7 +15,7 @@ baifai verify bounds.bf --require-proven --json
 baifai run bounds.bf --allow-io
 ```
 
-The verifier reports `proven` for the function. The test passes 127 and prints 100. The native solver can prove the bounds for the full input type, including negative inputs.
+The test passes 127 and prints 100. The native solver proves the bounds for every input, including negative values.
 
 | Certificate | Interpretation |
 | --- | --- |
@@ -26,22 +26,22 @@ The verifier reports `proven` for the function. The test passes 127 and prints 1
 
 ## Find a counterexample
 
-Change the postcondition’s upper bound from `100` to `99` and leave the implementation unchanged. Save the new file as `too-low.bfc`. Assemble it without the strict gate, then ask the verifier to check it.
+Change only the postcondition’s upper bound from `100` to `99`. Save as `too-low.bfc`. Assemble without the strict gate.
 
 ```sh
 baifai assemble too-low.bfc too-low.bf
 baifai verify too-low.bf --json
 ```
 
-Look for a counterexample where the function returns 100. Restore the original bound to make the contract true again.
+Find a witness returning 100. Restore the original bound.
 
 ## Scope of a proof
 
-A strict build rejects unresolved holes and declared divergence and requires proof for pure functions. Memory, execution limits and host permissions still apply. A caller must satisfy the function’s preconditions. For details, read the [language reference](/docs/language/).
+[Strict builds](/docs/language/) reject holes and declared divergence and require proofs for pure functions. Callers must meet preconditions. Memory, execution limits and host permissions still apply.
 
 ## Compiler pass checks
 
-The [December 21 build](@CHECKS@/verification) uses BAIFAI Prover to check each compilation individually. It runs the guest compiler as a whole and repeats its four passes separately. An independent reconstruction checks each result.
+In the [December 21 build](@CHECKS@/verification), BAIFAI Prover runs the guest compiler, repeats each pass and independently reconstructs its result.
 
 | Pass | What must agree |
 | --- | --- |
@@ -52,7 +52,9 @@ The [December 21 build](@CHECKS@/verification) uses BAIFAI Prover to check each 
 
 The [December 21, 2026 records](@CHECKS@/verification/results.json) cover 152,252,152 replayed steps in seven builds. Lean separately checked behavior preservation across 270 extracted regions. The compiler in that study reproduced 171,823 bytes. Release 2.2.0 reproduces 175,630.
 
-These proofs assume the same meaning for primitive operations on each side. They rely on the extraction tools, the virtual machine and the host’s handling of compact syntax. Proving the four guest implementations correct for every input and establishing full virtual machine semantics remain open.
+Proofs assume shared primitive semantics and trust extraction, the VM and host parsing. General pass correctness and full VM semantics remain open.
+
+In 2.3.3, strict safety and termination checks cover 162 of 181 functions in the pinned download and all 182 in the guarded candidate. The candidate has 182 external result equations and two built-in postconditions. [AI review](https://github.com/tommac/baifai/blob/v2.3.3/verification/guarded-result-review.md) found 29 stronger requirements still open.
 
 ## Native ARM64 checks
 
